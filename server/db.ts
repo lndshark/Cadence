@@ -1,0 +1,245 @@
+import initSqlJs, { Database } from 'sql.js';
+import fs from 'fs';
+import path from 'path';
+import bcrypt from 'bcryptjs';
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads/receipts');
+const BACKUPS_DIR = path.resolve(process.cwd(), 'backups');
+const DB_FILE = path.join(DATA_DIR, 'ledger.sqlite');
+
+// Ensure required directories exist
+for (const dir of [DATA_DIR, UPLOADS_DIR, BACKUPS_DIR]) {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+}
+
+let dbInstance: Database | null = null;
+
+export async function getDb(): Promise<Database> {
+  if (dbInstance) return dbInstance;
+
+  const SQL = await initSqlJs();
+
+  if (fs.existsSync(DB_FILE)) {
+    try {
+      const fileBuffer = fs.readFileSync(DB_FILE);
+      dbInstance = new SQL.Database(fileBuffer);
+    } catch (err) {
+      console.error('Failed to read existing database file, creating a fresh one:', err);
+      dbInstance = new SQL.Database();
+    }
+  } else {
+    dbInstance = new SQL.Database();
+  }
+
+  initSchema(dbInstance);
+  persistDb();
+  return dbInstance;
+}
+
+export function persistDb() {
+  if (!dbInstance) return;
+  try {
+    const data = dbInstance.export();
+    const buffer = Buffer.from(data);
+    fs.writeFileSync(DB_FILE, buffer);
+  } catch (err) {
+    console.error('Failed to persist database to disk:', err);
+  }
+}
+
+function initSchema(db: Database) {
+  // 1. Users table (password_hash instead of plaintext)
+  db.run(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE,
+      phone_number TEXT,
+      password_hash TEXT NOT NULL,
+      is_admin INTEGER NOT NULL DEFAULT 0,
+      requires_password_change INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      last_emailed TEXT
+    );
+  `);
+
+  // 2. Students table (relational schema linked to user/parent)
+  db.run(`
+    CREATE TABLE IF NOT EXISTS students (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      graduation_year INTEGER,
+      section TEXT,
+      school_level TEXT DEFAULT 'High School',
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+  `);
+
+  // 3. Transactions table (authoritative double-entry tracking)
+  db.run(`
+    CREATE TABLE IF NOT EXISTS transactions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      student_id TEXT,
+      type TEXT NOT NULL CHECK(type IN ('credit', 'debit')),
+      amount REAL NOT NULL CHECK(amount > 0),
+      date TEXT NOT NULL,
+      description TEXT NOT NULL,
+      category TEXT,
+      entity TEXT,
+      receipt_url TEXT,
+      original_tx_id TEXT,
+      created_by TEXT,
+      last_modified_by TEXT,
+      last_modified_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE SET NULL
+    );
+  `);
+
+  // 4. Categories table
+  db.run(`
+    CREATE TABLE IF NOT EXISTS categories (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      type TEXT NOT NULL CHECK(type IN ('credit', 'debit')),
+      UNIQUE(name, type)
+    );
+  `);
+
+  // 5. Settings table (Key-Value)
+  db.run(`
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `);
+
+  // 6. Audit Logs table (secure accountability tracking)
+  db.run(`
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY,
+      action TEXT NOT NULL,
+      actor_name TEXT NOT NULL,
+      actor_id TEXT,
+      details TEXT,
+      timestamp TEXT NOT NULL
+    );
+  `);
+
+  // Seed default admin if no users exist
+  const adminCheck = db.exec("SELECT COUNT(*) as count FROM users WHERE is_admin = 1 AND id != 'system_master_account'");
+  const adminCount = adminCheck.length > 0 && adminCheck[0].values.length > 0 ? (adminCheck[0].values[0][0] as number) : 0;
+
+  if (adminCount === 0) {
+    const salt = bcrypt.genSaltSync(10);
+    const passwordHash = bcrypt.hashSync('123admin!', salt);
+    const now = new Date().toISOString();
+
+    db.run(
+      `INSERT OR REPLACE INTO users (id, name, email, phone_number, password_hash, is_admin, requires_password_change, created_at)
+       VALUES (?, ?, ?, ?, ?, 1, 1, ?)`,
+      ['admin_default_1', 'System Admin', 'admin@example.com', '(555) 010-0000', passwordHash, now]
+    );
+
+    // Initial audit log
+    db.run(
+      `INSERT INTO audit_logs (id, action, actor_name, actor_id, details, timestamp)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        'audit_init_' + Date.now(),
+        'SYSTEM_INIT',
+        'System',
+        'system',
+        'Default administrator account initialized (admin@example.com)',
+        now
+      ]
+    );
+  }
+
+  // Seed system master account if missing
+  const masterCheck = db.exec("SELECT COUNT(*) as count FROM users WHERE id = 'system_master_account'");
+  const masterCount = masterCheck.length > 0 && masterCheck[0].values.length > 0 ? (masterCheck[0].values[0][0] as number) : 0;
+  if (masterCount === 0) {
+    const now = new Date().toISOString();
+    db.run(
+      `INSERT OR REPLACE INTO users (id, name, email, phone_number, password_hash, is_admin, requires_password_change, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, 0, ?)`,
+      ['system_master_account', 'Master Account', 'master@ledger.internal', null, 'LOCKED_SYSTEM_ACCOUNT', now]
+    );
+  }
+
+  // Seed default categories if empty
+  const catCheck = db.exec('SELECT COUNT(*) FROM categories');
+  const catCount = catCheck.length > 0 && catCheck[0].values.length > 0 ? (catCheck[0].values[0][0] as number) : 0;
+  if (catCount === 0) {
+    const defaultCats = [
+      { id: 'cat_fees', name: 'Fees', type: 'credit' },
+      { id: 'cat_fundraiser', name: 'Fundraiser', type: 'credit' },
+      { id: 'cat_donation', name: 'Donation', type: 'credit' },
+      { id: 'cat_writeoff', name: 'Write-Off', type: 'credit' },
+      { id: 'cat_gear', name: 'Uniform & Gear', type: 'debit' },
+      { id: 'cat_travel', name: 'Travel & Transport', type: 'debit' },
+      { id: 'cat_equipment', name: 'Equipment', type: 'debit' },
+      { id: 'cat_competition', name: 'Competitions', type: 'debit' },
+    ];
+    for (const c of defaultCats) {
+      db.run('INSERT INTO categories (id, name, type) VALUES (?, ?, ?)', [c.id, c.name, c.type]);
+    }
+  } else {
+    // Ensure Write-Off category exists in existing database
+    db.run("INSERT OR IGNORE INTO categories (id, name, type) VALUES ('cat_writeoff', 'Write-Off', 'credit');");
+  }
+
+  // Seed default settings if empty
+  const defaultSettings: Record<string, string> = {
+    title: 'LedgerSystem',
+    treasurerName: 'System Admin',
+    treasurerEmail: 'admin@example.com',
+    reminderTemplate: 'Dear {name},\n\nThis is a friendly reminder that your student account currently has an outstanding balance of {balance}. Please review your dashboard statement at your earliest convenience.\n\nThank you,\n{treasurerName}',
+    fiscalYearStart: '07-01',
+    titleFont: 'Inter',
+    colorTheme: 'blue',
+    paymentUrl: '',
+    masterAccountEnabled: '1',
+    masterAccountName: 'Master Account'
+  };
+
+  for (const [k, v] of Object.entries(defaultSettings)) {
+    const existing = db.exec(`SELECT value FROM settings WHERE key = '${k}'`);
+    if (existing.length === 0 || existing[0].values.length === 0) {
+      db.run('INSERT INTO settings (key, value) VALUES (?, ?)', [k, v]);
+    }
+  }
+
+  // Ensure mirrored master transactions use student name, not parent/user name
+  db.run(`
+    UPDATE transactions
+    SET 
+      student_id = (SELECT orig.student_id FROM transactions orig WHERE orig.id = transactions.original_tx_id),
+      entity = (
+        SELECT s.name 
+        FROM transactions orig 
+        JOIN students s ON s.id = orig.student_id 
+        WHERE orig.id = transactions.original_tx_id
+      ),
+      description = (
+        SELECT orig.description || ' from ' || s.name
+        FROM transactions orig
+        JOIN students s ON s.id = orig.student_id
+        WHERE orig.id = transactions.original_tx_id
+      )
+    WHERE original_tx_id IS NOT NULL 
+      AND user_id = 'system_master_account'
+      AND (
+        SELECT orig.student_id 
+        FROM transactions orig 
+        WHERE orig.id = transactions.original_tx_id
+      ) IS NOT NULL;
+  `);
+}

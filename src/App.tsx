@@ -1,0 +1,825 @@
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import { User, Transaction, SiteSettings } from './types/ledger';
+import {
+  apiFetchData,
+  apiLogin,
+  apiChangePassword,
+  apiCreateTransaction,
+  apiUpdateTransaction,
+  apiDeleteTransaction,
+  apiBatchTransactions,
+  apiAssessFees,
+  apiCreateUser,
+  apiUpdateUser,
+  apiDeleteUser,
+  apiSendEmail,
+  apiUpdateSettings,
+  apiCreateCategory,
+  apiDeleteCategory,
+  apiGraduateMiddleSchool,
+  apiWriteOffSenior,
+  apiBatchWriteOffSeniors,
+} from './services/api';
+import { Navigation } from './components/Navigation';
+import { AdminDashboard } from './components/AdminDashboard';
+import { MasterLedger } from './components/MasterLedger';
+import { StudentDirectory } from './components/StudentDirectory';
+import { StudentLedger } from './components/StudentLedger';
+import { UserDashboard } from './components/UserDashboard';
+import { ReportsView } from './components/ReportsView';
+import { AdminFunctions } from './components/AdminFunctions';
+import { AuditLogView } from './components/AuditLogView';
+import { SettingsView } from './components/SettingsView';
+import { LoginView } from './components/LoginView';
+import { TransactionModal } from './components/modals/TransactionModal';
+import { UserModal } from './components/modals/UserModal';
+import { BatchTransactionModal } from './components/modals/BatchTransactionModal';
+import { AssessFeesModal } from './components/modals/AssessFeesModal';
+import { ViewTransactionModal } from './components/modals/ViewTransactionModal';
+import { ConfirmDialog, ConfirmDialogProps } from './components/modals/ConfirmDialog';
+import { ToastContainer, ToastMessage } from './components/Toast';
+import { ThemeStyles } from './components/ThemeStyles';
+
+export default function App() {
+  const [users, setUsers] = useState<User[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [creditCategories, setCreditCategories] = useState<string[]>(['Fees', 'Fundraiser', 'Donation']);
+  const [debitCategories, setDebitCategories] = useState<string[]>(['Uniform & Gear', 'Travel', 'Equipment']);
+  const [siteSettings, setSiteSettings] = useState<SiteSettings>({
+    title: 'LedgerSystem',
+    treasurerName: 'System Admin',
+    treasurerEmail: 'admin@example.com',
+    reminderTemplate: 'Dear {name},\n\nThis is a friendly reminder that your student account currently has an outstanding balance of {balance}. Please review your dashboard statement at your earliest convenience.\n\nThank you,\n{treasurerName}',
+    fiscalYearStart: '07-01',
+    titleFont: 'Inter',
+    colorTheme: 'blue',
+    paymentUrl: '',
+    masterAccountEnabled: true,
+    masterAccountName: 'Master Account',
+  });
+
+  const [activeUser, setActiveUser] = useState<User | null>(null);
+  const [mustChangePasswordUser, setMustChangePasswordUser] = useState<User | null>(null);
+  const [currentView, setCurrentView] = useState<string>('admin');
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  const [directoryNegativeOnly, setDirectoryNegativeOnly] = useState(false);
+
+  // Notifications & confirmation
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [confirmProps, setConfirmProps] = useState<ConfirmDialogProps | null>(null);
+
+  // Modals state
+  const [txModal, setTxModal] = useState<{
+    isOpen: boolean;
+    type: 'credit' | 'debit' | 'master' | 'global';
+    userId?: string | null;
+    studentId?: string | null;
+    editingTx?: Transaction | null;
+  }>({ isOpen: false, type: 'credit' });
+
+  const [userModal, setUserModal] = useState<{
+    isOpen: boolean;
+    type: 'newUser' | 'editUser' | 'editProfile';
+    user?: User | null;
+  }>({ isOpen: false, type: 'newUser' });
+
+  const [batchModal, setBatchModal] = useState<{
+    isOpen: boolean;
+    initialType?: 'credit' | 'debit';
+    initialUserIds?: string[];
+  }>({ isOpen: false });
+
+  const [assessModalOpen, setAssessModalOpen] = useState(false);
+  const [viewTxModalId, setViewTxModalId] = useState<string | null>(null);
+
+  const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'success') => {
+    const id = `toast_${Date.now()}_${Math.random()}`;
+    setToasts(prev => [...prev, { id, type, message }]);
+    setTimeout(() => {
+      setToasts(prev => prev.filter(t => t.id !== id));
+    }, 3500);
+  }, []);
+
+  const loadData = useCallback(async () => {
+    try {
+      const data = await apiFetchData();
+      setUsers(data.users);
+      setTransactions(data.transactions);
+      setSiteSettings(prev => ({ ...prev, ...data.settings }));
+      if (data.categories) {
+        setCreditCategories(data.categories.credit);
+        setDebitCategories(data.categories.debit);
+      }
+
+      // If activeUser exists, update in-memory reference
+      setActiveUser(prevActive => {
+        if (!prevActive) return null;
+        const fresh = data.users.find(u => u.id === prevActive.id);
+        return fresh || prevActive;
+      });
+    } catch (err: any) {
+      console.error('Failed to load ledger data:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  // Synchronize document title and browser favicon with uploaded site logo
+  useEffect(() => {
+    document.title = siteSettings.title || 'LedgerSystem';
+
+    const faviconUrl = siteSettings.logo ? siteSettings.logo : '/vite.svg';
+
+    // Update standard icon
+    let favicon = document.querySelector<HTMLLinkElement>("link[rel*='icon']");
+    if (!favicon) {
+      favicon = document.createElement('link');
+      favicon.rel = 'icon';
+      document.head.appendChild(favicon);
+    }
+    favicon.href = faviconUrl;
+
+    // Update apple-touch-icon
+    let appleTouch = document.querySelector<HTMLLinkElement>("link[rel='apple-touch-icon']");
+    if (!appleTouch) {
+      appleTouch = document.createElement('link');
+      appleTouch.rel = 'apple-touch-icon';
+      document.head.appendChild(appleTouch);
+    }
+    appleTouch.href = faviconUrl;
+  }, [siteSettings.title, siteSettings.logo]);
+
+  // Aggregates
+  const grandTotal = useMemo(() => {
+    return users
+      .filter(u => u.id !== 'system_master_account')
+      .reduce((sum, u) => sum + u.balance, 0);
+  }, [users]);
+
+  const negativeUsers = useMemo(() => {
+    return users.filter(u => u.balance < 0 && u.id !== 'system_master_account');
+  }, [users]);
+
+  // Determine if another administrator has been defined beyond initial unconfigured admin
+  const hasOtherAdmin = useMemo(() => {
+    const admins = users.filter(u => u.isAdmin && u.id !== 'system_master_account');
+    if (admins.length > 1) return true;
+    if (admins.length === 1) {
+      const admin = admins[0];
+      if (admin.id !== 'admin_default_1' && admin.email.toLowerCase() !== 'admin@example.com') {
+        return true;
+      }
+      return !admin.requiresPasswordChange;
+    }
+    return false;
+  }, [users]);
+
+  // Handle Login
+  const handleLogin = async (email: string, pass: string) => {
+    const user = await apiLogin(email, pass);
+    if (user.requiresPasswordChange) {
+      setMustChangePasswordUser(user);
+    } else {
+      setActiveUser(user);
+      if (user.isAdmin) {
+        setCurrentView('admin');
+      } else {
+        setCurrentView('user');
+        setSelectedUserId(user.id);
+      }
+      showToast(`Welcome back, ${user.name}!`);
+    }
+  };
+
+  const handleForcePasswordChange = async (userId: string, newPass: string) => {
+    await apiChangePassword(userId, newPass);
+    setMustChangePasswordUser(null);
+    const refreshed = await apiFetchData();
+    const user = refreshed.users.find(u => u.id === userId);
+    if (user) {
+      setActiveUser(user);
+      setCurrentView(user.isAdmin ? 'admin' : 'user');
+      setSelectedUserId(user.id);
+    }
+    showToast('Password updated successfully. Account unlocked.');
+  };
+
+  const handleLogout = () => {
+    setActiveUser(null);
+    setCurrentView('admin');
+    setSelectedUserId(null);
+    setMustChangePasswordUser(null);
+    showToast('Signed out successfully.', 'info');
+  };
+
+  // Transaction Actions
+  const handleSaveTransaction = async (data: any) => {
+    if (txModal.editingTx) {
+      await apiUpdateTransaction(txModal.editingTx.id, {
+        ...data,
+        authorName: activeUser?.name || 'System Admin',
+      });
+      showToast('Transaction updated successfully.');
+    } else {
+      await apiCreateTransaction({
+        ...data,
+        authorName: activeUser?.name || 'System Admin',
+      });
+      showToast('Transaction posted successfully.');
+    }
+    await loadData();
+  };
+
+  const handleStartEditTransaction = (txId: string) => {
+    const tx = transactions.find(t => t.id === txId);
+    if (!tx) return;
+    setTxModal({
+      isOpen: true,
+      type: tx.type,
+      userId: tx.userId,
+      studentId: tx.studentId,
+      editingTx: tx,
+    });
+  };
+
+  const handleDeleteTransaction = (txId: string) => {
+    setConfirmProps({
+      isOpen: true,
+      title: 'Delete Transaction',
+      message: 'Are you sure you want to delete this transaction record? Account balances will be recalculated atomically.',
+      confirmLabel: 'Delete Entry',
+      variant: 'danger',
+      onCancel: () => setConfirmProps(null),
+      onConfirm: async () => {
+        setConfirmProps(null);
+        try {
+          await apiDeleteTransaction(txId, activeUser?.name);
+          await loadData();
+          showToast('Transaction removed.');
+        } catch (err: any) {
+          showToast(err.message, 'error');
+        }
+      },
+    });
+  };
+
+  const handleBatchDeleteTransactions = (txIds: string[]) => {
+    setConfirmProps({
+      isOpen: true,
+      title: `Delete ${txIds.length} Transactions`,
+      message: `Permanently delete ${txIds.length} transaction entries? All student balances will be automatically recalculated.`,
+      confirmLabel: 'Confirm Batch Deletion',
+      variant: 'danger',
+      onCancel: () => setConfirmProps(null),
+      onConfirm: async () => {
+        setConfirmProps(null);
+        try {
+          for (const id of txIds) {
+            await apiDeleteTransaction(id, activeUser?.name);
+          }
+          await loadData();
+          showToast(`Deleted ${txIds.length} transactions.`);
+        } catch (err: any) {
+          showToast(err.message, 'error');
+        }
+      },
+    });
+  };
+
+  const handleBatchTransactionsSubmit = async (data: any) => {
+    await apiBatchTransactions({
+      ...data,
+      authorName: activeUser?.name || 'System Admin',
+    });
+    await loadData();
+    showToast('Batch transactions applied.');
+  };
+
+  const handleAssessFeesSubmit = async (data: any) => {
+    await apiAssessFees({
+      ...data,
+      authorName: activeUser?.name || 'System Admin',
+    });
+    await loadData();
+    showToast('Fees assessed successfully.');
+  };
+
+  // User Actions
+  const handleSaveUser = async (data: any) => {
+    if (userModal.type === 'newUser') {
+      const res = await apiCreateUser(data);
+      await loadData();
+      showToast(`User created. Initial password: ${res.tempPassword}`, 'success');
+    } else if (userModal.user) {
+      await apiUpdateUser(userModal.user.id, data);
+      await loadData();
+      showToast('Account profile updated.');
+    }
+  };
+
+  const handleDeleteUser = (userId: string) => {
+    const targetUser = users.find(u => u.id === userId);
+    const balanceWarning = targetUser && targetUser.balance < 0
+      ? `\n\nWARNING: This account has an outstanding balance of $${Math.abs(targetUser.balance).toFixed(2)}.`
+      : '';
+
+    setConfirmProps({
+      isOpen: true,
+      title: 'Delete User Account',
+      message: `Permanently delete ${targetUser?.name || 'this account'} and all associated student profiles & transactions?${balanceWarning}`,
+      confirmLabel: 'Delete Account',
+      variant: 'danger',
+      onCancel: () => setConfirmProps(null),
+      onConfirm: async () => {
+        setConfirmProps(null);
+        try {
+          await apiDeleteUser(userId);
+          await loadData();
+          showToast('User account deleted.');
+          if (currentView === 'user' && selectedUserId === userId) {
+            setCurrentView('admin');
+          }
+        } catch (err: any) {
+          showToast(err.message, 'error');
+        }
+      },
+    });
+  };
+
+  const handleBatchDeleteUsers = (userIds: string[]) => {
+    setConfirmProps({
+      isOpen: true,
+      title: `Delete ${userIds.length} Accounts`,
+      message: `Permanently delete ${userIds.length} accounts and all their student records and transactions?`,
+      confirmLabel: 'Confirm Delete',
+      variant: 'danger',
+      onCancel: () => setConfirmProps(null),
+      onConfirm: async () => {
+        setConfirmProps(null);
+        try {
+          for (const uid of userIds) {
+            await apiDeleteUser(uid);
+          }
+          await loadData();
+          showToast(`Deleted ${userIds.length} accounts.`);
+        } catch (err: any) {
+          showToast(err.message, 'error');
+        }
+      },
+    });
+  };
+
+  // Senior Closeout
+  const handleSeniorCloseout = async (onlyPaid: boolean) => {
+    const currentYear = new Date().getFullYear().toString();
+    const seniors = users.filter(u =>
+      u.id !== 'system_master_account' &&
+      u.students?.some(s => String(s.graduationYear) === currentYear) &&
+      (!onlyPaid || u.balance >= 0)
+    );
+
+    if (seniors.length === 0) {
+      showToast('No eligible senior accounts found.', 'info');
+      return;
+    }
+
+    setConfirmProps({
+      isOpen: true,
+      title: `Archive ${seniors.length} Class of ${currentYear} Accounts`,
+      message: `Are you sure you want to archive graduating students for ${seniors.length} accounts? Empty family accounts will be cleanly removed.`,
+      confirmLabel: 'Confirm Closeout',
+      variant: 'warning',
+      onCancel: () => setConfirmProps(null),
+      onConfirm: async () => {
+        setConfirmProps(null);
+        try {
+          for (const u of seniors) {
+            const remaining = u.students.filter(s => String(s.graduationYear) !== currentYear);
+            if (remaining.length === 0 && !u.isAdmin) {
+              await apiDeleteUser(u.id);
+            } else {
+              await apiUpdateUser(u.id, {
+                name: u.name,
+                email: u.email,
+                phoneNumber: u.phoneNumber,
+                isAdmin: u.isAdmin,
+                students: remaining,
+              });
+            }
+          }
+          await loadData();
+          showToast(`Class of ${currentYear} closeout complete.`);
+        } catch (err: any) {
+          showToast(err.message, 'error');
+        }
+      },
+    });
+  };
+
+  // Graduate Middle School to High School
+  const handleGraduateMiddleSchool = async (studentIds: string[]) => {
+    if (studentIds.length === 0) return;
+    try {
+      const author = activeUser?.name || 'Admin';
+      const res = await apiGraduateMiddleSchool(studentIds, author);
+      await loadData();
+      showToast(`Successfully promoted ${res.updatedCount || studentIds.length} Middle School student(s) to High School.`);
+    } catch (err: any) {
+      showToast(err.message, 'error');
+      throw err;
+    }
+  };
+
+  // Senior Write-Off (single & batch)
+  const handleWriteOffSenior = async (payload: {
+    userId: string;
+    studentId?: string | null;
+    amount: number;
+    description: string;
+  }) => {
+    try {
+      const author = activeUser?.name || 'System Admin';
+      await apiWriteOffSenior({
+        ...payload,
+        authorName: author,
+      });
+      await loadData();
+      showToast(`Successfully wrote off $${payload.amount.toFixed(2)}.`);
+    } catch (err: any) {
+      showToast(err.message, 'error');
+      throw err;
+    }
+  };
+
+  const handleBatchWriteOffSeniors = async (items: Array<{
+    userId: string;
+    studentId?: string | null;
+    amount: number;
+    description?: string;
+  }>) => {
+    try {
+      const author = activeUser?.name || 'System Admin';
+      const res = await apiBatchWriteOffSeniors(items, author);
+      await loadData();
+      showToast(`Successfully wrote off unpaid balances for ${res.processedCount || items.length} senior accounts.`);
+    } catch (err: any) {
+      showToast(err.message, 'error');
+      throw err;
+    }
+  };
+
+  // Email reminders
+  const handleEmailBalance = async (user: User) => {
+    try {
+      const msg = siteSettings.reminderTemplate
+        .replace(/{name}/g, user.name)
+        .replace(/{balance}/g, `$${user.balance.toFixed(2)}`)
+        .replace(/{treasurerName}/g, siteSettings.treasurerName);
+
+      const res = await apiSendEmail({
+        to: user.email,
+        toName: user.name,
+        subject: `Student Account Statement - ${siteSettings.title}`,
+        message: msg,
+      });
+
+      if (res.simulated) {
+        showToast('Email simulated (SMTP not configured on server).', 'info');
+      } else {
+        showToast(`Statement emailed to ${user.name}.`);
+      }
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleRemindAllNegative = () => {
+    if (negativeUsers.length === 0) return;
+    setConfirmProps({
+      isOpen: true,
+      title: `Send Balance Notices to ${negativeUsers.length} Accounts`,
+      message: `Send individualized email reminder statements to all ${negativeUsers.length} accounts holding negative balances?`,
+      confirmLabel: 'Dispatch Emails',
+      variant: 'info',
+      onCancel: () => setConfirmProps(null),
+      onConfirm: async () => {
+        setConfirmProps(null);
+        let sent = 0;
+        for (const u of negativeUsers) {
+          try {
+            await handleEmailBalance(u);
+            sent++;
+          } catch {
+            // continue
+          }
+        }
+        showToast(`Dispatched reminders to ${sent} accounts.`);
+      },
+    });
+  };
+
+  const handleUpdateCategory = async (txId: string, newCat: string) => {
+    const tx = transactions.find(t => t.id === txId);
+    if (!tx) return;
+    await apiUpdateTransaction(txId, {
+      type: tx.type,
+      amount: tx.amount,
+      studentId: tx.studentId,
+      date: tx.date,
+      description: tx.description,
+      category: newCat,
+      entity: tx.entity,
+      receiptFile: tx.receiptFile,
+      authorName: activeUser?.name,
+    });
+    await loadData();
+    showToast('Category updated.');
+  };
+
+  const handleAddCategory = async (name: string, type: 'credit' | 'debit') => {
+    await apiCreateCategory(name, type);
+    await loadData();
+    showToast(`Added ${type} category: ${name}`);
+  };
+
+  const handleDeleteCategory = async (name: string) => {
+    await apiDeleteCategory(name);
+    await loadData();
+    showToast(`Category removed: ${name}`);
+  };
+
+  const viewingUser = activeUser
+    ? (users.find(u => u.id === (selectedUserId || activeUser.id)) || activeUser)
+    : null;
+  const viewingTx = transactions.find(t => t.id === viewTxModalId);
+
+  return (
+    <>
+      <ThemeStyles colorTheme={siteSettings.colorTheme} titleFont={siteSettings.titleFont} />
+      {!activeUser ? (
+        <LoginView
+          siteSettings={siteSettings}
+          onLogin={handleLogin}
+          mustChangePasswordUser={mustChangePasswordUser}
+          onForcePasswordChange={handleForcePasswordChange}
+          hasOtherAdmin={hasOtherAdmin}
+        />
+      ) : (
+        <div className="min-h-screen bg-slate-50 font-sans text-slate-900 flex flex-col md:flex-row relative">
+          {/* Sidebar Navigation */}
+          <Navigation
+            currentView={currentView}
+            setCurrentView={v => {
+              setCurrentView(v);
+              if (v === 'user') setSelectedUserId(activeUser.id);
+            }}
+            activeUser={activeUser}
+            siteSettings={siteSettings}
+            onLogout={handleLogout}
+          />
+
+          {/* Main View Area */}
+          <main className="flex-1 overflow-x-hidden md:h-screen md:overflow-y-auto">
+            <div className="max-w-7xl mx-auto p-4 md:p-8">
+          {currentView === 'admin' && activeUser.isAdmin && (
+            <AdminDashboard
+              users={users}
+              transactions={transactions}
+              siteSettings={siteSettings}
+              grandTotal={grandTotal}
+              negativeUsers={negativeUsers}
+              onOpenModal={(type, uid) => {
+                if (type === 'newUser') setUserModal({ isOpen: true, type: 'newUser' });
+                else if (type === 'globalTransaction')
+                  setTxModal({ isOpen: true, type: 'global', userId: uid });
+                else if (type === 'assessFees') setAssessModalOpen(true);
+                else if (type === 'batchTransaction') setBatchModal({ isOpen: true });
+              }}
+              onNavigateToUser={uid => {
+                setSelectedUserId(uid);
+                setCurrentView('user');
+              }}
+              onNavigateToView={setCurrentView}
+              onFilterDirectory={negOnly => setDirectoryNegativeOnly(negOnly)}
+              onSendRemindersAll={handleRemindAllNegative}
+              onViewTransaction={setViewTxModalId}
+            />
+          )}
+
+          {currentView === 'masterDashboard' && activeUser.isAdmin && (
+            <MasterLedger
+              users={users}
+              transactions={transactions}
+              creditCategories={creditCategories}
+              debitCategories={debitCategories}
+              grandTotal={grandTotal}
+              onOpenModal={(type, _uid, txId) => {
+                if (type === 'masterTransaction') {
+                  setTxModal({ isOpen: true, type: 'master' });
+                } else if (type === 'editMasterTransaction' && txId) {
+                  setViewTxModalId(txId);
+                }
+              }}
+              onUpdateCategory={handleUpdateCategory}
+              onDeleteTransaction={handleDeleteTransaction}
+              onViewTransaction={setViewTxModalId}
+            />
+          )}
+
+          {currentView === 'directory' && activeUser.isAdmin && (
+            <StudentDirectory
+              users={users}
+              initialNegativeOnly={directoryNegativeOnly}
+              onOpenModal={(type, uid, sid) => {
+                if (type === 'newUser') setUserModal({ isOpen: true, type: 'newUser' });
+                else if (type === 'credit') setTxModal({ isOpen: true, type: 'credit', userId: uid, studentId: sid, editingTx: null });
+                else if (type === 'debit') setTxModal({ isOpen: true, type: 'debit', userId: uid, studentId: sid, editingTx: null });
+                else if (type === 'editUser') {
+                  const u = users.find(user => user.id === uid);
+                  setUserModal({ isOpen: true, type: 'editUser', user: u });
+                }
+              }}
+              onNavigateToUser={uid => {
+                setSelectedUserId(uid);
+                setCurrentView('user');
+              }}
+              onDeleteUser={handleDeleteUser}
+              onBatchCredit={uids => setBatchModal({ isOpen: true, initialType: 'credit', initialUserIds: uids })}
+              onBatchDebit={uids => setBatchModal({ isOpen: true, initialType: 'debit', initialUserIds: uids })}
+              onBatchDelete={handleBatchDeleteUsers}
+            />
+          )}
+
+          {currentView === 'ledger' && activeUser.isAdmin && (
+            <StudentLedger
+              users={users}
+              transactions={transactions}
+              grandTotal={grandTotal}
+              onOpenModal={(type, uid) => {
+                if (type === 'globalTransaction') setTxModal({ isOpen: true, type: 'global', userId: uid, studentId: null, editingTx: null });
+                else if (type === 'assessFees') setAssessModalOpen(true);
+                else if (type === 'batchTransaction') setBatchModal({ isOpen: true });
+              }}
+              onNavigateToUser={uid => {
+                setSelectedUserId(uid);
+                setCurrentView('user');
+              }}
+              onEditTransaction={handleStartEditTransaction}
+              onDeleteTransaction={handleDeleteTransaction}
+              onBatchDeleteTransactions={handleBatchDeleteTransactions}
+              onViewTransaction={setViewTxModalId}
+            />
+          )}
+
+          {currentView === 'user' && viewingUser && (
+            <UserDashboard
+              user={viewingUser}
+              transactions={transactions}
+              activeUser={activeUser}
+              siteSettings={siteSettings}
+              onBackToAdmin={activeUser.isAdmin ? () => setCurrentView('admin') : undefined}
+              onOpenModal={(type, uid, sid) => {
+                if (type === 'credit') setTxModal({ isOpen: true, type: 'credit', userId: uid, studentId: sid, editingTx: null });
+                else if (type === 'debit') setTxModal({ isOpen: true, type: 'debit', userId: uid, studentId: sid, editingTx: null });
+                else if (type === 'editUser' || type === 'editProfile') {
+                  const u = users.find(user => user.id === uid);
+                  setUserModal({ isOpen: true, type: type as any, user: u });
+                }
+              }}
+              onDeleteUser={handleDeleteUser}
+              onEmailBalance={handleEmailBalance}
+              onEditTransaction={handleStartEditTransaction}
+              onDeleteTransaction={handleDeleteTransaction}
+              onViewTransaction={setViewTxModalId}
+            />
+          )}
+
+          {currentView === 'reports' && activeUser.isAdmin && (
+            <ReportsView
+              users={users}
+              transactions={transactions}
+              grandTotal={grandTotal}
+              fiscalYearStart={siteSettings.fiscalYearStart}
+              masterAccountEnabled={siteSettings.masterAccountEnabled}
+              masterAccountName={siteSettings.masterAccountName}
+            />
+          )}
+
+          {currentView === 'adminFunctions' && activeUser.isAdmin && (
+            <AdminFunctions
+              users={users}
+              transactions={transactions}
+              siteSettings={siteSettings}
+              creditCategories={creditCategories}
+              debitCategories={debitCategories}
+              onSaveTemplate={async t => {
+                await apiUpdateSettings({ reminderTemplate: t });
+                await loadData();
+                showToast('Reminder template saved.');
+              }}
+              onSendEmail={async payload => {
+                await apiSendEmail(payload);
+                showToast(`Email dispatched to ${payload.to}`);
+              }}
+              onImportUsers={async imported => {
+                for (const u of imported) {
+                  await apiCreateUser(u);
+                }
+                await loadData();
+                showToast(`Imported ${imported.length} accounts.`);
+              }}
+              onImportTransactions={async _txs => {
+                await loadData();
+              }}
+              onAddCategory={handleAddCategory}
+              onDeleteCategory={handleDeleteCategory}
+              onCloseoutSeniorClass={handleSeniorCloseout}
+              onGraduateMiddleSchool={handleGraduateMiddleSchool}
+              onNavigateToUser={uid => {
+                setSelectedUserId(uid);
+                setCurrentView('user');
+              }}
+              onWriteOffSenior={handleWriteOffSenior}
+              onBatchWriteOffSeniors={handleBatchWriteOffSeniors}
+            />
+          )}
+
+          {currentView === 'audit' && activeUser.isAdmin && <AuditLogView />}
+
+          {currentView === 'settings' && activeUser.isAdmin && (
+            <SettingsView
+              settings={siteSettings}
+              onSaveSettings={async s => {
+                await apiUpdateSettings(s);
+                await loadData();
+              }}
+              onShowToast={showToast}
+            />
+          )}
+        </div>
+      </main>
+
+      {/* Modals */}
+      {txModal.isOpen && (
+        <TransactionModal
+          isOpen={txModal.isOpen}
+          type={txModal.type}
+          userId={txModal.userId}
+          studentId={txModal.studentId}
+          editingTransaction={txModal.editingTx}
+          users={users}
+          creditCategories={creditCategories}
+          debitCategories={debitCategories}
+          onClose={() => setTxModal(prev => ({ ...prev, isOpen: false, editingTx: null }))}
+          onSubmit={handleSaveTransaction}
+        />
+      )}
+
+      {userModal.isOpen && (
+        <UserModal
+          isOpen={userModal.isOpen}
+          type={userModal.type}
+          user={userModal.user}
+          onClose={() => setUserModal(prev => ({ ...prev, isOpen: false }))}
+          onSubmit={handleSaveUser}
+        />
+      )}
+
+      {batchModal.isOpen && (
+        <BatchTransactionModal
+          isOpen={batchModal.isOpen}
+          initialType={batchModal.initialType}
+          initialUserIds={batchModal.initialUserIds}
+          users={users}
+          onClose={() => setBatchModal(prev => ({ ...prev, isOpen: false }))}
+          onSubmit={handleBatchTransactionsSubmit}
+        />
+      )}
+
+      {assessModalOpen && (
+        <AssessFeesModal
+          isOpen={assessModalOpen}
+          users={users}
+          onClose={() => setAssessModalOpen(false)}
+          onSubmit={handleAssessFeesSubmit}
+        />
+      )}
+
+      {Boolean(viewTxModalId && viewingTx) && (
+        <ViewTransactionModal
+          transaction={viewingTx}
+          users={users}
+          onClose={() => setViewTxModalId(null)}
+          onEdit={handleStartEditTransaction}
+        />
+      )}
+
+      {confirmProps && <ConfirmDialog {...confirmProps} />}
+      <ToastContainer toasts={toasts} onDismiss={id => setToasts(prev => prev.filter(t => t.id !== id))} />
+    </div>
+    )}
+    </>
+  );
+}

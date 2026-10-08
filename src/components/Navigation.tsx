@@ -1,0 +1,213 @@
+import React from 'react';
+import {
+  BarChart,
+  PieChart,
+  User as UserIcon,
+  BookOpen,
+  Users,
+  FileText,
+  Wrench,
+  ShieldCheck,
+  Settings,
+  HelpCircle,
+  LogOut,
+  DollarSign,
+  Shield,
+} from 'lucide-react';
+import { User, SiteSettings } from '../types/ledger';
+
+interface NavigationProps {
+  currentView: string;
+  setCurrentView: (view: string) => void;
+  activeUser: User;
+  siteSettings: SiteSettings;
+  onLogout: () => void;
+}
+
+export const Navigation: React.FC<NavigationProps> = ({
+  currentView,
+  setCurrentView,
+  activeUser,
+  siteSettings,
+  onLogout,
+}) => {
+  return (
+    <aside className="w-full md:w-64 bg-slate-900 text-slate-300 flex flex-col shrink-0 md:sticky top-0 md:h-screen z-20 select-none">
+      <div className="p-5 flex items-center gap-3 text-white font-bold text-lg border-b border-slate-800">
+        {siteSettings.logo ? (
+          <img
+            src={siteSettings.logo}
+            alt="Logo"
+            className="w-9 h-9 rounded-xl object-cover bg-white shrink-0 shadow-md"
+          />
+        ) : (
+          <div className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center shrink-0 shadow-md">
+            <DollarSign className="w-5 h-5 text-white" />
+          </div>
+        )}
+        <div className="truncate">
+          <div
+            className="truncate text-base"
+            style={{ fontFamily: siteSettings.titleFont || 'Inter' }}
+          >
+            {siteSettings.title || 'LedgerSystem'}
+          </div>
+          <div className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
+            {activeUser.isAdmin ? (
+              <span className="text-amber-400 flex items-center gap-0.5">
+                <Shield className="w-3 h-3" /> Admin Portal
+              </span>
+            ) : (
+              <span className="text-blue-400">Student Account</span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <nav className="p-3 flex-1 space-y-1.5 overflow-y-auto">
+        {activeUser.isAdmin && (
+          <button
+            onClick={() => setCurrentView('admin')}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+              currentView === 'admin'
+                ? 'bg-blue-600 text-white shadow-md'
+                : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <BarChart className="w-4 h-4 shrink-0" />
+            <span>Dashboard</span>
+          </button>
+        )}
+
+        {siteSettings.masterAccountEnabled && activeUser.isAdmin && (
+          <button
+            onClick={() => setCurrentView('masterDashboard')}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+              currentView === 'masterDashboard'
+                ? 'bg-blue-600 text-white shadow-md'
+                : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <PieChart className="w-4 h-4 shrink-0" />
+            <span>Master Ledger</span>
+          </button>
+        )}
+
+        <button
+          onClick={() => setCurrentView('user')}
+          className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+            currentView === 'user'
+              ? 'bg-blue-600 text-white shadow-md'
+              : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <UserIcon className="w-4 h-4 shrink-0" />
+          <span>My Account</span>
+        </button>
+
+        {activeUser.isAdmin && (
+          <>
+            <div className="pt-3 pb-1 px-3 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+              Management
+            </div>
+
+            <button
+              onClick={() => setCurrentView('ledger')}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+                currentView === 'ledger'
+                  ? 'bg-blue-600 text-white shadow-md'
+                  : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <BookOpen className="w-4 h-4 shrink-0" />
+              <span>Student Ledger</span>
+            </button>
+
+            <button
+              onClick={() => setCurrentView('directory')}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+                currentView === 'directory'
+                  ? 'bg-blue-600 text-white shadow-md'
+                  : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Users className="w-4 h-4 shrink-0" />
+              <span>Student Directory</span>
+            </button>
+
+            <button
+              onClick={() => setCurrentView('reports')}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+                currentView === 'reports'
+                  ? 'bg-blue-600 text-white shadow-md'
+                  : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <FileText className="w-4 h-4 shrink-0" />
+              <span>Reports</span>
+            </button>
+
+            <button
+              onClick={() => setCurrentView('adminFunctions')}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+                currentView === 'adminFunctions'
+                  ? 'bg-blue-600 text-white shadow-md'
+                  : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Wrench className="w-4 h-4 shrink-0" />
+              <span>Admin Tools</span>
+            </button>
+
+            <button
+              onClick={() => setCurrentView('audit')}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+                currentView === 'audit'
+                  ? 'bg-blue-600 text-white shadow-md'
+                  : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400" />
+              <span>Audit & Health</span>
+            </button>
+
+            <button
+              onClick={() => setCurrentView('settings')}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+                currentView === 'settings'
+                  ? 'bg-blue-600 text-white shadow-md'
+                  : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Settings className="w-4 h-4 shrink-0" />
+              <span>Settings</span>
+            </button>
+          </>
+        )}
+      </nav>
+
+      <div className="p-3 border-t border-slate-800 space-y-2">
+        <a
+          href={`mailto:${siteSettings.treasurerEmail || 'treasurer@example.com'}`}
+          className="w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-200 text-xs transition-colors"
+        >
+          <HelpCircle className="w-4 h-4 shrink-0" />
+          <div className="text-left truncate">
+            <div className="font-semibold truncate">Treasurer Support</div>
+            <div className="text-[10px] text-slate-500 truncate">
+              {siteSettings.treasurerName}
+            </div>
+          </div>
+        </a>
+
+        <button
+          onClick={onLogout}
+          className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-rose-400 hover:bg-rose-950/40 hover:text-rose-300 text-xs font-semibold transition-colors"
+        >
+          <LogOut className="w-4 h-4 shrink-0" />
+          <span>Sign Out</span>
+        </button>
+      </div>
+    </aside>
+  );
+};

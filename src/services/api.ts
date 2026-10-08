@@ -1,0 +1,381 @@
+import { User, Transaction, SiteSettings, AuditLog, SystemStats } from '../types/ledger';
+
+const API_BASE = '/api';
+
+export async function apiFetchData(): Promise<{
+  users: User[];
+  transactions: Transaction[];
+  settings: SiteSettings;
+  categories: { credit: string[]; debit: string[] };
+}> {
+  const res = await fetch(`${API_BASE}/data`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ message: 'Failed to fetch ledger data' }));
+    throw new Error(err.message || 'Server error');
+  }
+  const json = await res.json();
+  return {
+    users: json.users || [],
+    transactions: json.transactions || [],
+    settings: json.settings || {},
+    categories: json.categories || { credit: [], debit: [] },
+  };
+}
+
+export async function apiLogin(email: string, password: string): Promise<User> {
+  const res = await fetch(`${API_BASE}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Invalid email or password');
+  }
+  return data.user;
+}
+
+export async function apiChangePassword(userId: string, newPassword: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/auth/change-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId, newPassword }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update password');
+  }
+}
+
+export async function apiCreateTransaction(payload: {
+  userId: string;
+  studentId?: string | null;
+  type: 'credit' | 'debit';
+  amount: number;
+  date?: string;
+  description: string;
+  category?: string;
+  entity?: string;
+  receiptFile?: string | null;
+  authorName?: string;
+}): Promise<string> {
+  const res = await fetch(`${API_BASE}/transactions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to create transaction');
+  }
+  return data.transactionId;
+}
+
+export async function apiUpdateTransaction(
+  id: string,
+  payload: {
+    type: 'credit' | 'debit';
+    amount: number;
+    studentId?: string | null;
+    date?: string;
+    description: string;
+    category?: string;
+    entity?: string;
+    receiptFile?: string | null;
+    authorName?: string;
+  }
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/transactions/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update transaction');
+  }
+}
+
+export async function apiDeleteTransaction(id: string, authorName?: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/transactions/${id}?authorName=${encodeURIComponent(authorName || '')}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to delete transaction');
+  }
+}
+
+export async function apiBatchTransactions(payload: {
+  targets: Array<{ userId: string; studentId?: string | null }>;
+  type: 'credit' | 'debit';
+  amount: number;
+  description: string;
+  category?: string;
+  authorName?: string;
+}): Promise<number> {
+  const res = await fetch(`${API_BASE}/transactions/batch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to execute batch transactions');
+  }
+  return data.count;
+}
+
+export async function apiAssessFees(payload: {
+  targetLevel: string;
+  amount: number;
+  description: string;
+  date?: string;
+  authorName?: string;
+}): Promise<number> {
+  const res = await fetch(`${API_BASE}/transactions/assess-fees`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to assess fees');
+  }
+  return data.count;
+}
+
+export async function apiCreateUser(payload: {
+  name: string;
+  email: string;
+  phoneNumber?: string;
+  students: any[];
+  isAdmin: boolean;
+}): Promise<{ userId: string; tempPassword: string }> {
+  const res = await fetch(`${API_BASE}/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to create user');
+  }
+  return { userId: data.userId, tempPassword: data.tempPassword };
+}
+
+export async function apiUpdateUser(
+  id: string,
+  payload: {
+    name: string;
+    email: string;
+    phoneNumber?: string;
+    students?: any[];
+    isAdmin?: boolean;
+    newPassword?: string;
+  }
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/users/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update user');
+  }
+}
+
+export async function apiDeleteUser(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/users/${id}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to delete user');
+  }
+}
+
+export async function apiUploadReceipt(file: File): Promise<string> {
+  const formData = new FormData();
+  formData.append('receipt', file);
+  const res = await fetch(`${API_BASE}/upload/receipt`, {
+    method: 'POST',
+    body: formData,
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to upload receipt');
+  }
+  return data.url;
+}
+
+export async function apiUploadLogo(file: File): Promise<string> {
+  const formData = new FormData();
+  formData.append('logo', file);
+  const res = await fetch(`${API_BASE}/upload/logo`, {
+    method: 'POST',
+    body: formData,
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to upload logo');
+  }
+  return data.url;
+}
+
+export async function apiRemoveLogo(): Promise<void> {
+  const res = await fetch(`${API_BASE}/logo`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to remove logo');
+  }
+}
+
+export async function apiSendEmail(payload: {
+  to: string;
+  toName?: string;
+  subject: string;
+  message: string;
+}): Promise<{ message: string; simulated?: boolean }> {
+  const res = await fetch(`${API_BASE}/send-email`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to send email');
+  }
+  return data;
+}
+
+export async function apiUpdateSettings(settings: Partial<SiteSettings>): Promise<void> {
+  const res = await fetch(`${API_BASE}/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settings),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update settings');
+  }
+}
+
+export async function apiGraduateMiddleSchool(
+  studentIds: string[],
+  authorName?: string
+): Promise<{ updatedCount: number }> {
+  const res = await fetch(`${API_BASE}/students/batch-graduate-ms`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ studentIds, authorName }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to graduate Middle School students');
+  }
+  return data;
+}
+
+export async function apiWriteOffSenior(payload: {
+  userId: string;
+  studentId?: string | null;
+  amount: number;
+  description?: string;
+  authorName?: string;
+}): Promise<{ transactionId: string }> {
+  const res = await fetch(`${API_BASE}/seniors/write-off`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to write off account');
+  }
+  return data;
+}
+
+export async function apiBatchWriteOffSeniors(
+  writeOffs: Array<{
+    userId: string;
+    studentId?: string | null;
+    amount: number;
+    description?: string;
+  }>,
+  authorName?: string
+): Promise<{ processedCount: number; totalAmount: number }> {
+  const res = await fetch(`${API_BASE}/seniors/batch-write-off`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ writeOffs, authorName }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to batch write off accounts');
+  }
+  return data;
+}
+
+export async function apiCreateCategory(name: string, type: 'credit' | 'debit'): Promise<void> {
+  const res = await fetch(`${API_BASE}/categories`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, type }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to create category');
+  }
+}
+
+export async function apiDeleteCategory(name: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/categories/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to delete category');
+  }
+}
+
+export async function apiFetchAuditLogs(): Promise<AuditLog[]> {
+  const res = await fetch(`${API_BASE}/audit/logs`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to fetch audit logs');
+  }
+  return data.logs || [];
+}
+
+export async function apiFetchSystemHealth(): Promise<SystemStats> {
+  const res = await fetch(`${API_BASE}/system/health`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to fetch system stats');
+  }
+  return data.stats;
+}
+
+export async function apiCreateBackup(): Promise<{ filename: string; size: number }> {
+  const res = await fetch(`${API_BASE}/backup`, {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to create backup');
+  }
+  return { filename: data.filename, size: data.size };
+}
+
+export async function apiFetchBackups(): Promise<Array<{ filename: string; size: number; date: string }>> {
+  const res = await fetch(`${API_BASE}/backups`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to fetch backups');
+  }
+  return data.backups || [];
+}
