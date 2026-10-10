@@ -12,39 +12,65 @@ import {
   Image as ImageIcon,
   Globe,
   Sparkles,
+  FileSpreadsheet,
+  Layers,
+  Check,
+  QrCode,
+  ExternalLink,
 } from 'lucide-react';
-import { SiteSettings } from '../types/ledger';
+import { SiteSettings, User } from '../types/ledger';
+import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
 import {
-  apiCreateBackup,
-  apiFetchBackups,
   apiSendEmail,
   apiUploadLogo,
   apiRemoveLogo,
 } from '../services/api';
-import { formatDateTime } from '../utils/formatters';
 import { THEME_PALETTES } from './ThemeStyles';
+import { BackupRestoreManager } from './BackupRestoreManager';
+import { generateQrCodeDataUrl } from '../utils/qrcode';
 
 interface SettingsViewProps {
   settings: SiteSettings;
   onSaveSettings: (settings: Partial<SiteSettings>) => Promise<void>;
   onShowToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  onReloadData?: () => Promise<void>;
+  activeUser?: User | null;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   onSaveSettings,
   onShowToast,
+  onReloadData,
+  activeUser,
 }) => {
   const [formData, setFormData] = useState<SiteSettings>({ ...settings });
   const [showPassword, setShowPassword] = useState(false);
-  const [backups, setBackups] = useState<Array<{ filename: string; size: number; date: string }>>([]);
   const [testingEmail, setTestingEmail] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [paymentQrPreview, setPaymentQrPreview] = useState<string>('');
 
   useEffect(() => {
     setFormData({ ...settings });
-    apiFetchBackups().then(setBackups).catch(console.error);
   }, [settings]);
+
+  useEffect(() => {
+    let active = true;
+    if (!formData.paymentUrl?.trim()) {
+      setPaymentQrPreview('');
+      return;
+    }
+    generateQrCodeDataUrl(formData.paymentUrl.trim(), { width: 180, margin: 1 })
+      .then(url => {
+        if (active) setPaymentQrPreview(url);
+      })
+      .catch(() => {
+        if (active) setPaymentQrPreview('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [formData.paymentUrl]);
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -92,6 +118,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onShowToast('Typography font updated.', 'info');
   };
 
+  const handleExportModeChange = async (mode: 'detail' | 'summary') => {
+    setFormData(prev => ({ ...prev, csvExportDetailMode: mode }));
+    await onSaveSettings({ ...formData, csvExportDetailMode: mode });
+    onShowToast(
+      mode === 'detail'
+        ? 'CSV export format set to Full Detail (all transactions & line items)'
+        : 'CSV export format set to Summarized Balances (student & account totals)',
+      'success'
+    );
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     await onSaveSettings(formData);
@@ -116,17 +153,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       onShowToast(`Email delivery test failed: ${err.message}`, 'error');
     } finally {
       setTestingEmail(false);
-    }
-  };
-
-  const handleCreateBackup = async () => {
-    try {
-      const res = await apiCreateBackup();
-      onShowToast(`Backup created: ${res.filename}`, 'success');
-      const b = await apiFetchBackups();
-      setBackups(b);
-    } catch (err: any) {
-      onShowToast(`Backup failed: ${err.message}`, 'error');
     }
   };
 
@@ -243,16 +269,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Online Payment Link URL
+                <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
+                  <span className="flex items-center gap-1.5">
+                    <QrCode className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Online Payment Link URL (QR Code Source)</span>
+                  </span>
+                  {formData.paymentUrl && (
+                    <span className="text-[10px] text-emerald-600 font-bold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                      QR Generated
+                    </span>
+                  )}
                 </label>
                 <input
                   type="url"
-                  placeholder="https://paypal.me/..."
+                  placeholder="https://paypal.me/... or https://square.link/..."
                   value={formData.paymentUrl || ''}
                   onChange={e => setFormData({ ...formData, paymentUrl: e.target.value })}
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none"
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-indigo-500"
                 />
+                <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                  A high-resolution QR code is automatically generated for each student account linking directly to this payment portal so parents can scan with their phone camera to pay.
+                </p>
+
+                {/* Live QR Code Preview Card */}
+                {paymentQrPreview && (
+                  <div className="mt-2.5 p-3 bg-indigo-50/70 border border-indigo-200 rounded-2xl flex items-center gap-3 animate-in fade-in">
+                    <div className="p-1.5 bg-white rounded-xl shadow-2xs border border-indigo-100 shrink-0">
+                      <img
+                        src={paymentQrPreview}
+                        alt="Payment QR Code Preview"
+                        className="w-14 h-14 object-contain"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                        <span>Live Student QR Code Preview</span>
+                      </div>
+                      <p className="text-[11px] text-indigo-800/80 truncate mt-0.5">
+                        {formData.paymentUrl}
+                      </p>
+                    </div>
+                    <a
+                      href={formData.paymentUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-2xs font-semibold shrink-0 flex items-center gap-1 transition-colors"
+                      title="Test URL in new tab"
+                    >
+                      <span>Test Link</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -287,15 +355,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {/* Browser Tab Simulation */}
                   <div className="bg-slate-100 p-2 rounded-lg border border-slate-200 flex items-center gap-2">
                     <div className="bg-white px-3 py-1.5 rounded-md border border-slate-200 shadow-xs flex items-center gap-2 max-w-[220px] truncate">
-                      {formData.logo ? (
-                        <img
-                          src={formData.logo}
-                          alt="Favicon"
-                          className="w-4 h-4 rounded object-cover shrink-0"
-                        />
-                      ) : (
-                        <Globe className="w-4 h-4 text-blue-600 shrink-0" />
-                      )}
+                      <img
+                        src={formData.logo || DEFAULT_LOGO_URL}
+                        alt="Favicon"
+                        onError={handleLogoImageError}
+                        className="w-4 h-4 rounded object-cover shrink-0"
+                      />
                       <span className="text-xs font-medium text-slate-700 truncate">
                         {formData.title || 'LedgerSystem'}
                       </span>
@@ -305,27 +370,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                   {/* Actual Logo Badge */}
                   <div className="flex items-center gap-3 pt-1">
-                    {formData.logo ? (
-                      <div className="w-14 h-14 rounded-xl border border-slate-200 bg-white p-1 shadow-xs flex items-center justify-center shrink-0 overflow-hidden">
-                        <img
-                          src={formData.logo}
-                          alt="Current Logo"
-                          className="w-full h-full object-contain rounded-lg"
-                        />
-                      </div>
-                    ) : (
-                      <div className="w-14 h-14 rounded-xl border border-dashed border-slate-300 bg-slate-50 flex flex-col items-center justify-center text-slate-400 shrink-0">
-                        <ImageIcon className="w-6 h-6 stroke-1" />
-                        <span className="text-[9px] mt-0.5">No Logo</span>
-                      </div>
-                    )}
+                    <div className="w-14 h-14 rounded-xl border border-slate-200 bg-white p-1 shadow-xs flex items-center justify-center shrink-0 overflow-hidden">
+                      <img
+                        src={formData.logo || DEFAULT_LOGO_URL}
+                        alt="Current Logo"
+                        onError={handleLogoImageError}
+                        className="w-full h-full object-contain rounded-lg"
+                      />
+                    </div>
 
                     <div className="text-xs">
                       <div className="font-semibold text-slate-800">
-                        {formData.logo ? 'Custom Logo Active' : 'Default Icon Active'}
+                        {formData.logo && formData.logo !== DEFAULT_LOGO_URL
+                          ? 'Custom Logo Active'
+                          : 'Default Logo Active'}
                       </div>
                       <div className="text-slate-400 text-[11px]">
-                        {formData.logo ? 'Used in sidebar and browser tab' : 'Standard dollar emblem in use'}
+                        {formData.logo && formData.logo !== DEFAULT_LOGO_URL
+                          ? 'Used in sidebar and browser tab'
+                          : 'Standard organization emblem in use (fallback)'}
                       </div>
                     </div>
                   </div>
@@ -350,14 +413,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     />
                   </label>
 
-                  {formData.logo && (
+                  {formData.logo && formData.logo !== DEFAULT_LOGO_URL && (
                     <button
                       type="button"
                       onClick={handleRemoveLogo}
                       className="w-full py-2 px-3 text-xs font-semibold text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-colors flex items-center justify-center gap-1.5"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      <span>Remove Custom Logo & Reset Favicon</span>
+                      <span>Remove Custom Logo & Reset to Default</span>
                     </button>
                   )}
                 </div>
@@ -516,60 +579,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </form>
 
-        {/* Database Backups Section */}
+        {/* Database Backups & Restore Section */}
         <div className="mt-8 pt-6 border-t border-slate-200">
-          <div className="flex justify-between items-center mb-4">
-            <div>
-              <h3 className="font-bold text-sm text-slate-800 flex items-center gap-2">
-                <Database className="w-4 h-4 text-emerald-600" />
-                <span>Database Backups & Snapshot Archives</span>
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Generate timestamped SQLite snapshots of the active ledger
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleCreateBackup}
-              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-colors"
-            >
-              <CheckCircle className="w-3.5 h-3.5" />
-              <span>Create Backup Snapshot</span>
-            </button>
-          </div>
-
-          <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/50">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="bg-slate-100 text-slate-600 uppercase text-[11px] font-semibold border-b border-slate-200">
-                  <th className="px-4 py-2.5">Snapshot Filename</th>
-                  <th className="px-4 py-2.5">Size</th>
-                  <th className="px-4 py-2.5">Timestamp</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {backups.length === 0 ? (
-                  <tr>
-                    <td colSpan={3} className="px-4 py-6 text-center text-slate-400">
-                      No backup snapshots yet. Click "Create Backup Snapshot" above.
-                    </td>
-                  </tr>
-                ) : (
-                  backups.map(b => (
-                    <tr key={b.filename} className="hover:bg-slate-100/60">
-                      <td className="px-4 py-2.5 font-mono font-medium text-slate-700">
-                        {b.filename}
-                      </td>
-                      <td className="px-4 py-2.5 text-slate-500">
-                        {(b.size / 1024).toFixed(1)} KB
-                      </td>
-                      <td className="px-4 py-2.5 text-slate-500">{formatDateTime(b.date)}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+          <BackupRestoreManager
+            onReloadData={onReloadData}
+            onShowToast={onShowToast}
+            activeUser={activeUser}
+          />
         </div>
       </div>
     </div>

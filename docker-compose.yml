@@ -1,0 +1,20 @@
+services:
+  ledger:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ledger-app:latest
+    container_name: ledger-app
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-3000}:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+    volumes:
+      # Persistent database storage (keeps all accounts, students, transactions)
+      - ./data:/app/data
+      # Persistent uploads (logos, receipts)
+      - ./uploads:/app/uploads
+      # Persistent backups (automated & manual SQLite backups)
+      - ./backups:/app/backups

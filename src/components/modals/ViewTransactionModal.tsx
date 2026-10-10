@@ -1,11 +1,12 @@
 import React from 'react';
 import { Info, X, ExternalLink, Edit3, User as UserIcon } from 'lucide-react';
-import { Transaction, User } from '../../types/ledger';
+import { Transaction, User, SiteSettings } from '../../types/ledger';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 
 interface ViewTransactionModalProps {
   transaction?: Transaction | null;
   users: User[];
+  siteSettings?: SiteSettings;
   onClose: () => void;
   onEdit?: (txId: string) => void;
 }
@@ -13,6 +14,7 @@ interface ViewTransactionModalProps {
 export const ViewTransactionModal: React.FC<ViewTransactionModalProps> = ({
   transaction,
   users,
+  siteSettings,
   onClose,
   onEdit,
 }) => {
@@ -96,7 +98,7 @@ export const ViewTransactionModal: React.FC<ViewTransactionModalProps> = ({
                 Account
               </span>
               <span className="text-slate-800 font-semibold">
-                {isMaster ? 'Master Revenue Ledger' : user?.name || 'Unknown User'}
+                {isMaster ? (siteSettings?.masterAccountName || 'Master Revenue Ledger') : user?.name || 'Unknown User'}
               </span>
             </div>
 

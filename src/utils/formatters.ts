@@ -74,17 +74,46 @@ export const exportCSV = (
   URL.revokeObjectURL(url);
 };
 
+export const downloadRawCSV = (filename: string, csvContent: string) => {
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  const cleanFilename = filename.endsWith('.csv') ? filename : `${filename}.csv`;
+  link.setAttribute('download', cleanFilename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+};
+
 export const exportPDF = (
   title: string,
   headers: string[],
   data: (string | number)[][],
-  summary?: Array<{ label: string; value: string }>
+  summary?: Array<{ label: string; value: string }>,
+  options?: {
+    qrCodeDataUrl?: string;
+    paymentUrl?: string;
+    studentName?: string;
+  }
 ) => {
   const printWindow = window.open('', '', 'height=750,width=950');
   if (!printWindow) {
     console.warn('Popup blocked');
     return;
   }
+
+  const qrHtml = options?.qrCodeDataUrl && options?.paymentUrl
+    ? `<div style="display:flex;align-items:center;gap:16px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:14px;margin:16px 0;">
+        <img src="${options.qrCodeDataUrl}" style="width:105px;height:105px;border-radius:6px;background:#ffffff;padding:4px;border:1px solid #cbd5e1;" alt="Payment QR Code" />
+        <div style="flex:1;">
+          <div style="font-size:13px;font-weight:700;color:#0f172a;text-transform:uppercase;letter-spacing:0.5px;">Parent Online Payment QR Code</div>
+          <div style="font-size:12px;color:#475569;margin-top:2px;">Scan with your smartphone camera to access the online payment portal directly:</div>
+          <div style="font-size:11px;color:#4338ca;font-weight:600;word-break:break-all;margin-top:4px;font-family:monospace;background:#eef2ff;padding:4px 8px;border-radius:4px;display:inline-block;">${options.paymentUrl}</div>
+        </div>
+       </div>`
+    : '';
 
   const summaryHtml = summary
     ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:20px 0;">
@@ -129,6 +158,7 @@ export const exportPDF = (
         <h1>${title}</h1>
         <div class="meta">Generated: ${new Date().toLocaleString()}</div>
         ${summaryHtml}
+        ${qrHtml}
         <table>
           <thead>
             <tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr>
@@ -148,3 +178,53 @@ export const exportPDF = (
     printWindow.close();
   }, 300);
 };
+
+export function parseCSV(text: string): { headers: string[]; rows: string[][] } {
+  // Strip UTF-8 BOM if present
+  const cleanText = (text || '').replace(/^\uFEFF/, '');
+  const result: string[][] = [];
+  let currentRow: string[] = [];
+  let currentField = '';
+  let insideQuote = false;
+
+  for (let i = 0; i < cleanText.length; i++) {
+    const char = cleanText[i];
+    const nextChar = cleanText[i + 1];
+
+    if (char === '"') {
+      if (insideQuote && nextChar === '"') {
+        currentField += '"';
+        i++; // skip escaped quote
+      } else {
+        insideQuote = !insideQuote;
+      }
+    } else if (char === ',' && !insideQuote) {
+      currentRow.push(currentField.trim());
+      currentField = '';
+    } else if ((char === '\r' || char === '\n') && !insideQuote) {
+      if (char === '\r' && nextChar === '\n') {
+        i++;
+      }
+      currentRow.push(currentField.trim());
+      currentField = '';
+      if (currentRow.some(val => val.length > 0)) {
+        result.push(currentRow);
+      }
+      currentRow = [];
+    } else {
+      currentField += char;
+    }
+  }
+
+  if (currentField.length > 0 || currentRow.length > 0) {
+    currentRow.push(currentField.trim());
+    if (currentRow.some(val => val.length > 0)) {
+      result.push(currentRow);
+    }
+  }
+
+  if (result.length === 0) return { headers: [], rows: [] };
+  const headers = result[0].map(h => h.replace(/^"|"$/g, '').trim());
+  const rows = result.slice(1);
+  return { headers, rows };
+}

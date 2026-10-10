@@ -23,10 +23,23 @@ import {
   AlertCircle,
   Mail,
   Phone,
+  Shield,
+  Key,
+  Copy,
+  Check,
+  Lock,
+  Edit,
+  RefreshCw,
+  UserCheck,
+  UserPlus,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { User, Student, Transaction, SiteSettings } from '../types/ledger';
-import { formatCurrency, exportCSV } from '../utils/formatters';
+import { formatCurrency, exportCSV, parseCSV } from '../utils/formatters';
 import { MultiSearchableSelect } from './SearchableSelect';
+import { apiCreateUser, apiUpdateUser, apiDeleteUser } from '../services/api';
+import { BackupRestoreManager } from './BackupRestoreManager';
+import { TransactionCsvImportModal } from './modals/TransactionCsvImportModal';
 
 export interface SeniorRecord {
   id: string;
@@ -62,6 +75,10 @@ interface AdminFunctionsProps {
   onNavigateToUser?: (userId: string) => void;
   onWriteOffSenior?: (payload: { userId: string; studentId?: string | null; amount: number; description: string }) => Promise<void>;
   onBatchWriteOffSeniors?: (items: Array<{ userId: string; studentId?: string | null; amount: number; description?: string }>) => Promise<void>;
+  activeUser?: User | null;
+  onDeleteUser?: (userId: string) => void;
+  onReloadData?: () => Promise<void>;
+  onShowToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
 export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
@@ -81,8 +98,14 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   onNavigateToUser,
   onWriteOffSenior,
   onBatchWriteOffSeniors,
+  activeUser,
+  onDeleteUser,
+  onReloadData,
+  onShowToast,
 }) => {
-  const [activeTab, setActiveTab] = useState<'email' | 'data' | 'categories'>('email');
+  const [activeTab, setActiveTab] = useState<'email' | 'data' | 'categories' | 'admins'>('email');
+  const [showTxImportModal, setShowTxImportModal] = useState(false);
+  const [txImportInitialFile, setTxImportInitialFile] = useState<File | null>(null);
 
   // Email form state
   const [emailTarget, setEmailTarget] = useState<'negative' | 'gradYear' | 'custom' | 'all'>('negative');
@@ -274,6 +297,309 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     }
   };
 
+  // ==========================================
+  // MANAGE ADMIN ACCOUNTS (ACCOUNTS WITH NO LINKED STUDENTS)
+  // ==========================================
+
+  const noStudentAccounts = useMemo(() => {
+    return users
+      .filter(u => u.id !== 'system_master_account' && (!u.students || u.students.length === 0))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [users]);
+
+  const allAdminAccounts = useMemo(() => {
+    return users
+      .filter(u => u.id !== 'system_master_account' && u.isAdmin)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [users]);
+
+  // Admin Accounts UI State
+  const [adminScopeFilter, setAdminScopeFilter] = useState<'noStudents' | 'allAdmins'>('noStudents');
+  const [adminSearchQuery, setAdminSearchQuery] = useState('');
+  const [adminRoleFilter, setAdminRoleFilter] = useState<'all' | 'admin' | 'standard'>('all');
+  const [createAdminModalOpen, setCreateAdminModalOpen] = useState(false);
+  const [editAdminModal, setEditAdminModal] = useState<User | null>(null);
+  const [resetPasswordModal, setResetPasswordModal] = useState<User | null>(null);
+  const [deleteConfirmUser, setDeleteConfirmUser] = useState<User | null>(null);
+  const [credentialsNotice, setCredentialsNotice] = useState<{
+    name: string;
+    email: string;
+    tempPassword?: string;
+    message: string;
+  } | null>(null);
+  const [copiedCredentials, setCopiedCredentials] = useState(false);
+  const [isSavingAdmin, setIsSavingAdmin] = useState(false);
+
+  // New admin form state
+  const [newAdminName, setNewAdminName] = useState('');
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminPhone, setNewAdminPhone] = useState('');
+  const [newAdminIsAdmin, setNewAdminIsAdmin] = useState(true);
+  const [newAdminPasswordType, setNewAdminPasswordType] = useState<'auto' | 'custom'>('auto');
+  const [newAdminCustomPassword, setNewAdminCustomPassword] = useState('');
+  const [newAdminMustChange, setNewAdminMustChange] = useState(true);
+
+  // Edit admin form state
+  const [editName, setEditName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editIsAdmin, setEditIsAdmin] = useState(false);
+
+  // Reset password form state
+  const [resetPassValue, setResetPassValue] = useState('');
+  const [resetMustChange, setResetMustChange] = useState(true);
+
+  const displayedAdminAccounts = useMemo(() => {
+    const baseList = adminScopeFilter === 'noStudents' ? noStudentAccounts : allAdminAccounts;
+    return baseList.filter(u => {
+      // Role filter
+      if (adminRoleFilter === 'admin' && !u.isAdmin) return false;
+      if (adminRoleFilter === 'standard' && u.isAdmin) return false;
+      // Search query
+      if (adminSearchQuery.trim()) {
+        const q = adminSearchQuery.toLowerCase();
+        const matchesName = u.name.toLowerCase().includes(q);
+        const matchesEmail = u.email.toLowerCase().includes(q);
+        const matchesPhone = u.phoneNumber ? u.phoneNumber.toLowerCase().includes(q) : false;
+        if (!matchesName && !matchesEmail && !matchesPhone) return false;
+      }
+      return true;
+    });
+  }, [adminScopeFilter, noStudentAccounts, allAdminAccounts, adminRoleFilter, adminSearchQuery]);
+
+  const handleCreateAdminSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newAdminName.trim() || !newAdminEmail.trim()) {
+      setStatusNotice({ type: 'error', text: 'Name and email are required.' });
+      return;
+    }
+    if (newAdminPasswordType === 'custom' && newAdminCustomPassword.trim().length < 6) {
+      setStatusNotice({ type: 'error', text: 'Custom password must be at least 6 characters.' });
+      return;
+    }
+
+    setIsSavingAdmin(true);
+    setStatusNotice(null);
+    try {
+      const res = await apiCreateUser({
+        name: newAdminName.trim(),
+        email: newAdminEmail.trim(),
+        phoneNumber: newAdminPhone.trim() || undefined,
+        students: [], // Explicitly no linked students
+        isAdmin: newAdminIsAdmin,
+        initialPassword: newAdminPasswordType === 'custom' ? newAdminCustomPassword.trim() : undefined,
+        requiresPasswordChange: newAdminMustChange,
+      });
+
+      await onReloadData?.();
+      setCreateAdminModalOpen(false);
+      setCredentialsNotice({
+        name: newAdminName.trim(),
+        email: newAdminEmail.trim(),
+        tempPassword: res.tempPassword,
+        message: 'Admin account created successfully with no linked students.',
+      });
+      setStatusNotice({
+        type: 'success',
+        text: `Created account for ${newAdminName.trim()}. Initial password: ${res.tempPassword}`,
+      });
+      // Reset form
+      setNewAdminName('');
+      setNewAdminEmail('');
+      setNewAdminPhone('');
+      setNewAdminIsAdmin(true);
+      setNewAdminPasswordType('auto');
+      setNewAdminCustomPassword('');
+      setNewAdminMustChange(true);
+    } catch (err: any) {
+      setStatusNotice({ type: 'error', text: err.message || 'Failed to create admin account.' });
+    } finally {
+      setIsSavingAdmin(false);
+    }
+  };
+
+  const handleOpenEditAdmin = (u: User) => {
+    setEditAdminModal(u);
+    setEditName(u.name);
+    setEditEmail(u.email);
+    setEditPhone(u.phoneNumber || '');
+    setEditIsAdmin(u.isAdmin);
+  };
+
+  const handleUpdateAdminSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editAdminModal) return;
+    if (!editName.trim() || !editEmail.trim()) {
+      setStatusNotice({ type: 'error', text: 'Name and email are required.' });
+      return;
+    }
+
+    // Safety: Protect the only admin from losing admin status
+    if (editAdminModal.isAdmin && !editIsAdmin) {
+      const totalAdmins = users.filter(x => x.isAdmin && x.id !== 'system_master_account').length;
+      if (totalAdmins <= 1) {
+        setStatusNotice({
+          type: 'error',
+          text: 'Action denied: Cannot remove administrator status from the only administrator.',
+        });
+        return;
+      }
+    }
+
+    setIsSavingAdmin(true);
+    setStatusNotice(null);
+    try {
+      await apiUpdateUser(editAdminModal.id, {
+        name: editName.trim(),
+        email: editEmail.trim(),
+        phoneNumber: editPhone.trim() || undefined,
+        isAdmin: editIsAdmin,
+        students: editAdminModal.students || [],
+      });
+      await onReloadData?.();
+      setEditAdminModal(null);
+      setStatusNotice({ type: 'success', text: `Updated account details for ${editName.trim()}.` });
+    } catch (err: any) {
+      setStatusNotice({ type: 'error', text: err.message || 'Failed to update account.' });
+    } finally {
+      setIsSavingAdmin(false);
+    }
+  };
+
+  const handleToggleAdminStatus = async (targetUser: User) => {
+    const willBeAdmin = !targetUser.isAdmin;
+    if (!willBeAdmin) {
+      const totalAdmins = users.filter(x => x.isAdmin && x.id !== 'system_master_account').length;
+      if (totalAdmins <= 1) {
+        setStatusNotice({
+          type: 'error',
+          text: 'Action denied: Cannot revoke administrator privileges from the only system administrator.',
+        });
+        return;
+      }
+    }
+
+    setStatusNotice(null);
+    try {
+      await apiUpdateUser(targetUser.id, {
+        name: targetUser.name,
+        email: targetUser.email,
+        isAdmin: willBeAdmin,
+        students: targetUser.students || [],
+      });
+      await onReloadData?.();
+      setStatusNotice({
+        type: 'success',
+        text: willBeAdmin
+          ? `Granted administrator privileges to ${targetUser.name}.`
+          : `Revoked administrator privileges from ${targetUser.name}.`,
+      });
+    } catch (err: any) {
+      setStatusNotice({ type: 'error', text: err.message || 'Failed to toggle admin status.' });
+    }
+  };
+
+  const handleOpenResetPassword = (u: User) => {
+    setResetPasswordModal(u);
+    const randomPass =
+      Math.random().toString(36).substring(2, 6) +
+      Math.random().toString(36).substring(2, 6).toUpperCase() +
+      '!';
+    setResetPassValue(randomPass);
+    setResetMustChange(true);
+  };
+
+  const handleConfirmResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetPasswordModal) return;
+    if (!resetPassValue.trim() || resetPassValue.trim().length < 6) {
+      setStatusNotice({ type: 'error', text: 'Password must be at least 6 characters.' });
+      return;
+    }
+
+    setIsSavingAdmin(true);
+    setStatusNotice(null);
+    try {
+      await apiUpdateUser(resetPasswordModal.id, {
+        name: resetPasswordModal.name,
+        email: resetPasswordModal.email,
+        newPassword: resetPassValue.trim(),
+        requiresPasswordChange: resetMustChange,
+        students: resetPasswordModal.students || [],
+      });
+      await onReloadData?.();
+      setResetPasswordModal(null);
+      setCredentialsNotice({
+        name: resetPasswordModal.name,
+        email: resetPasswordModal.email,
+        tempPassword: resetPassValue.trim(),
+        message: 'Password successfully updated.',
+      });
+      setStatusNotice({
+        type: 'success',
+        text: `Password updated for ${resetPasswordModal.name}.`,
+      });
+    } catch (err: any) {
+      setStatusNotice({ type: 'error', text: err.message || 'Failed to reset password.' });
+    } finally {
+      setIsSavingAdmin(false);
+    }
+  };
+
+  const handleDeleteAdminSubmit = async () => {
+    if (!deleteConfirmUser) return;
+    if (activeUser?.id === deleteConfirmUser.id) {
+      setStatusNotice({ type: 'error', text: 'Cannot delete your own currently signed-in account.' });
+      setDeleteConfirmUser(null);
+      return;
+    }
+    if (deleteConfirmUser.isAdmin) {
+      const totalAdmins = users.filter(x => x.isAdmin && x.id !== 'system_master_account').length;
+      if (totalAdmins <= 1) {
+        setStatusNotice({
+          type: 'error',
+          text: 'Action denied: Cannot delete the only administrator account.',
+        });
+        setDeleteConfirmUser(null);
+        return;
+      }
+    }
+
+    setIsSavingAdmin(true);
+    setStatusNotice(null);
+    try {
+      await apiDeleteUser(deleteConfirmUser.id);
+      await onReloadData?.();
+      setStatusNotice({
+        type: 'success',
+        text: `Successfully deleted account for ${deleteConfirmUser.name}.`,
+      });
+      setDeleteConfirmUser(null);
+    } catch (err: any) {
+      setStatusNotice({ type: 'error', text: err.message || 'Failed to delete account.' });
+    } finally {
+      setIsSavingAdmin(false);
+    }
+  };
+
+  const handleExportAdminAccountsCsv = () => {
+    const list = adminScopeFilter === 'noStudents' ? noStudentAccounts : allAdminAccounts;
+    exportCSV(
+      `Admin_Accounts_List_${new Date().toISOString().slice(0, 10)}`,
+      ['Name', 'Email', 'Phone', 'Role', 'Linked Students', 'Requires Password Change', 'Account Balance', 'Created Date'],
+      list.map(u => [
+        u.name,
+        u.email,
+        u.phoneNumber || 'N/A',
+        u.isAdmin ? 'System Administrator' : 'Standard User (No Students)',
+        String(u.students?.length || 0),
+        u.requiresPasswordChange ? 'Yes' : 'No',
+        formatCurrency(u.balance),
+        u.createdAt ? new Date(u.createdAt).toLocaleDateString() : 'N/A',
+      ])
+    );
+  };
+
   // Graduate Middle School Students (Middle School with graduation year = currentYear + 4)
   const eligibleMsStudents = useMemo(() => {
     const list: Array<{
@@ -442,6 +768,91 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     );
   };
 
+  const handleDownloadSampleTransactionCsv = () => {
+    const headers = [
+      'Date',
+      'Account',
+      'Student',
+      'Type',
+      'Amount',
+      'Category',
+      'Description',
+      'Entity',
+    ];
+
+    const nonMasterUsers = users.filter(u => u.id !== 'system_master_account');
+    const userWithStudent = nonMasterUsers.find(u => u.students && u.students.length > 0) || nonMasterUsers[0];
+    const secondUser = nonMasterUsers.find(u => u.id !== userWithStudent?.id) || userWithStudent;
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const datePast3 = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);
+    const datePast7 = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+
+    const email1 = userWithStudent?.email || 'parent@example.com';
+    const student1 = userWithStudent?.students?.[0]?.name || 'Alex Moody';
+
+    const email2 = secondUser?.email || 'family@example.com';
+    const student2 = secondUser?.students?.[0]?.name || 'Jordan Smith';
+
+    const sampleRows = [
+      [
+        todayStr,
+        email1,
+        student1,
+        'Credit',
+        '150.00',
+        creditCategories[0] || 'Payment',
+        'Fall Season Band Registration',
+        userWithStudent?.name || siteSettings?.title || 'Band Booster Club',
+      ],
+      [
+        datePast3,
+        email1,
+        student1,
+        'Debit',
+        '45.00',
+        debitCategories[0] || 'Equipment',
+        'Marching Shoes & Gloves',
+        'Music Supply Co.',
+      ],
+      [
+        datePast7,
+        email2,
+        student2,
+        'Credit',
+        '75.00',
+        creditCategories[1] || 'Fundraising',
+        'Cookie Dough Sales Credit',
+        'Fundraiser Sponsor',
+      ],
+    ];
+
+    exportCSV('sample_transactions_template', headers, sampleRows);
+    setStatusNotice({
+      type: 'success',
+      text: 'Sample transaction CSV template downloaded successfully.',
+    });
+    if (onShowToast) {
+      onShowToast('Downloaded sample transaction CSV template', 'success');
+    }
+  };
+
+  const handleDownloadSampleAccountsCsv = () => {
+    const headers = ['name', 'email', 'phone', 'studentName', 'graduationYear', 'schoolLevel'];
+    const sampleRows = [
+      ['John Smith', 'john.smith@example.com', '(555) 234-5678', 'Emily Smith', String(new Date().getFullYear() + 2), 'High School'],
+      ['Sarah Jenkins', 'sarah.j@example.com', '(555) 876-5432', 'Marcus Jenkins', String(new Date().getFullYear() + 1), 'High School'],
+    ];
+    exportCSV('sample_accounts_template', headers, sampleRows);
+    setStatusNotice({
+      type: 'success',
+      text: 'Sample accounts CSV template downloaded successfully.',
+    });
+    if (onShowToast) {
+      onShowToast('Downloaded sample accounts CSV template', 'success');
+    }
+  };
+
   const handleCsvUsersUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -449,39 +860,70 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     reader.onload = async event => {
       try {
         const text = event.target?.result as string;
-        const lines = text.split(/\r?\n/).filter(r => r.trim() !== '');
-        if (lines.length < 2) return;
-        const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
+        const { headers, rows } = parseCSV(text);
+        if (headers.length === 0 || rows.length === 0) {
+          throw new Error('CSV file is empty or missing headers');
+        }
+
+        const lowerHeaders = headers.map(h => h.toLowerCase().trim());
+        const getIdx = (patterns: RegExp[]) => {
+          for (const p of patterns) {
+            const idx = lowerHeaders.findIndex(h => p.test(h));
+            if (idx !== -1) return idx;
+          }
+          return -1;
+        };
+
+        const nameIdx = getIdx([/^name$/i, /^parent$/i, /parent.*name/i, /account.*name/i, /^guardian/i, /^family/i]);
+        const emailIdx = getIdx([/^email$/i, /parent.*email/i, /account.*email/i, /email.*address/i]);
+        const phoneIdx = getIdx([/^phone$/i, /phone.*number/i, /^cell/i, /^mobile/i]);
+        const studentIdx = getIdx([/^student$/i, /student.*name/i, /^child$/i, /^pupil/i]);
+        const gradIdx = getIdx([/grad.*year/i, /^class$/i, /graduation/i]);
+        const sectionIdx = getIdx([/^section$/i, /^instrument/i, /^part/i]);
+        const levelIdx = getIdx([/^level$/i, /school.*level/i]);
 
         const usersMap: Record<string, any> = {};
-        for (let i = 1; i < lines.length; i++) {
-          const vals = lines[i].split(',').map(v => v.trim().replace(/^"|"$/g, ''));
-          const row: any = {};
-          headers.forEach((h, idx) => { row[h] = vals[idx] || ''; });
-          const email = (row.email || '').toLowerCase();
-          if (row.name && email) {
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i];
+          const rawName = nameIdx !== -1 ? row[nameIdx] : '';
+          const rawEmail = emailIdx !== -1 ? row[emailIdx] : '';
+          const rawPhone = phoneIdx !== -1 ? row[phoneIdx] : '';
+          const rawStudent = studentIdx !== -1 ? row[studentIdx] : '';
+          const rawGrad = gradIdx !== -1 ? row[gradIdx] : '';
+          const rawSection = sectionIdx !== -1 ? row[sectionIdx] : '';
+          const rawLevel = levelIdx !== -1 ? row[levelIdx] : '';
+
+          const email = (rawEmail || '').toLowerCase().trim();
+          const name = (rawName || (rawStudent ? `${rawStudent} Family` : '')).trim();
+
+          if (email && name) {
             if (!usersMap[email]) {
               usersMap[email] = {
-                name: row.name,
+                name,
                 email,
-                phoneNumber: row.phone || row.phonenumber || '',
+                phoneNumber: rawPhone || '',
                 isAdmin: false,
                 students: [],
               };
             }
-            const stName = row.studentname || row.student || '';
-            if (stName) {
+            if (rawStudent && rawStudent.trim()) {
               usersMap[email].students.push({
-                name: stName,
-                graduationYear: parseInt(row.graduationyear || row.gradyear) || null,
-                section: row.section || '',
-                schoolLevel: row.schoollevel || 'High School',
+                name: rawStudent.trim(),
+                graduationYear: parseInt(rawGrad) || null,
+                section: rawSection || '',
+                schoolLevel: rawLevel || 'High School',
               });
             }
           }
         }
-        await onImportUsers(Object.values(usersMap));
-        setStatusNotice({ type: 'success', text: `Successfully parsed and imported accounts from CSV.` });
+
+        const accounts = Object.values(usersMap);
+        if (accounts.length === 0) {
+          throw new Error('No valid accounts found in CSV. Please ensure columns include name, email, and student.');
+        }
+
+        await onImportUsers(accounts);
+        setStatusNotice({ type: 'success', text: `Successfully parsed and processed ${accounts.length} accounts from CSV.` });
       } catch (err: any) {
         setStatusNotice({ type: 'error', text: 'Failed to parse CSV: ' + err.message });
       }
@@ -520,7 +962,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
           </p>
         </div>
 
-        <div className="bg-slate-200/60 p-1 rounded-xl flex gap-1">
+        <div className="bg-slate-200/60 p-1 rounded-xl flex flex-wrap gap-1">
           <button
             onClick={() => setActiveTab('email')}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
@@ -550,6 +992,24 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
             }`}
           >
             Categories
+          </button>
+          <button
+            onClick={() => setActiveTab('admins')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 ${
+              activeTab === 'admins'
+                ? 'bg-white text-slate-800 shadow-sm'
+                : 'text-slate-600 hover:text-slate-800'
+            }`}
+          >
+            <Shield className="w-3.5 h-3.5 text-amber-600" />
+            <span>Admin Accounts</span>
+            <span
+              className={`px-1.5 py-0.2 rounded-full text-2xs font-bold ${
+                activeTab === 'admins' ? 'bg-amber-100 text-amber-800' : 'bg-slate-200 text-slate-700'
+              }`}
+            >
+              {noStudentAccounts.length}
+            </span>
           </button>
         </div>
       </div>
@@ -688,43 +1148,110 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
 
       {/* Tab: Data & Closeout */}
       {activeTab === 'data' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-in fade-in">
-          {/* Export Full DB */}
-          <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center gap-2 mb-1">
-                <Database className="w-5 h-5 text-emerald-600" />
-                <h3 className="text-base font-bold text-slate-800">Export All Data</h3>
+        <div className="space-y-6 animate-in fade-in">
+          {/* Top Cards: Exports, Imports & Management */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+            {/* 1. Import Transactions CSV Card */}
+            <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 flex flex-col justify-between">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
+                  <h3 className="text-base font-bold text-slate-800">Import from CSV</h3>
+                </div>
+                <p className="text-xs text-slate-500 mb-4">
+                  Parse an uploaded CSV file, map columns to the Transaction structure, and batch process into student accounts.
+                </p>
               </div>
-              <p className="text-xs text-slate-500 mb-4">
-                Download complete, unfiltered transaction records for external Excel audits.
-              </p>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowTxImportModal(true)}
+                  className="w-full py-2.5 px-4 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>Import from CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadSampleTransactionCsv}
+                  className="w-full py-2 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
+                  title="Download a properly formatted template with header rows matching the expected transaction schema"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Download Sample CSV</span>
+                </button>
+              </div>
             </div>
-            <button
-              onClick={handleExportAllTxs}
-              className="w-full py-2.5 px-4 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
-            >
-              <Download className="w-4 h-4" />
-              <span>Export Complete Transaction CSV</span>
-            </button>
-          </div>
 
-          {/* Import Users CSV */}
-          <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 flex flex-col justify-between lg:col-span-2">
-            <div>
-              <div className="flex items-center gap-2 mb-1">
-                <Upload className="w-5 h-5 text-blue-600" />
-                <h3 className="text-base font-bold text-slate-800">Import Accounts CSV</h3>
+            {/* 2. Export Full DB */}
+            <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 flex flex-col justify-between">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <Database className="w-5 h-5 text-indigo-600" />
+                  <h3 className="text-base font-bold text-slate-800">Export All Data</h3>
+                </div>
+                <p className="text-xs text-slate-500 mb-4">
+                  Download complete, unfiltered transaction records for external Excel audits.
+                </p>
               </div>
-              <p className="text-xs text-slate-500 mb-4">
-                Bulk register families and students. Requires columns: <code>name</code>, <code>email</code>, <code>studentName</code>, <code>graduationYear</code>.
-              </p>
+              <button
+                onClick={handleExportAllTxs}
+                className="w-full py-2.5 px-4 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Export Transaction CSV</span>
+              </button>
             </div>
-            <label className="w-full py-2.5 px-4 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
-              <Upload className="w-4 h-4" />
-              <span>Upload Accounts CSV</span>
-              <input type="file" accept=".csv" onChange={handleCsvUsersUpload} className="hidden" />
-            </label>
+
+            {/* 3. Import Users CSV */}
+            <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 flex flex-col justify-between">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <Upload className="w-5 h-5 text-blue-600" />
+                  <h3 className="text-base font-bold text-slate-800">Import Accounts CSV</h3>
+                </div>
+                <p className="text-xs text-slate-500 mb-4">
+                  Bulk register families and students. Requires columns: <code>name</code>, <code>email</code>, <code>studentName</code>.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <label className="w-full py-2.5 px-4 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
+                  <Upload className="w-4 h-4" />
+                  <span>Upload Accounts CSV</span>
+                  <input type="file" accept=".csv" onChange={handleCsvUsersUpload} className="hidden" />
+                </label>
+                <button
+                  type="button"
+                  onClick={handleDownloadSampleAccountsCsv}
+                  className="w-full py-2 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
+                  title="Download a formatted template CSV for importing accounts"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Sample Accounts Template</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 4. Manage Admin Accounts Quick Access Card */}
+            <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 flex flex-col justify-between">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <Shield className="w-5 h-5 text-amber-600" />
+                  <h3 className="text-base font-bold text-slate-800">Manage Admin Accounts</h3>
+                </div>
+                <p className="text-xs text-slate-500 mb-4">
+                  Management interface for administrative personnel and accounts with no linked students ({noStudentAccounts.length} account{noStudentAccounts.length === 1 ? '' : 's'}).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('admins')}
+                className="w-full py-2.5 px-4 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Shield className="w-4 h-4" />
+                <span>Manage Admins ({noStudentAccounts.length})</span>
+              </button>
+            </div>
           </div>
 
           {/* Senior Cohort Closeout (Full Width) */}
@@ -1212,6 +1739,15 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Database Backup & Recovery (Up to 5 Dated Backups, Download, Delete, In-Place Restore, Upload & Restore) */}
+          <div className="lg:col-span-3">
+            <BackupRestoreManager
+              onReloadData={onReloadData}
+              onShowToast={onShowToast}
+              activeUser={activeUser}
+            />
+          </div>
         </div>
       )}
 
@@ -1219,7 +1755,9 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       {activeTab === 'categories' && (
         <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 animate-in fade-in">
           <div className="mb-4">
-            <h3 className="text-base font-bold text-slate-800">Master Ledger Category Management</h3>
+            <h3 className="text-base font-bold text-slate-800">
+              {siteSettings.masterAccountName || 'Master Ledger'} Category Management
+            </h3>
             <p className="text-xs text-slate-500">
               Customize allowable credit and debit categories. Deleted categories cleanly reassign associated entries to "Uncategorized".
             </p>
@@ -1323,6 +1861,316 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 </button>
               </form>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab: Admin Accounts Management (Accounts With No Linked Students) */}
+      {activeTab === 'admins' && (
+        <div className="space-y-6 animate-in fade-in">
+          {/* Header Card with Metrics and Actions */}
+          <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
+              <div className="flex items-center gap-3">
+                <div className="p-3 bg-amber-50 text-amber-700 rounded-2xl border border-amber-100">
+                  <Shield className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                    <span>Manage Admin Accounts</span>
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Comprehensive management interface for administrative personnel and accounts with no linked students.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleExportAdminAccountsCsv}
+                  className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCreateAdminModalOpen(true)}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-sm cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Add Admin Account</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Metric Pills */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
+              <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
+                <span className="text-2xs font-bold uppercase tracking-wider text-slate-400 block mb-0.5">
+                  No Linked Students
+                </span>
+                <span className="text-xl font-extrabold text-slate-800">{noStudentAccounts.length}</span>
+                <span className="text-2xs text-slate-500 block">Personnel Accounts</span>
+              </div>
+              <div className="bg-amber-50/70 p-3 rounded-xl border border-amber-100">
+                <span className="text-2xs font-bold uppercase tracking-wider text-amber-600 block mb-0.5">
+                  System Admins
+                </span>
+                <span className="text-xl font-extrabold text-amber-800">
+                  {users.filter(u => u.isAdmin && u.id !== 'system_master_account').length}
+                </span>
+                <span className="text-2xs text-amber-700 block">Full Privileges</span>
+              </div>
+              <div className="bg-blue-50/70 p-3 rounded-xl border border-blue-100">
+                <span className="text-2xs font-bold uppercase tracking-wider text-blue-600 block mb-0.5">
+                  Standalone Admins
+                </span>
+                <span className="text-xl font-extrabold text-blue-800">
+                  {noStudentAccounts.filter(u => u.isAdmin).length}
+                </span>
+                <span className="text-2xs text-blue-700 block">Staff / No Students</span>
+              </div>
+              <div className="bg-purple-50/70 p-3 rounded-xl border border-purple-100">
+                <span className="text-2xs font-bold uppercase tracking-wider text-purple-600 block mb-0.5">
+                  Password Action
+                </span>
+                <span className="text-xl font-extrabold text-purple-800">
+                  {noStudentAccounts.filter(u => u.requiresPasswordChange).length}
+                </span>
+                <span className="text-2xs text-purple-700 block">Pending First Login</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Filter Toolbar */}
+          <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Scope Switcher: No Students vs All Admins */}
+              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setAdminScopeFilter('noStudents')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    adminScopeFilter === 'noStudents'
+                      ? 'bg-white text-slate-800 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  No Linked Students ({noStudentAccounts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdminScopeFilter('allAdmins')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    adminScopeFilter === 'allAdmins'
+                      ? 'bg-white text-slate-800 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  All Administrators ({allAdminAccounts.length})
+                </button>
+              </div>
+
+              {/* Role filter */}
+              <select
+                value={adminRoleFilter}
+                onChange={e => setAdminRoleFilter(e.target.value as any)}
+                className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-700 outline-none"
+              >
+                <option value="all">All Roles</option>
+                <option value="admin">Administrators Only</option>
+                <option value="standard">Standard (Non-Admin)</option>
+              </select>
+            </div>
+
+            {/* Search */}
+            <div className="w-full sm:w-64">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Filter by name, email, or phone..."
+                  value={adminSearchQuery}
+                  onChange={e => setAdminSearchQuery(e.target.value)}
+                  className="w-full text-xs pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Accounts List Table */}
+          <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
+            {displayedAdminAccounts.length === 0 ? (
+              <div className="p-12 text-center">
+                <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center mx-auto mb-3 text-slate-400">
+                  <Shield className="w-6 h-6" />
+                </div>
+                <h4 className="text-base font-bold text-slate-700">No Matching Accounts Found</h4>
+                <p className="text-xs text-slate-400 max-w-sm mx-auto mt-1 mb-4">
+                  {adminSearchQuery
+                    ? 'No accounts matched your search query.'
+                    : adminScopeFilter === 'noStudents'
+                    ? 'There are currently no user accounts without linked students. All registered users have students attached.'
+                    : 'No administrator accounts found.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setCreateAdminModalOpen(true)}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" /> Add New Admin Account
+                </button>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50/80 border-b border-slate-200 text-2xs uppercase tracking-wider text-slate-500 font-bold">
+                      <th className="py-3 px-4">Account / Personnel</th>
+                      <th className="py-3 px-4">Role & Privileges</th>
+                      <th className="py-3 px-4">Linked Students</th>
+                      <th className="py-3 px-4">Security Status</th>
+                      <th className="py-3 px-4">Contact</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {displayedAdminAccounts.map(u => {
+                      const isCurrentUser = activeUser?.id === u.id;
+                      const studentCount = u.students?.length || 0;
+                      return (
+                        <tr key={u.id} className="hover:bg-slate-50/60 transition-colors">
+                          {/* Name & Email */}
+                          <td className="py-3.5 px-4">
+                            <div className="flex items-center gap-3">
+                              <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-700 font-bold flex items-center justify-center shrink-0 border border-slate-200 uppercase">
+                                {u.name ? u.name.slice(0, 2) : 'AD'}
+                              </div>
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-bold text-slate-800">{u.name}</span>
+                                  {isCurrentUser && (
+                                    <span className="px-1.5 py-0.2 rounded text-2xs font-bold bg-blue-100 text-blue-700 border border-blue-200">
+                                      You
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-slate-400 text-2xs font-mono">{u.email}</span>
+                              </div>
+                            </div>
+                          </td>
+
+                          {/* Role Badge & Quick Toggle */}
+                          <td className="py-3.5 px-4">
+                            <div className="flex items-center gap-2">
+                              {u.isAdmin ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-2xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                  <Shield className="w-3 h-3 text-amber-600" />
+                                  Administrator
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-2xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                                  Standard Account
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleToggleAdminStatus(u)}
+                                className="text-2xs text-slate-500 hover:text-blue-600 hover:underline cursor-pointer"
+                                title={u.isAdmin ? 'Revoke admin access' : 'Grant admin access'}
+                              >
+                                {u.isAdmin ? 'Revoke' : 'Make Admin'}
+                              </button>
+                            </div>
+                          </td>
+
+                          {/* Linked Students */}
+                          <td className="py-3.5 px-4">
+                            {studentCount === 0 ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-2xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                                0 Students (Staff Account)
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-2xs font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                                {studentCount} Student{studentCount === 1 ? '' : 's'} Linked
+                              </span>
+                            )}
+                          </td>
+
+                          {/* Security Status */}
+                          <td className="py-3.5 px-4">
+                            {u.requiresPasswordChange ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                                <Key className="w-3 h-3" /> Password Change Required
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <CheckCircle2 className="w-3 h-3" /> Active & Verified
+                              </span>
+                            )}
+                          </td>
+
+                          {/* Contact */}
+                          <td className="py-3.5 px-4">
+                            <span className="text-slate-600 text-xs">
+                              {u.phoneNumber || <span className="text-slate-300">None</span>}
+                            </span>
+                          </td>
+
+                          {/* Actions */}
+                          <td className="py-3.5 px-4 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              {/* Edit Profile */}
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditAdmin(u)}
+                                className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+                                title="Edit account details"
+                              >
+                                <Edit className="w-3.5 h-3.5" />
+                              </button>
+
+                              {/* Reset Password */}
+                              <button
+                                type="button"
+                                onClick={() => handleOpenResetPassword(u)}
+                                className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors cursor-pointer"
+                                title="Reset account password"
+                              >
+                                <Key className="w-3.5 h-3.5" />
+                              </button>
+
+                              {/* Dashboard Link */}
+                              <button
+                                type="button"
+                                onClick={() => onNavigateToUser?.(u.id)}
+                                className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer"
+                                title="View account statement"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </button>
+
+                              {/* Delete Account */}
+                              <button
+                                type="button"
+                                disabled={isCurrentUser}
+                                onClick={() => setDeleteConfirmUser(u)}
+                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                                title={isCurrentUser ? 'Cannot delete your own account' : 'Delete user account'}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1526,6 +2374,23 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
           </div>
         </div>
       )}
+
+      {/* Transaction CSV Batch Import Modal */}
+      <TransactionCsvImportModal
+        isOpen={showTxImportModal}
+        users={users}
+        creditCategories={creditCategories}
+        debitCategories={debitCategories}
+        siteSettings={siteSettings}
+        activeUser={activeUser}
+        initialFile={txImportInitialFile}
+        onClose={() => {
+          setShowTxImportModal(false);
+          setTxImportInitialFile(null);
+        }}
+        onImportTransactions={onImportTransactions}
+        showToast={onShowToast}
+      />
     </div>
   );
 };

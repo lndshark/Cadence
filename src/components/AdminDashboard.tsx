@@ -14,6 +14,10 @@ import {
 } from 'lucide-react';
 import { User, Transaction, SiteSettings } from '../types/ledger';
 import { formatCurrency, formatDateTime } from '../utils/formatters';
+import { DashboardWidget } from './DashboardWidget';
+import { TransactionGlobalSearch } from './TransactionGlobalSearch';
+
+export { DashboardWidget, TransactionGlobalSearch };
 
 interface AdminDashboardProps {
   users: User[];
@@ -119,8 +123,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <Database className="w-7 h-7" />
             </div>
             <div className="flex-1">
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">
-                Master Ledger
+              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1 truncate">
+                {siteSettings.masterAccountName || 'Master Ledger'}
               </p>
               <h3
                 className={`text-2xl font-bold ${
@@ -189,6 +193,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Global Transaction Search Bar (Description, Entity/Vendor, Amount across entire system) */}
+      <TransactionGlobalSearch
+        transactions={transactions}
+        users={users}
+        siteSettings={siteSettings}
+        onViewTransaction={onViewTransaction}
+        onNavigateToUser={onNavigateToUser}
+      />
 
       {/* Action Bar */}
       <div className="flex flex-wrap gap-3">
@@ -278,6 +291,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
       )}
+
+      {/* Fiscal Year Cash Flow Visualization Widget (Monthly Credit vs Debit via Recharts) */}
+      <DashboardWidget
+        transactions={transactions}
+        siteSettings={siteSettings}
+        users={users}
+        onNavigateToLedger={() => onNavigateToView('ledger')}
+      />
 
       {/* Recent Activity Table */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">

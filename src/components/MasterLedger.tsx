@@ -12,7 +12,7 @@ import {
   Download,
   Printer,
 } from 'lucide-react';
-import { User, Transaction } from '../types/ledger';
+import { User, Transaction, SiteSettings } from '../types/ledger';
 import { formatCurrency, formatDateTime, exportCSV } from '../utils/formatters';
 import { MasterPieChart } from './MasterPieChart';
 import { CategoryCombobox } from './SearchableSelect';
@@ -23,6 +23,8 @@ interface MasterLedgerProps {
   creditCategories: string[];
   debitCategories: string[];
   grandTotal: number;
+  siteSettings?: SiteSettings;
+  masterAccountName?: string;
   onOpenModal: (type: string, userId?: string | null, txId?: string | null) => void;
   onUpdateCategory: (txId: string, newCat: string) => void;
   onDeleteTransaction: (txId: string) => void;
@@ -35,11 +37,19 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
   creditCategories,
   debitCategories,
   grandTotal,
+  siteSettings,
+  masterAccountName,
   onOpenModal,
   onUpdateCategory,
   onDeleteTransaction,
   onViewTransaction,
 }) => {
+  // Master Account Display Name reflecting Settings
+  const masterDisplayName =
+    masterAccountName?.trim() ||
+    siteSettings?.masterAccountName?.trim() ||
+    'Master Account';
+
   const masterUser = users.find(u => u.id === 'system_master_account');
   const masterTxs = useMemo(() => {
     return transactions.filter(t => t.userId === 'system_master_account');
@@ -225,7 +235,7 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
   };
 
   const handleDownloadCSV = () => {
-    const filename = `Master_Ledger_Transactions_${dateRange.start || 'all'}_to_${dateRange.end || 'all'}`;
+    const filename = `${masterDisplayName.replace(/[^a-zA-Z0-9_-]/g, '_')}_Transactions_${dateRange.start || 'all'}_to_${dateRange.end || 'all'}`;
     const headers = ['Date', 'Type', 'Category', 'From / To', 'Description', 'Amount'];
     const data = sortedTxs.map(t => {
       const entity = getTransactionEntity(t).name;
@@ -241,7 +251,7 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
     });
 
     const summary = [
-      { label: 'Master Balance', value: formatCurrency(masterBalance) },
+      { label: `${masterDisplayName} Balance`, value: formatCurrency(masterBalance) },
       { label: 'Student Accounts Net', value: formatCurrency(grandTotal) },
       { label: 'Total Revenue In (Filtered)', value: formatCurrency(totalCredits) },
       { label: 'Total Expenses Out (Filtered)', value: formatCurrency(totalDebits) },
@@ -345,7 +355,7 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Master Organization Ledger Report</title>
+          <title>${masterDisplayName} Report</title>
           <style>
             body {
               font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -476,7 +486,7 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
         <body>
           <div class="header-bar">
             <div>
-              <h1 class="header-title">Master Organization Ledger</h1>
+              <h1 class="header-title">${masterDisplayName}</h1>
               <p class="header-subtitle">System-wide double-entry revenue & expense tracking</p>
             </div>
             <div class="meta-box">
@@ -492,7 +502,7 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
               <div class="balance-card-val">${formatCurrency(grandTotal)}</div>
             </div>
             <div class="balance-card highlight">
-              <div class="balance-card-label">Master Account Balance</div>
+              <div class="balance-card-label">${masterDisplayName} Balance</div>
               <div class="balance-card-val">${formatCurrency(masterBalance)}</div>
             </div>
             <div class="balance-card">
@@ -531,7 +541,7 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
 
           <div style="margin-top: 16px;">
             <div style="font-size: 13px; font-weight: 700; color: #1e293b; margin-bottom: 6px;">
-              Itemized Master Transactions (${sortedTxs.length})
+              Itemized ${masterDisplayName} Transactions (${sortedTxs.length})
             </div>
             <table>
               <thead>
@@ -569,7 +579,7 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
         <div>
           <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
             <PieIcon className="w-6 h-6 text-indigo-600" />
-            <span>Master Organization Ledger</span>
+            <span>{masterDisplayName}</span>
           </h2>
           <p className="text-sm text-slate-500 mt-0.5">
             System-wide double-entry revenue & expense tracking
@@ -590,7 +600,7 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
           </div>
           <div className="bg-indigo-50 px-5 py-3 rounded-xl border border-indigo-100 text-center shadow-sm">
             <p className="text-[11px] font-semibold text-indigo-600 uppercase tracking-wider mb-0.5">
-              Master Balance
+              {masterDisplayName} Balance
             </p>
             <h3
               className={`text-xl font-bold ${
@@ -731,7 +741,7 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
               className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>Add Manual Master Entry</span>
+              <span>Add Manual {masterDisplayName} Entry</span>
             </button>
           </div>
         </div>

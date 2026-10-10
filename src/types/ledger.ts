@@ -8,6 +8,19 @@ export interface Student {
   balance?: number;
 }
 
+export interface UserNote {
+  id: string;
+  userId: string;
+  studentId?: string | null;
+  content: string;
+  statusTag?: string;
+  isPinned: boolean;
+  authorId?: string;
+  authorName: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface User {
   id: string;
   name: string;
@@ -19,6 +32,7 @@ export interface User {
   lastEmailed?: string;
   balance: number;
   students: Student[];
+  notes?: UserNote[];
 }
 
 export interface Transaction {
@@ -55,6 +69,7 @@ export interface SiteSettings {
   smtpSecure?: boolean;
   masterAccountEnabled: boolean;
   masterAccountName: string;
+  csvExportDetailMode?: 'detail' | 'summary';
 }
 
 export interface AuditLog {

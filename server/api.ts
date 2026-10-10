@@ -4,7 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import bcrypt from 'bcryptjs';
 import nodemailer from 'nodemailer';
-import { getDb, persistDb } from './db';
+import { getDb, persistDb, restoreDbFromBuffer } from './db';
 
 const router = Router();
 
@@ -65,6 +65,19 @@ const uploadLogo = multer({
       cb(null, true);
     } else {
       cb(new Error('Only PNG, JPG, SVG, WEBP, or ICO images are allowed'));
+    }
+  }
+});
+
+const uploadBackup = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024 }, // 50 MB max
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (ext === '.sqlite' || ext === '.db' || ext === '.sqlite3') {
+      cb(null, true);
+    } else {
+      cb(new Error('Only .sqlite, .db, or .sqlite3 files are allowed for database restore'));
     }
   }
 });
@@ -160,6 +173,151 @@ router.post('/auth/change-password', async (req: Request, res: Response) => {
   }
 });
 
+router.post('/auth/forgot-password', async (req: Request, res: Response) => {
+  try {
+    const { email } = req.body;
+    if (!email || !email.trim()) {
+      return res.status(400).json({ status: 'error', message: 'Email address is required' });
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    const db = await getDb();
+    const user = queryOne(db, 'SELECT * FROM users WHERE LOWER(email) = ?', [cleanEmail]);
+
+    if (!user) {
+      return res.status(404).json({ status: 'error', message: 'No registered account found with that email address' });
+    }
+
+    // Generate random 6-digit numeric verification code
+    const resetCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const resetId = `pr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 15 * 60 * 1000).toISOString(); // 15 mins
+
+    // Invalidate previous unused reset tokens for this user
+    db.run('UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0', [user.id]);
+
+    // Insert new reset token
+    db.run(
+      `INSERT INTO password_resets (id, user_id, email, token, expires_at, used, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?)`,
+      [resetId, user.id, user.email, resetCode, expiresAt, now.toISOString()]
+    );
+
+    // Retrieve settings for email sending & organization branding
+    const settings = queryAll(db, 'SELECT key, value FROM settings');
+    const configMap: Record<string, string> = {};
+    settings.forEach(s => { configMap[s.key] = s.value; });
+
+    const orgTitle = configMap.title || 'LedgerSystem';
+    const host = configMap.smtpHost;
+    const port = parseInt(configMap.smtpPort || '587');
+    const smtpUser = configMap.smtpUser;
+    const pass = configMap.smtpPassword;
+    const secure = configMap.smtpSecure === '1' || port === 465;
+    const fromName = configMap.treasurerName || 'Treasurer';
+    const fromEmail = configMap.treasurerEmail || smtpUser;
+
+    let emailSent = false;
+    if (host && smtpUser && pass) {
+      try {
+        const transporter = nodemailer.createTransport({
+          host,
+          port,
+          secure,
+          auth: { user: smtpUser, pass }
+        });
+
+        await transporter.sendMail({
+          from: `"${fromName}" <${smtpUser}>`,
+          replyTo: fromEmail,
+          to: `"${user.name}" <${user.email}>`,
+          subject: `${orgTitle} - Password Reset Verification Code`,
+          text: `Hello ${user.name},\n\nYou requested to reset your password for your ${orgTitle} account.\n\nYour 6-digit verification code is:\n\n${resetCode}\n\nThis verification code expires in 15 minutes.\n\nIf you did not request a password reset, please contact your administrator or ignore this email.\n\nSincerely,\n${fromName}`
+        });
+        emailSent = true;
+        addAuditLog(db, 'PASSWORD_RESET_REQUEST', user.name, user.id, `Password reset code emailed to ${user.email}`);
+      } catch (mailErr: any) {
+        console.warn('Failed to send reset email via SMTP:', mailErr.message);
+      }
+    }
+
+    if (!emailSent) {
+      addAuditLog(db, 'PASSWORD_RESET_SIMULATED', user.name, user.id, `Password reset code generated (${resetCode}) for ${user.email} (SMTP not configured)`);
+    }
+
+    persistDb();
+
+    return res.json({
+      status: 'success',
+      message: emailSent
+        ? `A 6-digit password reset code has been sent to ${user.email}.`
+        : `Password reset code generated. (SMTP is not configured, code provided for instant testing)`,
+      email: user.email,
+      simulated: !emailSent,
+      resetCode: !emailSent ? resetCode : undefined
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.post('/auth/reset-password', async (req: Request, res: Response) => {
+  try {
+    const { email, code, newPassword } = req.body;
+    if (!email || !code || !newPassword) {
+      return res.status(400).json({ status: 'error', message: 'Email, verification code, and new password are required' });
+    }
+
+    if (newPassword.trim().length < 6) {
+      return res.status(400).json({ status: 'error', message: 'Password must be at least 6 characters' });
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanCode = code.trim();
+    const db = await getDb();
+
+    const reset = queryOne(
+      db,
+      'SELECT * FROM password_resets WHERE LOWER(email) = ? AND token = ? AND used = 0 ORDER BY created_at DESC LIMIT 1',
+      [cleanEmail, cleanCode]
+    );
+
+    if (!reset) {
+      return res.status(400).json({ status: 'error', message: 'Invalid verification code. Please check the code or request a new one.' });
+    }
+
+    if (new Date(reset.expires_at).getTime() < Date.now()) {
+      return res.status(400).json({ status: 'error', message: 'Verification code has expired. Please request a new password reset.' });
+    }
+
+    const user = queryOne(db, 'SELECT * FROM users WHERE id = ?', [reset.user_id]);
+    if (!user) {
+      return res.status(404).json({ status: 'error', message: 'User not found' });
+    }
+
+    const salt = bcrypt.genSaltSync(10);
+    const hash = bcrypt.hashSync(newPassword.trim(), salt);
+
+    db.run(
+      'UPDATE users SET password_hash = ?, requires_password_change = 0 WHERE id = ?',
+      [hash, user.id]
+    );
+
+    db.run('UPDATE password_resets SET used = 1 WHERE id = ?', [reset.id]);
+
+    addAuditLog(db, 'PASSWORD_RESET_SUCCESS', user.name, user.id, `Password successfully reset via verification code`);
+    persistDb();
+
+    return res.json({
+      status: 'success',
+      message: 'Your password has been successfully reset! You can now sign in with your new password.'
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
 // ==========================================
 // CORE DATA (SERVER-AUTHORITATIVE SINGLE SOURCE OF TRUTH)
 // ==========================================
@@ -201,7 +359,8 @@ router.get('/data', async (_req: Request, res: Response) => {
         COALESCE(
           (SELECT SUM(CASE WHEN t.type = 'credit' THEN t.amount ELSE -t.amount END) 
            FROM transactions t 
-           WHERE t.student_id = s.id), 
+           WHERE t.student_id = s.id 
+             AND t.user_id != 'system_master_account'), 
           0
         ) as balance
       FROM students s
@@ -209,13 +368,15 @@ router.get('/data', async (_req: Request, res: Response) => {
     `);
 
     // Ensure system_master_account is always present with its calculated balance
+    const masterAccountNameSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'masterAccountName'");
+    const effectiveMasterName = (masterAccountNameSetting?.value as string) || 'Master Account';
     let masterUserRow = userRows.find(u => u.id === 'system_master_account');
     if (!masterUserRow) {
       const now = new Date().toISOString();
       db.run(
         `INSERT OR REPLACE INTO users (id, name, email, phone_number, password_hash, is_admin, requires_password_change, created_at)
          VALUES (?, ?, ?, ?, ?, 0, 0, ?)`,
-        ['system_master_account', 'Master Account', 'master@ledger.internal', null, 'LOCKED_SYSTEM_ACCOUNT', now]
+        ['system_master_account', effectiveMasterName, 'master@ledger.internal', null, 'LOCKED_SYSTEM_ACCOUNT', now]
       );
       persistDb();
 
@@ -225,7 +386,7 @@ router.get('/data', async (_req: Request, res: Response) => {
       `);
       masterUserRow = {
         id: 'system_master_account',
-        name: 'Master Account',
+        name: effectiveMasterName,
         email: 'master@ledger.internal',
         phoneNumber: null,
         isAdmin: 0,
@@ -235,6 +396,8 @@ router.get('/data', async (_req: Request, res: Response) => {
         balance: masterTxSum?.balance ?? 0
       };
       userRows.push(masterUserRow);
+    } else {
+      masterUserRow.name = effectiveMasterName;
     }
 
     const studentsByUser: Record<string, any[]> = {};
@@ -243,11 +406,38 @@ router.get('/data', async (_req: Request, res: Response) => {
       studentsByUser[s.userId].push(s);
     }
 
+    // 2b. Fetch all user notes (pinned notes first, then chronological)
+    const noteRows = queryAll(db, `
+      SELECT 
+        id, 
+        user_id as userId, 
+        student_id as studentId, 
+        content, 
+        status_tag as statusTag, 
+        is_pinned as isPinned, 
+        author_id as authorId, 
+        author_name as authorName, 
+        created_at as createdAt, 
+        updated_at as updatedAt
+      FROM user_notes
+      ORDER BY is_pinned DESC, created_at DESC
+    `);
+
+    const notesByUser: Record<string, any[]> = {};
+    for (const n of noteRows) {
+      if (!notesByUser[n.userId]) notesByUser[n.userId] = [];
+      notesByUser[n.userId].push({
+        ...n,
+        isPinned: Boolean(n.isPinned)
+      });
+    }
+
     const users = userRows.map(u => ({
       ...u,
       isAdmin: Boolean(u.isAdmin),
       requiresPasswordChange: Boolean(u.requiresPasswordChange),
-      students: studentsByUser[u.id] || []
+      students: studentsByUser[u.id] || [],
+      notes: notesByUser[u.id] || []
     }));
 
     // 3. Fetch all transactions
@@ -285,6 +475,19 @@ router.get('/data', async (_req: Request, res: Response) => {
       } else {
         settings[row.key] = row.value;
       }
+    }
+
+    // Use default logo if user logo is not found on disk or not set
+    if (settings.logo && typeof settings.logo === 'string') {
+      if (settings.logo.startsWith('/api/logo/')) {
+        const fn = settings.logo.replace('/api/logo/', '');
+        const p = path.join(LOGOS_DIR, fn);
+        if (!fs.existsSync(p)) {
+          settings.logo = '/default-logo.svg';
+        }
+      }
+    } else {
+      settings.logo = '/default-logo.svg';
     }
 
     return res.json({
@@ -406,6 +609,216 @@ router.post('/transactions', async (req: Request, res: Response) => {
       persistDb();
 
       return res.json({ status: 'success', transactionId: txId });
+    } catch (innerErr: any) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.post('/transactions/import-csv', async (req: Request, res: Response) => {
+  try {
+    const { transactions, authorName } = req.body;
+    if (!Array.isArray(transactions) || transactions.length === 0) {
+      return res.status(400).json({ status: 'error', message: 'No transactions provided for batch import' });
+    }
+
+    const db = await getDb();
+    const actor = authorName || 'Admin CSV Import';
+    const now = new Date().toISOString();
+
+    const masterSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'masterAccountEnabled'");
+    const isMasterEnabled = masterSetting?.value === '1';
+
+    const preparedTxs: Array<{
+      txId: string;
+      userId: string;
+      studentId: string | null;
+      type: 'credit' | 'debit';
+      numAmount: number;
+      txDate: string;
+      description: string;
+      category: string;
+      entity: string | null;
+      mirrorToMaster: boolean;
+      masterTxId?: string;
+      masterDesc?: string;
+      masterEntity?: string;
+    }> = [];
+
+    for (let i = 0; i < transactions.length; i++) {
+      const t = transactions[i];
+      const numAmount = parseFloat(t.amount);
+      if (isNaN(numAmount) || numAmount <= 0) {
+        return res.status(400).json({
+          status: 'error',
+          message: `Row ${i + 1}: Invalid transaction amount '${t.amount}'`,
+        });
+      }
+      if (!t.userId) {
+        return res.status(400).json({
+          status: 'error',
+          message: `Row ${i + 1}: Missing required account (userId)`,
+        });
+      }
+      if (t.type !== 'credit' && t.type !== 'debit') {
+        return res.status(400).json({
+          status: 'error',
+          message: `Row ${i + 1}: Invalid transaction type '${t.type}' (must be 'credit' or 'debit')`,
+        });
+      }
+
+      // Check user existence: allow matching by id OR email OR name
+      let userExists = queryOne(db, 'SELECT id, name FROM users WHERE id = ? OR LOWER(email) = LOWER(?)', [t.userId, t.userId]);
+      if (!userExists) {
+        userExists = queryOne(db, 'SELECT id, name FROM users WHERE LOWER(name) = LOWER(?)', [t.userId]);
+      }
+      if (!userExists) {
+        return res.status(400).json({
+          status: 'error',
+          message: `Row ${i + 1}: Account '${t.userId}' not found in the database`,
+        });
+      }
+      const resolvedUserId = userExists.id;
+
+      // Student resolution:
+      let resolvedStudentId: string | null = null;
+      let studentName = 'Student';
+
+      if (resolvedUserId === 'system_master_account') {
+        resolvedStudentId = null;
+        studentName = 'Master Account';
+      } else {
+        if (t.studentId) {
+          // Check by ID or student name for this user
+          let st = queryOne(
+            db,
+            'SELECT id, name FROM students WHERE (id = ? OR LOWER(name) = LOWER(?)) AND user_id = ?',
+            [t.studentId, t.studentId, resolvedUserId]
+          );
+          if (!st) {
+            // Check across all students by id or name
+            st = queryOne(
+              db,
+              'SELECT id, name FROM students WHERE id = ? OR LOWER(name) = LOWER(?)',
+              [t.studentId, t.studentId]
+            );
+          }
+          if (st) {
+            resolvedStudentId = st.id;
+            studentName = st.name;
+          }
+        }
+
+        // If still not resolved, default to the user's first student if available
+        if (!resolvedStudentId) {
+          const firstSt = queryOne(
+            db,
+            'SELECT id, name FROM students WHERE user_id = ? ORDER BY created_at ASC LIMIT 1',
+            [resolvedUserId]
+          );
+          if (firstSt) {
+            resolvedStudentId = firstSt.id;
+            studentName = firstSt.name;
+          } else {
+            resolvedStudentId = null;
+            studentName = userExists.name || 'Account';
+          }
+        }
+      }
+
+      const txId = `tx_csv_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`;
+      let txDate = now;
+      if (t.date) {
+        const parsedD = new Date(t.date);
+        if (!isNaN(parsedD.getTime())) {
+          txDate = parsedD.toISOString();
+        }
+      }
+
+      const category = t.category || (t.type === 'credit' ? 'Payment' : 'General');
+      const desc = t.description || (t.type === 'credit' ? 'Imported Payment' : 'Imported Charge');
+      const mirror = isMasterEnabled && t.type === 'credit' && (category === 'Payment' || !t.category) && resolvedUserId !== 'system_master_account';
+
+      preparedTxs.push({
+        txId,
+        userId: resolvedUserId,
+        studentId: resolvedStudentId,
+        type: t.type,
+        numAmount,
+        txDate,
+        description: desc,
+        category,
+        entity: t.entity || null,
+        mirrorToMaster: mirror,
+        masterTxId: mirror ? `${txId}_master` : undefined,
+        masterDesc: mirror ? `${desc} from ${studentName}` : undefined,
+        masterEntity: mirror ? studentName : undefined,
+      });
+    }
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      for (const p of preparedTxs) {
+        db.run(
+          `INSERT INTO transactions 
+           (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)`,
+          [
+            p.txId,
+            p.userId,
+            p.studentId,
+            p.type,
+            p.numAmount,
+            p.txDate,
+            p.description,
+            p.category,
+            p.entity,
+            actor,
+            actor,
+            now
+          ]
+        );
+
+        if (p.mirrorToMaster && p.masterTxId) {
+          db.run(
+            `INSERT INTO transactions 
+             (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+             VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, 'Fees', ?, NULL, ?, ?, ?, ?)`,
+            [
+              p.masterTxId,
+              p.studentId,
+              p.numAmount,
+              p.txDate,
+              p.masterDesc,
+              p.masterEntity,
+              p.txId,
+              actor,
+              actor,
+              now
+            ]
+          );
+        }
+      }
+
+      addAuditLog(
+        db,
+        'BATCH_IMPORT_TRANSACTIONS',
+        actor,
+        null,
+        `Batch processed and imported ${preparedTxs.length} transactions from CSV`
+      );
+
+      db.run('COMMIT;');
+      persistDb();
+
+      return res.json({
+        status: 'success',
+        importedCount: preparedTxs.length,
+        message: `Successfully batch processed and imported ${preparedTxs.length} transactions.`,
+      });
     } catch (innerErr: any) {
       db.run('ROLLBACK;');
       throw innerErr;
@@ -899,7 +1312,7 @@ router.post('/seniors/batch-write-off', async (req: Request, res: Response) => {
 
 router.post('/users', async (req: Request, res: Response) => {
   try {
-    const { name, email, phoneNumber, students, isAdmin } = req.body;
+    const { name, email, phoneNumber, students, isAdmin, initialPassword, requiresPasswordChange } = req.body;
     if (!name || !email) {
       return res.status(400).json({ status: 'error', message: 'Name and email are required' });
     }
@@ -910,9 +1323,12 @@ router.post('/users', async (req: Request, res: Response) => {
       return res.status(400).json({ status: 'error', message: 'A user with this email already exists' });
     }
 
-    const tempPassword = Math.random().toString(36).substring(2, 10);
+    const tempPassword = (initialPassword && initialPassword.trim().length >= 6)
+      ? initialPassword.trim()
+      : Math.random().toString(36).substring(2, 10);
     const salt = bcrypt.genSaltSync(10);
     const hash = bcrypt.hashSync(tempPassword, salt);
+    const mustChange = requiresPasswordChange !== undefined ? (requiresPasswordChange ? 1 : 0) : 1;
     const userId = `user_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const now = new Date().toISOString();
 
@@ -920,8 +1336,8 @@ router.post('/users', async (req: Request, res: Response) => {
     try {
       db.run(
         `INSERT INTO users (id, name, email, phone_number, password_hash, is_admin, requires_password_change, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
-        [userId, name.trim(), email.trim(), phoneNumber || null, hash, isAdmin ? 1 : 0, now]
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [userId, name.trim(), email.trim(), phoneNumber || null, hash, isAdmin ? 1 : 0, mustChange, now]
       );
 
       if (Array.isArray(students)) {
@@ -985,7 +1401,9 @@ router.put('/users/:id', async (req: Request, res: Response) => {
       if (newPassword && newPassword.trim().length >= 6) {
         const salt = bcrypt.genSaltSync(10);
         hash = bcrypt.hashSync(newPassword.trim(), salt);
-        requiresChange = 0;
+        requiresChange = req.body.requiresPasswordChange !== undefined ? (req.body.requiresPasswordChange ? 1 : 0) : 0;
+      } else if (req.body.requiresPasswordChange !== undefined) {
+        requiresChange = req.body.requiresPasswordChange ? 1 : 0;
       }
 
       db.run(
@@ -1070,9 +1488,10 @@ router.delete('/users/:id', async (req: Request, res: Response) => {
         db.run('DELETE FROM transactions WHERE original_tx_id = ?', [txId]);
       }
 
-      // Delete transactions, students, and user
+      // Delete transactions, students, notes, and user
       db.run('DELETE FROM transactions WHERE user_id = ?', [id]);
       db.run('DELETE FROM students WHERE user_id = ?', [id]);
+      db.run('DELETE FROM user_notes WHERE user_id = ?', [id]);
       db.run('DELETE FROM users WHERE id = ?', [id]);
 
       addAuditLog(db, 'DELETE_USER', 'Admin', null, `Deleted user ${existing.name} (${existing.email})`);
@@ -1084,6 +1503,171 @@ router.delete('/users/:id', async (req: Request, res: Response) => {
       db.run('ROLLBACK;');
       throw innerErr;
     }
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// ==========================================
+// QUICK NOTES & PINNED ACCOUNT STATUS
+// ==========================================
+
+router.post('/users/:id/notes', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { content, statusTag, isPinned, studentId, authorId, authorName } = req.body;
+
+    if (!content || !content.trim()) {
+      return res.status(400).json({ status: 'error', message: 'Note content cannot be empty' });
+    }
+
+    const db = await getDb();
+    const user = queryOne(db, 'SELECT id, name FROM users WHERE id = ?', [id]);
+    if (!user) {
+      return res.status(404).json({ status: 'error', message: 'User not found' });
+    }
+
+    const noteId = `note_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const now = new Date().toISOString();
+
+    db.run(
+      `INSERT INTO user_notes (id, user_id, student_id, content, status_tag, is_pinned, author_id, author_name, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        noteId,
+        id,
+        studentId || null,
+        content.trim(),
+        statusTag || 'General',
+        isPinned ? 1 : 0,
+        authorId || null,
+        authorName || 'Admin',
+        now,
+        now,
+      ]
+    );
+
+    addAuditLog(
+      db,
+      isPinned ? 'PIN_NOTE' : 'CREATE_NOTE',
+      authorName || 'Admin',
+      authorId || null,
+      `Added ${isPinned ? 'pinned ' : ''}quick note for ${user.name}: "${content.trim().substring(0, 45)}${content.trim().length > 45 ? '...' : ''}"`
+    );
+
+    persistDb();
+
+    return res.json({
+      status: 'success',
+      note: {
+        id: noteId,
+        userId: id,
+        studentId: studentId || null,
+        content: content.trim(),
+        statusTag: statusTag || 'General',
+        isPinned: Boolean(isPinned),
+        authorId: authorId || null,
+        authorName: authorName || 'Admin',
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.put('/users/:id/notes/:noteId', async (req: Request, res: Response) => {
+  try {
+    const { id, noteId } = req.params;
+    const { content, statusTag, isPinned, studentId, authorName } = req.body;
+
+    const db = await getDb();
+    const existing = queryOne(db, 'SELECT * FROM user_notes WHERE id = ? AND user_id = ?', [noteId, id]);
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Note not found' });
+    }
+
+    const now = new Date().toISOString();
+    const newContent = content !== undefined ? content.trim() : existing.content;
+    const newTag = statusTag !== undefined ? statusTag : existing.status_tag;
+    const newPinned = isPinned !== undefined ? (isPinned ? 1 : 0) : existing.is_pinned;
+    const newStudentId = studentId !== undefined ? (studentId || null) : existing.student_id;
+
+    db.run(
+      `UPDATE user_notes 
+       SET content = ?, status_tag = ?, is_pinned = ?, student_id = ?, updated_at = ?
+       WHERE id = ?`,
+      [newContent, newTag, newPinned, newStudentId, now, noteId]
+    );
+
+    addAuditLog(
+      db,
+      'UPDATE_NOTE',
+      authorName || 'Admin',
+      null,
+      `Updated note (${noteId}) on user account ${id}`
+    );
+
+    persistDb();
+    return res.json({ status: 'success' });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.patch('/users/:id/notes/:noteId/pin', async (req: Request, res: Response) => {
+  try {
+    const { id, noteId } = req.params;
+    const { isPinned, authorName } = req.body;
+
+    const db = await getDb();
+    const existing = queryOne(db, 'SELECT * FROM user_notes WHERE id = ? AND user_id = ?', [noteId, id]);
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Note not found' });
+    }
+
+    const targetPinned = isPinned !== undefined ? (isPinned ? 1 : 0) : (existing.is_pinned ? 0 : 1);
+    const now = new Date().toISOString();
+
+    db.run(
+      `UPDATE user_notes SET is_pinned = ?, updated_at = ? WHERE id = ?`,
+      [targetPinned, now, noteId]
+    );
+
+    addAuditLog(
+      db,
+      targetPinned ? 'PIN_NOTE' : 'UNPIN_NOTE',
+      authorName || 'Admin',
+      null,
+      `${targetPinned ? 'Pinned' : 'Unpinned'} internal note on user account ${id}`
+    );
+
+    persistDb();
+    return res.json({ status: 'success', isPinned: Boolean(targetPinned) });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.delete('/users/:id/notes/:noteId', async (req: Request, res: Response) => {
+  try {
+    const { id, noteId } = req.params;
+    const { authorName } = req.body || {};
+    const db = await getDb();
+
+    db.run('DELETE FROM user_notes WHERE id = ? AND user_id = ?', [noteId, id]);
+
+    addAuditLog(
+      db,
+      'DELETE_NOTE',
+      authorName || 'Admin',
+      null,
+      `Deleted note (${noteId}) from user account ${id}`
+    );
+
+    persistDb();
+    return res.json({ status: 'success' });
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: err.message });
   }
@@ -1153,6 +1737,36 @@ router.delete('/logo', async (_req: Request, res: Response) => {
   }
 });
 
+const DEFAULT_LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="ledgerLogoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#1d4ed8"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#ledgerLogoGrad)"/>
+  <g fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="64" y1="22" x2="64" y2="106"/>
+    <path d="M86 44H54a14 14 0 0 0 0 28h20a14 14 0 0 1 0 28H42"/>
+  </g>
+</svg>`;
+
+router.get('/default-logo.svg', (_req: Request, res: Response) => {
+  const defaultPath = path.join(LOGOS_DIR, 'default_logo.svg');
+  if (fs.existsSync(defaultPath)) {
+    return res.sendFile(defaultPath);
+  }
+  return res.type('image/svg+xml').send(DEFAULT_LOGO_SVG);
+});
+
+router.get('/logo', (_req: Request, res: Response) => {
+  const defaultPath = path.join(LOGOS_DIR, 'default_logo.svg');
+  if (fs.existsSync(defaultPath)) {
+    return res.sendFile(defaultPath);
+  }
+  return res.type('image/svg+xml').send(DEFAULT_LOGO_SVG);
+});
+
 router.get('/logo/:filename', (req: Request, res: Response) => {
   const { filename } = req.params;
   // Prevent directory traversal
@@ -1162,7 +1776,12 @@ router.get('/logo/:filename', (req: Request, res: Response) => {
 
   const safePath = path.join(LOGOS_DIR, filename);
   if (!fs.existsSync(safePath)) {
-    return res.status(404).send('Logo not found');
+    // If user logo is not found, serve default logo instead of 404 error
+    const defaultPath = path.join(LOGOS_DIR, 'default_logo.svg');
+    if (fs.existsSync(defaultPath)) {
+      return res.sendFile(defaultPath);
+    }
+    return res.type('image/svg+xml').send(DEFAULT_LOGO_SVG);
   }
 
   return res.sendFile(safePath);
@@ -1241,6 +1860,10 @@ router.post('/settings', async (req: Request, res: Response) => {
       for (const [key, value] of Object.entries(newSettings)) {
         const valStr = typeof value === 'boolean' ? (value ? '1' : '0') : String(value ?? '');
         db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, valStr]);
+      }
+
+      if (newSettings.masterAccountName) {
+        db.run("UPDATE users SET name = ? WHERE id = 'system_master_account'", [String(newSettings.masterAccountName).trim()]);
       }
 
       addAuditLog(db, 'UPDATE_SETTINGS', 'Admin', null, 'System settings updated');
@@ -1336,25 +1959,81 @@ router.get('/system/health', async (_req: Request, res: Response) => {
 });
 
 // ==========================================
-// BACKUP & RESTORE
+// BACKUP & RESTORE (UP TO 5 DATED BACKUPS)
 // ==========================================
 
-router.post('/backup', async (_req: Request, res: Response) => {
+const MAX_BACKUPS = 5;
+
+function getBackupFilesList(): Array<{ filename: string; size: number; date: string; mtime: number }> {
+  if (!fs.existsSync(BACKUPS_DIR)) fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+  const files = fs.readdirSync(BACKUPS_DIR)
+    .filter(f => f.endsWith('.sqlite') || f.endsWith('.db') || f.endsWith('.sqlite3'))
+    .map(f => {
+      const fullPath = path.join(BACKUPS_DIR, f);
+      const stat = fs.statSync(fullPath);
+      return {
+        filename: f,
+        size: stat.size,
+        date: stat.mtime.toISOString(),
+        mtime: stat.mtime.getTime(),
+      };
+    });
+  // Sort descending: newest first
+  files.sort((a, b) => b.mtime - a.mtime);
+  return files;
+}
+
+function enforceMaxBackupsLimit(): string[] {
+  const files = getBackupFilesList();
+  const pruned: string[] = [];
+  while (files.length > MAX_BACKUPS) {
+    const oldest = files.pop();
+    if (oldest) {
+      try {
+        const p = path.join(BACKUPS_DIR, oldest.filename);
+        if (fs.existsSync(p)) fs.unlinkSync(p);
+        pruned.push(oldest.filename);
+      } catch (err) {
+        console.error(`Failed to delete pruned backup ${oldest.filename}:`, err);
+      }
+    }
+  }
+  return pruned;
+}
+
+// 1. Create a dated snapshot (max 5 kept)
+router.post('/backup', async (req: Request, res: Response) => {
   try {
     const db = await getDb();
     persistDb();
 
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const backupName = `ledger_backup_${timestamp}.sqlite`;
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const dateStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+    const backupName = `ledger_backup_${dateStr}.sqlite`;
     const backupPath = path.join(BACKUPS_DIR, backupName);
 
     const data = db.export();
     fs.writeFileSync(backupPath, Buffer.from(data));
 
+    // Enforce 5 backup limit by pruning oldest
+    const pruned = enforceMaxBackupsLimit();
+
+    const actor = req.body?.authorName || 'System Admin';
+    addAuditLog(
+      db,
+      'DATABASE_BACKUP_CREATE',
+      actor,
+      null,
+      `Created database backup: ${backupName}${pruned.length > 0 ? ` (rotated out oldest: ${pruned.join(', ')})` : ''}`
+    );
+    persistDb();
+
     return res.json({
       status: 'success',
       filename: backupName,
       size: data.byteLength,
+      pruned,
       message: `Database backup created: ${backupName}`
     });
   } catch (err: any) {
@@ -1362,19 +2041,121 @@ router.post('/backup', async (_req: Request, res: Response) => {
   }
 });
 
+// 2. List all saved backups (up to 5)
 router.get('/backups', (_req: Request, res: Response) => {
   try {
-    if (!fs.existsSync(BACKUPS_DIR)) fs.mkdirSync(BACKUPS_DIR, { recursive: true });
-    const files = fs.readdirSync(BACKUPS_DIR).filter(f => f.endsWith('.sqlite') || f.endsWith('.db')).map(f => {
-      const stat = fs.statSync(path.join(BACKUPS_DIR, f));
-      return {
-        filename: f,
-        size: stat.size,
-        date: stat.mtime.toISOString()
-      };
+    enforceMaxBackupsLimit();
+    const files = getBackupFilesList().map(({ mtime, ...rest }) => rest);
+    return res.json({ status: 'success', backups: files, maxAllowed: MAX_BACKUPS });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 3. Download a backup file
+router.get('/backups/:filename/download', (req: Request, res: Response) => {
+  try {
+    const safeFilename = path.basename(req.params.filename);
+    const filePath = path.join(BACKUPS_DIR, safeFilename);
+
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ status: 'error', message: 'Backup file not found' });
+    }
+
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+    res.setHeader('Content-Type', 'application/x-sqlite3');
+    return res.sendFile(filePath);
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 4. Delete a backup file
+router.delete('/backups/:filename', async (req: Request, res: Response) => {
+  try {
+    const safeFilename = path.basename(req.params.filename);
+    const filePath = path.join(BACKUPS_DIR, safeFilename);
+
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ status: 'error', message: 'Backup file not found' });
+    }
+
+    fs.unlinkSync(filePath);
+
+    const db = await getDb();
+    const actor = req.body?.authorName || 'System Admin';
+    addAuditLog(db, 'DATABASE_BACKUP_DELETE', actor, null, `Deleted backup snapshot: ${safeFilename}`);
+    persistDb();
+
+    return res.json({ status: 'success', message: `Backup snapshot ${safeFilename} was deleted successfully.` });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 5. Restore in-place from an existing backup snapshot
+router.post('/backups/:filename/restore', async (req: Request, res: Response) => {
+  try {
+    const safeFilename = path.basename(req.params.filename);
+    const filePath = path.join(BACKUPS_DIR, safeFilename);
+
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ status: 'error', message: 'Backup snapshot file not found' });
+    }
+
+    const fileBuffer = fs.readFileSync(filePath);
+    await restoreDbFromBuffer(fileBuffer);
+
+    const db = await getDb();
+    const actor = req.body?.authorName || 'System Admin';
+    addAuditLog(db, 'DATABASE_RESTORE_INPLACE', actor, null, `Restored database in-place from snapshot: ${safeFilename}`);
+    persistDb();
+
+    return res.json({ status: 'success', message: `Database successfully restored from ${safeFilename}.` });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 6. Upload a backup file and restore
+router.post('/backup/upload-restore', uploadBackup.single('backupFile'), async (req: Request, res: Response) => {
+  try {
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ status: 'error', message: 'No backup file provided for restore.' });
+    }
+
+    // Attempt restore into database (validates SQLite format and tables)
+    await restoreDbFromBuffer(req.file.buffer);
+
+    // Save uploaded file into BACKUPS_DIR as a dated backup
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const dateStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+    const cleanOrig = path.basename(req.file.originalname).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const savedBackupName = `ledger_upload_${dateStr}_${cleanOrig}`;
+    const backupPath = path.join(BACKUPS_DIR, savedBackupName);
+    fs.writeFileSync(backupPath, req.file.buffer);
+
+    // Enforce 5 backup limit
+    const pruned = enforceMaxBackupsLimit();
+
+    const db = await getDb();
+    const actor = (req.body?.authorName as string) || 'System Admin';
+    addAuditLog(
+      db,
+      'DATABASE_RESTORE_UPLOAD',
+      actor,
+      null,
+      `Restored database from uploaded file: ${req.file.originalname} (archived as ${savedBackupName})`
+    );
+    persistDb();
+
+    return res.json({
+      status: 'success',
+      filename: savedBackupName,
+      pruned,
+      message: `Database successfully restored from ${req.file.originalname}.`
     });
-    files.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    return res.json({ status: 'success', backups: files });
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: err.message });
   }

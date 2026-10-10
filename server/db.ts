@@ -50,6 +50,30 @@ export function persistDb() {
   }
 }
 
+export async function restoreDbFromBuffer(buffer: Buffer): Promise<void> {
+  const SQL = await initSqlJs();
+  let testDb: Database;
+  try {
+    testDb = new SQL.Database(buffer);
+  } catch (err: any) {
+    throw new Error('Corrupted or invalid SQLite database binary.');
+  }
+
+  // Validate that required tables exist
+  const tablesRes = testDb.exec("SELECT name FROM sqlite_master WHERE type='table';");
+  const tableNames = (tablesRes[0]?.values || []).map(row => String(row[0]));
+
+  if (!tableNames.includes('users') || !tableNames.includes('transactions')) {
+    throw new Error('Database is missing required LedgerSystem tables (users, transactions).');
+  }
+
+  // Ensure schema migrations/defaults
+  initSchema(testDb);
+
+  dbInstance = testDb;
+  persistDb();
+}
+
 function initSchema(db: Database) {
   // 1. Users table (password_hash instead of plaintext)
   db.run(`
@@ -132,6 +156,41 @@ function initSchema(db: Database) {
     );
   `);
 
+  // 7. User Notes table (Internal comments and pinned account statuses)
+  db.run(`
+    CREATE TABLE IF NOT EXISTS user_notes (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      student_id TEXT,
+      content TEXT NOT NULL,
+      status_tag TEXT DEFAULT 'General',
+      is_pinned INTEGER NOT NULL DEFAULT 0,
+      author_id TEXT,
+      author_name TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE SET NULL
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_user_notes_user_id ON user_notes(user_id);`);
+
+  // 8. Password Resets table
+  db.run(`
+    CREATE TABLE IF NOT EXISTS password_resets (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      email TEXT NOT NULL,
+      token TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_password_resets_email ON password_resets(email);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_password_resets_token ON password_resets(token);`);
+
   // Seed default admin if no users exist
   const adminCheck = db.exec("SELECT COUNT(*) as count FROM users WHERE is_admin = 1 AND id != 'system_master_account'");
   const adminCount = adminCheck.length > 0 && adminCheck[0].values.length > 0 ? (adminCheck[0].values[0][0] as number) : 0;
@@ -207,7 +266,8 @@ function initSchema(db: Database) {
     colorTheme: 'blue',
     paymentUrl: '',
     masterAccountEnabled: '1',
-    masterAccountName: 'Master Account'
+    masterAccountName: 'Master Account',
+    csvExportDetailMode: 'detail'
   };
 
   for (const [k, v] of Object.entries(defaultSettings)) {

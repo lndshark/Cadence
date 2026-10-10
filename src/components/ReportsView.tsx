@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   BarChart,
   Activity,
@@ -10,6 +10,10 @@ import {
   Download,
   Printer,
   X,
+  FileSpreadsheet,
+  ChevronDown,
+  Check,
+  CheckCircle2,
 } from 'lucide-react';
 import { User, Transaction } from '../types/ledger';
 import {
@@ -18,6 +22,7 @@ import {
   formatDateTime,
   formatPhoneNumber,
   exportCSV,
+  downloadRawCSV,
   exportPDF,
 } from '../utils/formatters';
 
@@ -28,6 +33,7 @@ interface ReportsViewProps {
   fiscalYearStart?: string;
   masterAccountEnabled?: boolean;
   masterAccountName?: string;
+  showToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
@@ -37,6 +43,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   fiscalYearStart = '07-01',
   masterAccountEnabled = true,
   masterAccountName = 'Master Account',
+  showToast,
 }) => {
   const getDefaultDateRange = () => {
     const today = new Date();
@@ -58,13 +65,491 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [gradYear, setGradYear] = useState(new Date().getFullYear().toString());
   const [balanceSort, setBalanceSort] = useState<'user' | 'student' | 'gradYear'>('user');
 
+  // Dropdown menu state for header Export to CSV button
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setShowExportMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
+
+  // Master account balance
+  const masterTxs = useMemo(() => {
+    return transactions.filter(t => t.userId === 'system_master_account');
+  }, [transactions]);
+
+  const masterUser = useMemo(() => {
+    return users.find(u => u.id === 'system_master_account');
+  }, [users]);
+
+  const masterBalance = useMemo(() => {
+    const calculated = masterTxs.reduce(
+      (sum, t) => sum + (t.type === 'credit' ? t.amount : -t.amount),
+      0
+    );
+    if (masterTxs.length > 0) return calculated;
+    if (masterUser && typeof masterUser.balance === 'number') return masterUser.balance;
+    return 0;
+  }, [masterTxs, masterUser]);
+
   // Preview modal state
   const [previewData, setPreviewData] = useState<{
     title: string;
+    filename?: string;
     headers: string[];
     data: (string | number)[][];
     summary?: Array<{ label: string; value: string }>;
+    customCsvContent?: string;
   } | null>(null);
+
+  const escapeCSV = (val: string | number | undefined | null): string => {
+    if (val === null || val === undefined) return '""';
+    const str = String(val);
+    return `"${str.replace(/"/g, '""')}"`;
+  };
+
+  // Generate downloadable CSV formatted with transaction and user balance data for offline record-keeping
+  const generateOfflineCSV = (
+    mode: 'comprehensive' | 'unified' | 'balances' | 'transactions' = 'comprehensive'
+  ): string => {
+    const exportDate = new Date().toLocaleString();
+    const activeUsers = users.filter(u => u.id !== 'system_master_account');
+    const totalStudents = activeUsers.reduce((sum, u) => sum + (u.students?.length || 0), 0);
+    const totalCredits = transactions.filter(t => t.type === 'credit').reduce((sum, t) => sum + t.amount, 0);
+    const totalDebits = transactions.filter(t => t.type === 'debit').reduce((sum, t) => sum + t.amount, 0);
+
+    if (mode === 'balances') {
+      const headers = [
+        'User ID',
+        'Parent / User Name',
+        'Email Address',
+        'Phone Number',
+        'Student(s)',
+        'Graduation Year(s)',
+        'Lifetime Inflows (Credits)',
+        'Lifetime Outflows (Debits)',
+        'Current Account Balance',
+        'Account Standing',
+      ];
+      const rows = activeUsers.map(u => {
+        const uTxs = transactions.filter(t => t.userId === u.id);
+        const uCredits = uTxs.filter(t => t.type === 'credit').reduce((sum, t) => sum + t.amount, 0);
+        const uDebits = uTxs.filter(t => t.type === 'debit').reduce((sum, t) => sum + t.amount, 0);
+        const sNames = u.students?.map(s => s.name).join('; ') || 'N/A';
+        const gYears = u.students?.map(s => s.graduationYear || '—').join('; ') || 'N/A';
+        const standing = u.balance < 0 ? `Overdue (${formatCurrency(u.balance)})` : u.balance > 0 ? `Credit (${formatCurrency(u.balance)})` : 'Zero Balance';
+        return [
+          u.id,
+          u.name,
+          u.email,
+          formatPhoneNumber(u.phoneNumber),
+          sNames,
+          gYears,
+          formatCurrency(uCredits),
+          formatCurrency(uDebits),
+          formatCurrency(u.balance),
+          standing,
+        ];
+      });
+
+      const summaryRows = [
+        ['Report', 'User & Family Account Balances Roster'],
+        ['Export Date', exportDate],
+        ['Total Registered Families', String(activeUsers.length)],
+        ['Total Students', String(totalStudents)],
+        ['Net Student Reserves', formatCurrency(grandTotal)],
+      ];
+
+      return (
+        summaryRows.map(r => r.map(escapeCSV).join(',')).join('\n') +
+        '\n\n' +
+        headers.map(escapeCSV).join(',') +
+        '\n' +
+        rows.map(r => r.map(escapeCSV).join(',')).join('\n')
+      );
+    }
+
+    if (mode === 'transactions') {
+      const headers = [
+        'Date & Time',
+        'Transaction ID',
+        'Account / Parent',
+        'Account Email',
+        'Student',
+        'Type',
+        'Category',
+        'Description',
+        'Entity / Vendor',
+        'Amount',
+      ];
+      const sorted = [...transactions].sort(
+        (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+      );
+      const rows = sorted.map(t => {
+        const isMaster = t.userId === 'system_master_account';
+        const u = users.find(user => user.id === t.userId);
+        const st = u?.students?.find(s => s.id === t.studentId) || (t.studentId ? users.flatMap(usr => usr.students || []).find(s => s.id === t.studentId) : null);
+        const sName = st?.name || (isMaster ? t.entity || 'General' : u?.students?.[0]?.name || 'N/A');
+        const accName = isMaster ? (masterAccountName || 'Master Account') : u?.name || 'Unknown User';
+        const email = isMaster ? 'master@ledger.internal' : u?.email || 'N/A';
+        return [
+          formatDateTime(t.date),
+          t.id,
+          accName,
+          email,
+          sName,
+          t.type.toUpperCase(),
+          t.category || 'General',
+          t.description,
+          t.entity || '—',
+          formatCurrency(t.amount),
+        ];
+      });
+
+      const summaryRows = [
+        ['Report', 'All Historical Transactions Ledger'],
+        ['Export Date', exportDate],
+        ['Total Transactions', String(transactions.length)],
+        ['Total Inflows (Credits)', formatCurrency(totalCredits)],
+        ['Total Outflows (Debits)', formatCurrency(totalDebits)],
+      ];
+
+      return (
+        summaryRows.map(r => r.map(escapeCSV).join(',')).join('\n') +
+        '\n\n' +
+        headers.map(escapeCSV).join(',') +
+        '\n' +
+        rows.map(r => r.map(escapeCSV).join(',')).join('\n')
+      );
+    }
+
+    if (mode === 'unified') {
+      // Single unified table where each row is a transaction with parent/user balance details
+      const headers = [
+        'Date & Time',
+        'Transaction ID',
+        'Account / Parent Name',
+        'Account Email',
+        'Phone Number',
+        'Student Name',
+        'Transaction Type',
+        'Category',
+        'Description',
+        'Entity / Vendor',
+        'Transaction Amount',
+        'Account Current Balance',
+        'Account Standing',
+      ];
+
+      const sorted = [...transactions].sort(
+        (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+      );
+
+      const rows = sorted.map(t => {
+        const isMaster = t.userId === 'system_master_account';
+        const u = users.find(user => user.id === t.userId);
+        const st = u?.students?.find(s => s.id === t.studentId) || (t.studentId ? users.flatMap(usr => usr.students || []).find(s => s.id === t.studentId) : null);
+        const sName = st?.name || (isMaster ? t.entity || 'General' : u?.students?.[0]?.name || 'N/A');
+        const accName = isMaster ? (masterAccountName || 'Master Account') : u?.name || 'Unknown User';
+        const email = isMaster ? 'master@ledger.internal' : u?.email || 'N/A';
+        const phone = isMaster ? 'N/A' : formatPhoneNumber(u?.phoneNumber);
+        const curBal = isMaster ? masterBalance : (u?.balance ?? 0);
+        const standing = curBal < 0 ? 'Overdue / Negative' : curBal > 0 ? 'Credit / Positive' : 'Zero Balance';
+
+        return [
+          formatDateTime(t.date),
+          t.id,
+          accName,
+          email,
+          phone,
+          sName,
+          t.type.toUpperCase(),
+          t.category || 'General',
+          t.description,
+          t.entity || '—',
+          formatCurrency(t.amount),
+          formatCurrency(curBal),
+          standing,
+        ];
+      });
+
+      const summaryRows = [
+        ['Report', 'Unified Financial Ledger with User Balances (Offline Record)'],
+        ['Export Date', exportDate],
+        ['Total Transactions', String(transactions.length)],
+        ['Total Accounts', String(activeUsers.length)],
+        ['Net System Reserves', formatCurrency(grandTotal)],
+        ['Total Credits (Inflows)', formatCurrency(totalCredits)],
+        ['Total Debits (Outflows)', formatCurrency(totalDebits)],
+      ];
+
+      return (
+        summaryRows.map(r => r.map(escapeCSV).join(',')).join('\n') +
+        '\n\n' +
+        headers.map(escapeCSV).join(',') +
+        '\n' +
+        rows.map(r => r.map(escapeCSV).join(',')).join('\n')
+      );
+    }
+
+    // Comprehensive mode: Structured with Executive Summary, Section 1: User & Student Balances, Section 2: Complete Transaction Ledger
+    const lines: string[] = [];
+
+    // Header metadata
+    lines.push(escapeCSV('=== ORGANIZATION FINANCIAL AUDIT & OFFLINE RECORD ==='));
+    lines.push(`${escapeCSV('Export Generated At')},${escapeCSV(exportDate)}`);
+    lines.push(`${escapeCSV('Total Registered Families / Users')},${escapeCSV(String(activeUsers.length))}`);
+    lines.push(`${escapeCSV('Total Enrolled Students')},${escapeCSV(String(totalStudents))}`);
+    lines.push(`${escapeCSV('Net Student Reserves')},${escapeCSV(formatCurrency(grandTotal))}`);
+    if (masterAccountEnabled) {
+      lines.push(`${escapeCSV(`${masterAccountName || 'Master Account'} Balance`)},${escapeCSV(formatCurrency(masterBalance))}`);
+    }
+    lines.push(`${escapeCSV('Total Recorded Transactions')},${escapeCSV(String(transactions.length))}`);
+    lines.push(`${escapeCSV('Total Inflows (Credits)')},${escapeCSV(formatCurrency(totalCredits))}`);
+    lines.push(`${escapeCSV('Total Outflows (Debits)')},${escapeCSV(formatCurrency(totalDebits))}`);
+    lines.push('');
+
+    // Section 1: User & Student Account Balances
+    lines.push(escapeCSV('--- SECTION 1: USER & STUDENT ACCOUNT BALANCES ---'));
+    const userHeaders = [
+      'User ID',
+      'Parent / User Name',
+      'Email Address',
+      'Phone Number',
+      'Enrolled Student(s)',
+      'Graduation Year(s)',
+      'Lifetime Inflows (Credits)',
+      'Lifetime Outflows (Debits)',
+      'Current Account Balance',
+      'Account Standing',
+    ];
+    lines.push(userHeaders.map(escapeCSV).join(','));
+
+    const sortedUsers = [...activeUsers].sort((a, b) => a.name.localeCompare(b.name));
+    for (const u of sortedUsers) {
+      const uTxs = transactions.filter(t => t.userId === u.id);
+      const uCredits = uTxs.filter(t => t.type === 'credit').reduce((sum, t) => sum + t.amount, 0);
+      const uDebits = uTxs.filter(t => t.type === 'debit').reduce((sum, t) => sum + t.amount, 0);
+      const sNames = u.students?.map(s => s.name).join('; ') || 'None';
+      const gYears = u.students?.map(s => s.graduationYear || '—').join('; ') || '—';
+      const standing = u.balance < 0 ? `Overdue (${formatCurrency(Math.abs(u.balance))} owed)` : u.balance > 0 ? `Credit (${formatCurrency(u.balance)})` : 'Zero Balance ($0.00)';
+
+      lines.push([
+        u.id,
+        u.name,
+        u.email,
+        formatPhoneNumber(u.phoneNumber),
+        sNames,
+        gYears,
+        formatCurrency(uCredits),
+        formatCurrency(uDebits),
+        formatCurrency(u.balance),
+        standing,
+      ].map(escapeCSV).join(','));
+    }
+
+    if (masterAccountEnabled) {
+      const mCredits = masterTxs.filter(t => t.type === 'credit').reduce((sum, t) => sum + t.amount, 0);
+      const mDebits = masterTxs.filter(t => t.type === 'debit').reduce((sum, t) => sum + t.amount, 0);
+      lines.push([
+        'system_master_account',
+        masterAccountName || 'Master Account',
+        'master@ledger.internal',
+        'N/A',
+        'System Master Account',
+        '—',
+        formatCurrency(mCredits),
+        formatCurrency(mDebits),
+        formatCurrency(masterBalance),
+        masterBalance >= 0 ? 'Surplus' : 'Deficit',
+      ].map(escapeCSV).join(','));
+    }
+
+    lines.push('');
+
+    // Section 2: Complete Transaction Ledger
+    lines.push(escapeCSV('--- SECTION 2: COMPLETE TRANSACTION LEDGER ---'));
+    const txHeaders = [
+      'Date & Time',
+      'Transaction ID',
+      'Account / Parent Name',
+      'Account Email',
+      'Student Name',
+      'Transaction Type',
+      'Category',
+      'Description',
+      'Entity / Vendor',
+      'Amount',
+      'Account Current Balance',
+    ];
+    lines.push(txHeaders.map(escapeCSV).join(','));
+
+    const sortedTxs = [...transactions].sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+    );
+
+    for (const t of sortedTxs) {
+      const isMaster = t.userId === 'system_master_account';
+      const u = users.find(user => user.id === t.userId);
+      const st = u?.students?.find(s => s.id === t.studentId) || (t.studentId ? users.flatMap(usr => usr.students || []).find(s => s.id === t.studentId) : null);
+      const sName = st?.name || (isMaster ? t.entity || 'General' : u?.students?.[0]?.name || 'N/A');
+      const accName = isMaster ? (masterAccountName || 'Master Account') : u?.name || 'Unknown User';
+      const email = isMaster ? 'master@ledger.internal' : u?.email || 'N/A';
+      const curBal = isMaster ? masterBalance : (u?.balance ?? 0);
+
+      lines.push([
+        formatDateTime(t.date),
+        t.id,
+        accName,
+        email,
+        sName,
+        t.type.toUpperCase(),
+        t.category || 'General',
+        t.description,
+        t.entity || '—',
+        formatCurrency(t.amount),
+        formatCurrency(curBal),
+      ].map(escapeCSV).join(','));
+    }
+
+    return lines.join('\n');
+  };
+
+  // Primary action handler for the Export to CSV button
+  const handleExportOfflineCSV = (
+    mode: 'comprehensive' | 'unified' | 'balances' | 'transactions' = 'comprehensive'
+  ) => {
+    const csvContent = generateOfflineCSV(mode);
+    const dateStr = new Date().toISOString().split('T')[0];
+    const filenameMap = {
+      comprehensive: `Offline_Financial_Record_Transactions_and_Balances_${dateStr}`,
+      unified: `Unified_Ledger_Transactions_and_Balances_${dateStr}`,
+      balances: `User_and_Student_Balances_Roster_${dateStr}`,
+      transactions: `All_Historical_Transactions_Ledger_${dateStr}`,
+    };
+    const filename = filenameMap[mode] || `Offline_Record_${dateStr}`;
+    downloadRawCSV(filename, csvContent);
+    showToast?.(`Exported transaction and user balance data to ${filename}.csv`);
+  };
+
+  // Preview offline record in modal
+  const handlePreviewOfflineRecord = () => {
+    const activeUsers = users.filter(u => u.id !== 'system_master_account');
+    const totalCredits = transactions.filter(t => t.type === 'credit').reduce((sum, t) => sum + t.amount, 0);
+    const totalDebits = transactions.filter(t => t.type === 'debit').reduce((sum, t) => sum + t.amount, 0);
+
+    const headers = [
+      'Date',
+      'Account / Parent',
+      'Student',
+      'Type',
+      'Category',
+      'Description',
+      'Amount',
+      'User Balance',
+    ];
+
+    const sorted = [...transactions].sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+    );
+
+    const data = sorted.slice(0, 100).map(t => {
+      const isMaster = t.userId === 'system_master_account';
+      const u = users.find(user => user.id === t.userId);
+      const st = u?.students?.find(s => s.id === t.studentId) || (t.studentId ? users.flatMap(usr => usr.students || []).find(s => s.id === t.studentId) : null);
+      const sName = st?.name || (isMaster ? t.entity || 'General' : u?.students?.[0]?.name || 'N/A');
+      const accName = isMaster ? (masterAccountName || 'Master Account') : u?.name || 'Unknown User';
+      const curBal = isMaster ? masterBalance : (u?.balance ?? 0);
+
+      return [
+        formatDate(t.date),
+        accName,
+        sName,
+        t.type.toUpperCase(),
+        t.category || 'General',
+        t.description,
+        formatCurrency(t.amount),
+        formatCurrency(curBal),
+      ];
+    });
+
+    const dateStr = new Date().toISOString().split('T')[0];
+    setPreviewData({
+      title: 'Complete Financial Audit & Offline Record',
+      filename: `Offline_Financial_Record_Transactions_and_Balances_${dateStr}`,
+      headers,
+      data,
+      customCsvContent: generateOfflineCSV('comprehensive'),
+      summary: [
+        { label: 'Registered Families', value: String(activeUsers.length) },
+        { label: 'Total Transactions', value: String(transactions.length) },
+        { label: 'Net System Reserves', value: formatCurrency(grandTotal) },
+        { label: 'Total Inflows (Credits)', value: formatCurrency(totalCredits) },
+        { label: 'Total Outflows (Debits)', value: formatCurrency(totalDebits) },
+      ],
+    });
+  };
+
+  // Print offline record
+  const handlePrintOfflineRecord = () => {
+    const activeUsers = users.filter(u => u.id !== 'system_master_account');
+    const totalCredits = transactions.filter(t => t.type === 'credit').reduce((sum, t) => sum + t.amount, 0);
+    const totalDebits = transactions.filter(t => t.type === 'debit').reduce((sum, t) => sum + t.amount, 0);
+
+    const headers = [
+      'Date',
+      'Account / Parent',
+      'Student',
+      'Type',
+      'Category',
+      'Description',
+      'Amount',
+      'User Balance',
+    ];
+
+    const sorted = [...transactions].sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+    );
+
+    const data = sorted.map(t => {
+      const isMaster = t.userId === 'system_master_account';
+      const u = users.find(user => user.id === t.userId);
+      const st = u?.students?.find(s => s.id === t.studentId) || (t.studentId ? users.flatMap(usr => usr.students || []).find(s => s.id === t.studentId) : null);
+      const sName = st?.name || (isMaster ? t.entity || 'General' : u?.students?.[0]?.name || 'N/A');
+      const accName = isMaster ? (masterAccountName || 'Master Account') : u?.name || 'Unknown User';
+      const curBal = isMaster ? masterBalance : (u?.balance ?? 0);
+
+      return [
+        formatDate(t.date),
+        accName,
+        sName,
+        t.type.toUpperCase(),
+        t.category || 'General',
+        t.description,
+        formatCurrency(t.amount),
+        formatCurrency(curBal),
+      ];
+    });
+
+    exportPDF(
+      'Complete Financial Audit & Offline Record Statement',
+      headers,
+      data,
+      [
+        { label: 'Registered Families', value: String(activeUsers.length) },
+        { label: 'Total Transactions', value: String(transactions.length) },
+        { label: 'Net System Reserves', value: formatCurrency(grandTotal) },
+        { label: 'Total Inflows (Credits)', value: formatCurrency(totalCredits) },
+        { label: 'Total Outflows (Debits)', value: formatCurrency(totalDebits) },
+      ]
+    );
+  };
 
   const processReport = (
     action: 'view' | 'csv' | 'pdf',
@@ -299,17 +784,162 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
-      <div>
-        <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
-          <BarChart className="w-6 h-6 text-slate-600" />
-          <span>Financial Reports & Audits</span>
-        </h2>
-        <p className="text-xs text-slate-500 mt-0.5">
-          Generate, preview, export to CSV, and print formatted official statements
-        </p>
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
+            <BarChart className="w-6 h-6 text-slate-600" />
+            <span>Financial Reports & Audits</span>
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Generate, preview, export to CSV, and print formatted official statements
+          </p>
+        </div>
+
+        {/* Header Action: Export to CSV for Offline Record-Keeping */}
+        <div className="flex items-center gap-2" ref={exportMenuRef}>
+          <div className="relative inline-flex rounded-xl shadow-xs">
+            <button
+              onClick={() => handleExportOfflineCSV('comprehensive')}
+              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-l-xl text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer group"
+              title="Export all transactions and user balance data into a downloadable CSV file for offline record-keeping"
+            >
+              <Download className="w-4 h-4 transition-transform group-hover:-translate-y-0.5" />
+              <span>Export to CSV</span>
+            </button>
+            <button
+              onClick={() => setShowExportMenu(prev => !prev)}
+              className="px-2.5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-r-xl border-l border-emerald-500 text-xs transition-colors cursor-pointer"
+              title="Select CSV format options"
+              aria-label="Export options"
+            >
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showExportMenu ? 'rotate-180' : ''}`} />
+            </button>
+
+            {showExportMenu && (
+              <div className="absolute right-0 top-full mt-2 w-72 bg-white rounded-xl shadow-xl border border-slate-200/80 py-1.5 z-40 animate-in fade-in zoom-in-95">
+                <div className="px-3 py-1.5 text-[10px] font-bold text-slate-400 uppercase tracking-wider border-b border-slate-100 mb-1">
+                  Offline Record CSV Formats
+                </div>
+                <button
+                  onClick={() => {
+                    handleExportOfflineCSV('comprehensive');
+                    setShowExportMenu(false);
+                  }}
+                  className="w-full text-left px-3.5 py-2.5 hover:bg-emerald-50/60 text-xs flex flex-col gap-0.5 transition-colors cursor-pointer"
+                >
+                  <span className="font-semibold text-slate-800 flex items-center justify-between">
+                    Comprehensive Offline Archive
+                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">Default</span>
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    User Balances + Itemized Transactions in structured sections
+                  </span>
+                </button>
+                <button
+                  onClick={() => {
+                    handleExportOfflineCSV('unified');
+                    setShowExportMenu(false);
+                  }}
+                  className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 text-xs flex flex-col gap-0.5 transition-colors border-t border-slate-100 cursor-pointer"
+                >
+                  <span className="font-semibold text-slate-800">
+                    Unified Transaction Ledger
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    Single table with parent balance column on every transaction row
+                  </span>
+                </button>
+                <button
+                  onClick={() => {
+                    handleExportOfflineCSV('balances');
+                    setShowExportMenu(false);
+                  }}
+                  className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 text-xs flex flex-col gap-0.5 transition-colors border-t border-slate-100 cursor-pointer"
+                >
+                  <span className="font-semibold text-slate-800">
+                    User & Student Balances Roster
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    Account list, contact info, and current balances
+                  </span>
+                </button>
+                <button
+                  onClick={() => {
+                    handleExportOfflineCSV('transactions');
+                    setShowExportMenu(false);
+                  }}
+                  className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 text-xs flex flex-col gap-0.5 transition-colors border-t border-slate-100 cursor-pointer"
+                >
+                  <span className="font-semibold text-slate-800">
+                    Complete Transactions Ledger
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    Full history of credits and debits without balance breakdown
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        {/* Offline Record-Keeping Full Audit Card */}
+        <div className="bg-white rounded-2xl p-5 shadow-sm border border-emerald-200/80 bg-gradient-to-br from-white via-white to-emerald-50/40 flex flex-col justify-between relative overflow-hidden">
+          <div className="absolute top-0 right-0 w-24 h-24 bg-emerald-100/30 rounded-bl-full pointer-events-none" />
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
+                <h3 className="font-bold text-slate-800 text-sm">Offline Record-Keeping</h3>
+              </div>
+              <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold uppercase tracking-wider">
+                Full Audit
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mb-3.5">
+              Formats transaction and user balance data into a downloadable file, facilitating offline record-keeping.
+            </p>
+            <div className="bg-slate-50/80 rounded-xl p-3 border border-slate-100 text-[11px] text-slate-600 space-y-1 mb-4">
+              <div className="flex justify-between items-center">
+                <span>Registered Families:</span>
+                <span className="font-semibold text-slate-800">
+                  {users.filter(u => u.id !== 'system_master_account').length} accounts
+                </span>
+              </div>
+              <div className="flex justify-between items-center">
+                <span>Total Transactions:</span>
+                <span className="font-semibold text-slate-800">{transactions.length} entries</span>
+              </div>
+              <div className="flex justify-between items-center">
+                <span>Net System Reserves:</span>
+                <span className="font-bold text-emerald-700">{formatCurrency(grandTotal)}</span>
+              </div>
+            </div>
+          </div>
+          <div className="flex gap-2 pt-2 border-t border-slate-100">
+            <button
+              onClick={handlePreviewOfflineRecord}
+              className="flex-1 py-2 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" /> Preview
+            </button>
+            <button
+              onClick={() => handleExportOfflineCSV('comprehensive')}
+              className="flex-1 py-2 bg-slate-50 text-slate-700 hover:bg-slate-100 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer"
+              title="Download formatted CSV file for offline record-keeping"
+            >
+              <Download className="w-3.5 h-3.5" /> CSV
+            </button>
+            <button
+              onClick={handlePrintOfflineRecord}
+              className="flex-1 py-2 bg-slate-50 text-slate-700 hover:bg-slate-100 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" /> Print
+            </button>
+          </div>
+        </div>
+
         {/* Student Cash Flow Audit */}
         <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 flex flex-col justify-between">
           <div>
@@ -555,13 +1185,40 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             onClick={e => e.stopPropagation()}
           >
             <div className="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50/70">
-              <h3 className="text-base font-bold text-slate-800">{previewData.title}</h3>
-              <button
-                onClick={() => setPreviewData(null)}
-                className="text-slate-400 hover:text-slate-600 p-1 rounded-full"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <h3 className="text-base font-bold text-slate-800 truncate pr-4">{previewData.title}</h3>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => {
+                    if (previewData.customCsvContent) {
+                      const dateStr = new Date().toISOString().split('T')[0];
+                      downloadRawCSV(
+                        previewData.filename || `Report_${dateStr}`,
+                        previewData.customCsvContent
+                      );
+                    } else {
+                      exportCSV(
+                        previewData.filename || 'Report',
+                        previewData.headers,
+                        previewData.data,
+                        previewData.summary
+                      );
+                    }
+                    showToast?.(`Exported "${previewData.title}" to CSV.`);
+                  }}
+                  className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                  title="Export this report to CSV"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export to CSV</span>
+                </button>
+                <button
+                  onClick={() => setPreviewData(null)}
+                  className="text-slate-400 hover:text-slate-600 p-1.5 rounded-full hover:bg-slate-200/60 transition-colors cursor-pointer"
+                  title="Close preview"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <div className="p-6 overflow-y-auto flex-1">

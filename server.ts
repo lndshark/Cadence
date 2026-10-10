@@ -1,5 +1,6 @@
 import express from 'express';
 import path from 'path';
+import fs from 'fs';
 import { fileURLToPath } from 'url';
 import apiRouter from './server/api';
 
@@ -14,6 +15,17 @@ app.use(express.urlencoded({ extended: true }));
 
 // API endpoints
 app.use('/api', apiRouter);
+
+// Explicit default logo route
+app.get('/default-logo.svg', (_req, res) => {
+  const p1 = path.resolve(__dirname, 'dist/default-logo.svg');
+  const p2 = path.resolve(__dirname, 'public/default-logo.svg');
+  const p3 = path.resolve(__dirname, 'uploads/logos/default_logo.svg');
+  if (fs.existsSync(p1)) return res.sendFile(p1);
+  if (fs.existsSync(p2)) return res.sendFile(p2);
+  if (fs.existsSync(p3)) return res.sendFile(p3);
+  return res.redirect('/api/default-logo.svg');
+});
 
 // Serve static frontend files from 'dist' in production
 const distPath = path.resolve(__dirname, 'dist');

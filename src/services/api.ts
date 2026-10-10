@@ -47,6 +47,45 @@ export async function apiChangePassword(userId: string, newPassword: string): Pr
   }
 }
 
+export async function apiForgotPassword(email: string): Promise<{
+  status: string;
+  message: string;
+  email: string;
+  simulated?: boolean;
+  resetCode?: string;
+}> {
+  const res = await fetch(`${API_BASE}/auth/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to request password reset');
+  }
+  return data;
+}
+
+export async function apiResetPassword(payload: {
+  email: string;
+  code: string;
+  newPassword: string;
+}): Promise<{
+  status: string;
+  message: string;
+}> {
+  const res = await fetch(`${API_BASE}/auth/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to reset password');
+  }
+  return data;
+}
+
 export async function apiCreateTransaction(payload: {
   userId: string;
   studentId?: string | null;
@@ -149,8 +188,10 @@ export async function apiCreateUser(payload: {
   name: string;
   email: string;
   phoneNumber?: string;
-  students: any[];
+  students?: any[];
   isAdmin: boolean;
+  initialPassword?: string;
+  requiresPasswordChange?: boolean;
 }): Promise<{ userId: string; tempPassword: string }> {
   const res = await fetch(`${API_BASE}/users`, {
     method: 'POST',
@@ -173,6 +214,7 @@ export async function apiUpdateUser(
     students?: any[];
     isAdmin?: boolean;
     newPassword?: string;
+    requiresPasswordChange?: boolean;
   }
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/users/${id}`, {
@@ -360,15 +402,17 @@ export async function apiFetchSystemHealth(): Promise<SystemStats> {
   return data.stats;
 }
 
-export async function apiCreateBackup(): Promise<{ filename: string; size: number }> {
+export async function apiCreateBackup(authorName?: string): Promise<{ filename: string; size: number; pruned?: string[] }> {
   const res = await fetch(`${API_BASE}/backup`, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ authorName }),
   });
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to create backup');
   }
-  return { filename: data.filename, size: data.size };
+  return { filename: data.filename, size: data.size, pruned: data.pruned };
 }
 
 export async function apiFetchBackups(): Promise<Array<{ filename: string; size: number; date: string }>> {
@@ -379,3 +423,165 @@ export async function apiFetchBackups(): Promise<Array<{ filename: string; size:
   }
   return data.backups || [];
 }
+
+export function getBackupDownloadUrl(filename: string): string {
+  return `${API_BASE}/backups/${encodeURIComponent(filename)}/download`;
+}
+
+export async function apiDownloadBackup(filename: string): Promise<void> {
+  const url = getBackupDownloadUrl(filename);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+export async function apiDeleteBackup(filename: string, authorName?: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/backups/${encodeURIComponent(filename)}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ authorName }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to delete backup snapshot');
+  }
+}
+
+export async function apiRestoreBackupInPlace(filename: string, authorName?: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/backups/${encodeURIComponent(filename)}/restore`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ authorName }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to restore database from backup');
+  }
+}
+
+export async function apiUploadAndRestoreBackup(
+  file: File,
+  authorName?: string
+): Promise<{ filename: string; message: string }> {
+  const formData = new FormData();
+  formData.append('backupFile', file);
+  if (authorName) formData.append('authorName', authorName);
+
+  const res = await fetch(`${API_BASE}/backup/upload-restore`, {
+    method: 'POST',
+    body: formData,
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to upload and restore backup');
+  }
+  return { filename: data.filename, message: data.message };
+}
+
+export async function apiAddUserNote(
+  userId: string,
+  payload: {
+    content: string;
+    statusTag?: string;
+    isPinned?: boolean;
+    studentId?: string | null;
+    authorId?: string;
+    authorName?: string;
+  }
+): Promise<{ id: string }> {
+  const res = await fetch(`${API_BASE}/users/${userId}/notes`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to add quick note');
+  }
+  return data.note;
+}
+
+export async function apiUpdateUserNote(
+  userId: string,
+  noteId: string,
+  payload: {
+    content?: string;
+    statusTag?: string;
+    isPinned?: boolean;
+    studentId?: string | null;
+    authorName?: string;
+  }
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/users/${userId}/notes/${noteId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update quick note');
+  }
+}
+
+export async function apiTogglePinUserNote(
+  userId: string,
+  noteId: string,
+  isPinned?: boolean,
+  authorName?: string
+): Promise<boolean> {
+  const res = await fetch(`${API_BASE}/users/${userId}/notes/${noteId}/pin`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isPinned, authorName }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to toggle pin state');
+  }
+  return data.isPinned;
+}
+
+export async function apiDeleteUserNote(
+  userId: string,
+  noteId: string,
+  authorName?: string
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/users/${userId}/notes/${noteId}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ authorName }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to delete quick note');
+  }
+}
+
+export async function apiImportTransactions(
+  transactions: Array<{
+    userId: string;
+    studentId?: string | null;
+    type: 'credit' | 'debit';
+    amount: number;
+    date?: string;
+    description: string;
+    category?: string;
+    entity?: string;
+  }>,
+  authorName?: string
+): Promise<{ status: string; importedCount: number; message: string }> {
+  const res = await fetch(`${API_BASE}/transactions/import-csv`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ transactions, authorName }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to import transactions');
+  }
+  return data;
+}
+

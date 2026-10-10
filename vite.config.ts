@@ -12,6 +12,10 @@ function apiDevPlugin(): Plugin {
       const app = express();
       app.use(express.json({ limit: '10mb' }));
       app.use(express.urlencoded({ extended: true }));
+      app.get('/default-logo.svg', (_req, res) => {
+        const svgPath = path.resolve(__dirname, 'public/default-logo.svg');
+        res.sendFile(svgPath);
+      });
       app.use('/api', apiRouter);
       server.middlewares.use(app);
     },

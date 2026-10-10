@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { User, Transaction, SiteSettings } from './types/ledger';
+import { DEFAULT_LOGO_URL, DEFAULT_LOGO_DATA_URL } from './constants/logo';
 import {
   apiFetchData,
   apiLogin,
@@ -19,6 +20,7 @@ import {
   apiGraduateMiddleSchool,
   apiWriteOffSenior,
   apiBatchWriteOffSeniors,
+  apiImportTransactions,
 } from './services/api';
 import { Navigation } from './components/Navigation';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -126,29 +128,39 @@ export default function App() {
     loadData();
   }, [loadData]);
 
-  // Synchronize document title and browser favicon with uploaded site logo
+  // Synchronize document title and browser favicon with uploaded site logo or default logo
   useEffect(() => {
     document.title = siteSettings.title || 'LedgerSystem';
 
-    const faviconUrl = siteSettings.logo ? siteSettings.logo : '/vite.svg';
+    const setFavicon = (url: string) => {
+      let favicon = document.querySelector<HTMLLinkElement>("link[rel*='icon']");
+      if (!favicon) {
+        favicon = document.createElement('link');
+        favicon.rel = 'icon';
+        document.head.appendChild(favicon);
+      }
+      favicon.href = url;
 
-    // Update standard icon
-    let favicon = document.querySelector<HTMLLinkElement>("link[rel*='icon']");
-    if (!favicon) {
-      favicon = document.createElement('link');
-      favicon.rel = 'icon';
-      document.head.appendChild(favicon);
-    }
-    favicon.href = faviconUrl;
+      let appleTouch = document.querySelector<HTMLLinkElement>("link[rel='apple-touch-icon']");
+      if (!appleTouch) {
+        appleTouch = document.createElement('link');
+        appleTouch.rel = 'apple-touch-icon';
+        document.head.appendChild(appleTouch);
+      }
+      appleTouch.href = url;
+    };
 
-    // Update apple-touch-icon
-    let appleTouch = document.querySelector<HTMLLinkElement>("link[rel='apple-touch-icon']");
-    if (!appleTouch) {
-      appleTouch = document.createElement('link');
-      appleTouch.rel = 'apple-touch-icon';
-      document.head.appendChild(appleTouch);
+    const initialFavicon = siteSettings.logo || DEFAULT_LOGO_URL;
+    setFavicon(initialFavicon);
+
+    // If custom user logo is specified, test loading it; if not found, fallback to default logo
+    if (siteSettings.logo && siteSettings.logo !== DEFAULT_LOGO_URL) {
+      const img = new Image();
+      img.src = siteSettings.logo;
+      img.onerror = () => {
+        setFavicon(DEFAULT_LOGO_DATA_URL);
+      };
     }
-    appleTouch.href = faviconUrl;
   }, [siteSettings.title, siteSettings.logo]);
 
   // Aggregates
@@ -615,6 +627,8 @@ export default function App() {
               creditCategories={creditCategories}
               debitCategories={debitCategories}
               grandTotal={grandTotal}
+              siteSettings={siteSettings}
+              masterAccountName={siteSettings.masterAccountName}
               onOpenModal={(type, _uid, txId) => {
                 if (type === 'masterTransaction') {
                   setTxModal({ isOpen: true, type: 'master' });
@@ -631,7 +645,9 @@ export default function App() {
           {currentView === 'directory' && activeUser.isAdmin && (
             <StudentDirectory
               users={users}
+              siteSettings={siteSettings}
               initialNegativeOnly={directoryNegativeOnly}
+              onNavigateToSettings={() => setCurrentView('settings')}
               onOpenModal={(type, uid, sid) => {
                 if (type === 'newUser') setUserModal({ isOpen: true, type: 'newUser' });
                 else if (type === 'credit') setTxModal({ isOpen: true, type: 'credit', userId: uid, studentId: sid, editingTx: null });
@@ -679,6 +695,7 @@ export default function App() {
               transactions={transactions}
               activeUser={activeUser}
               siteSettings={siteSettings}
+              onNavigateToSettings={() => setCurrentView('settings')}
               onBackToAdmin={activeUser.isAdmin ? () => setCurrentView('admin') : undefined}
               onOpenModal={(type, uid, sid) => {
                 if (type === 'credit') setTxModal({ isOpen: true, type: 'credit', userId: uid, studentId: sid, editingTx: null });
@@ -693,6 +710,8 @@ export default function App() {
               onEditTransaction={handleStartEditTransaction}
               onDeleteTransaction={handleDeleteTransaction}
               onViewTransaction={setViewTxModalId}
+              onReloadData={loadData}
+              showToast={showToast}
             />
           )}
 
@@ -704,6 +723,7 @@ export default function App() {
               fiscalYearStart={siteSettings.fiscalYearStart}
               masterAccountEnabled={siteSettings.masterAccountEnabled}
               masterAccountName={siteSettings.masterAccountName}
+              showToast={showToast}
             />
           )}
 
@@ -724,14 +744,44 @@ export default function App() {
                 showToast(`Email dispatched to ${payload.to}`);
               }}
               onImportUsers={async imported => {
+                let count = 0;
                 for (const u of imported) {
-                  await apiCreateUser(u);
+                  try {
+                    const existing = users.find(
+                      ex => ex.email.toLowerCase().trim() === (u.email || '').toLowerCase().trim()
+                    );
+                    if (existing) {
+                      const existingStudentNames = new Set(
+                        (existing.students || []).map(s => s.name.toLowerCase().trim())
+                      );
+                      const newStudents = (u.students || []).filter(
+                        (s: any) => !existingStudentNames.has((s.name || '').toLowerCase().trim())
+                      );
+                      if (newStudents.length > 0) {
+                        const mergedStudents = [...(existing.students || []), ...newStudents];
+                        await apiUpdateUser(existing.id, {
+                          name: existing.name || u.name,
+                          email: existing.email,
+                          phoneNumber: existing.phoneNumber || u.phoneNumber,
+                          students: mergedStudents,
+                        });
+                        count++;
+                      }
+                    } else {
+                      await apiCreateUser(u);
+                      count++;
+                    }
+                  } catch (err: any) {
+                    console.error('Failed to import user:', u, err);
+                  }
                 }
                 await loadData();
-                showToast(`Imported ${imported.length} accounts.`);
+                showToast(`Successfully processed accounts (${count} imported or updated).`);
               }}
-              onImportTransactions={async _txs => {
+              onImportTransactions={async txs => {
+                const res = await apiImportTransactions(txs, activeUser?.name);
                 await loadData();
+                showToast(`Successfully batch imported ${res.importedCount} transactions.`);
               }}
               onAddCategory={handleAddCategory}
               onDeleteCategory={handleDeleteCategory}
@@ -743,6 +793,10 @@ export default function App() {
               }}
               onWriteOffSenior={handleWriteOffSenior}
               onBatchWriteOffSeniors={handleBatchWriteOffSeniors}
+              activeUser={activeUser}
+              onDeleteUser={handleDeleteUser}
+              onReloadData={loadData}
+              onShowToast={showToast}
             />
           )}
 
@@ -756,6 +810,8 @@ export default function App() {
                 await loadData();
               }}
               onShowToast={showToast}
+              onReloadData={loadData}
+              activeUser={activeUser}
             />
           )}
         </div>
@@ -772,6 +828,7 @@ export default function App() {
           users={users}
           creditCategories={creditCategories}
           debitCategories={debitCategories}
+          siteSettings={siteSettings}
           onClose={() => setTxModal(prev => ({ ...prev, isOpen: false, editingTx: null }))}
           onSubmit={handleSaveTransaction}
         />
@@ -811,6 +868,7 @@ export default function App() {
         <ViewTransactionModal
           transaction={viewingTx}
           users={users}
+          siteSettings={siteSettings}
           onClose={() => setViewTxModalId(null)}
           onEdit={handleStartEditTransaction}
         />

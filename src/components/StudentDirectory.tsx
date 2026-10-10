@@ -11,13 +11,18 @@ import {
   ChevronUp,
   ChevronDown,
   X,
+  Pin,
+  QrCode,
 } from 'lucide-react';
-import { User } from '../types/ledger';
+import { User, SiteSettings } from '../types/ledger';
 import { formatCurrency } from '../utils/formatters';
+import { PaymentQrCodeModal } from './modals/PaymentQrCodeModal';
 
 interface StudentDirectoryProps {
   users: User[];
+  siteSettings: SiteSettings;
   initialNegativeOnly?: boolean;
+  onNavigateToSettings?: () => void;
   onOpenModal: (type: string, userId?: string | null, studentId?: string | null) => void;
   onNavigateToUser: (userId: string) => void;
   onDeleteUser: (userId: string) => void;
@@ -28,7 +33,9 @@ interface StudentDirectoryProps {
 
 export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
   users,
+  siteSettings,
   initialNegativeOnly = false,
+  onNavigateToSettings,
   onOpenModal,
   onNavigateToUser,
   onDeleteUser,
@@ -37,6 +44,11 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
   onBatchDelete,
 }) => {
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [qrModal, setQrModal] = useState<{ isOpen: boolean; user: User | null; studentId?: string | null }>({
+    isOpen: false,
+    user: null,
+    studentId: null,
+  });
   const [filters, setFilters] = useState({
     user: '',
     student: '',
@@ -148,6 +160,22 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
               <span className="text-sm font-medium">Batch Operations</span>
             </div>
             <div className="flex gap-2">
+              <button
+                onClick={() => {
+                  const targetUser = users.find(u => u.id === selectedUserIds[0]);
+                  if (targetUser) {
+                    setQrModal({
+                      isOpen: true,
+                      user: targetUser,
+                      studentId: targetUser.students?.[0]?.id || null,
+                    });
+                  }
+                }}
+                className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 transition-colors rounded-xl text-xs font-semibold flex items-center gap-1 shadow-xs text-white"
+                title="Generate Payment QR Code for selected account"
+              >
+                <QrCode className="w-3.5 h-3.5" /> Payment QR
+              </button>
               <button
                 onClick={() => onBatchCredit(selectedUserIds)}
                 className="px-3.5 py-1.5 bg-purple-500 hover:bg-purple-400 transition-colors rounded-xl text-xs font-semibold flex items-center gap-1"
@@ -386,6 +414,15 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
                             </span>
                           )}
                         </button>
+                        {user.notes && user.notes.some(n => n.isPinned) && (
+                          <span
+                            className="inline-flex items-center gap-1 ml-2 px-1.5 py-0.5 rounded text-[10px] bg-amber-100 text-amber-800 border border-amber-200 font-semibold"
+                            title={`Pinned Note: ${user.notes.find(n => n.isPinned)?.content}`}
+                          >
+                            <Pin className="w-2.5 h-2.5 fill-amber-700 text-amber-700" />
+                            <span>{user.notes.find(n => n.isPinned)?.statusTag}</span>
+                          </span>
+                        )}
                       </td>
                       <td className="px-5 py-3.5 text-slate-600 text-xs">
                         <div className="font-medium text-slate-800">{user.name}</div>
@@ -450,6 +487,19 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
                             <Trash2 className="w-4 h-4" />
                           </button>
                           <button
+                            onClick={() =>
+                              setQrModal({
+                                isOpen: true,
+                                user,
+                                studentId: user.students?.[0]?.id || null,
+                              })
+                            }
+                            title="Generate Student Payment QR Code"
+                            className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                          >
+                            <QrCode className="w-4 h-4" />
+                          </button>
+                          <button
                             onClick={() => onNavigateToUser(user.id)}
                             title="View Account Statement"
                             className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
@@ -466,6 +516,19 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
           </table>
         </div>
       </div>
+
+      {/* Student Payment QR Code Modal */}
+      {qrModal.isOpen && qrModal.user && (
+        <PaymentQrCodeModal
+          isOpen={qrModal.isOpen}
+          onClose={() => setQrModal({ isOpen: false, user: null, studentId: null })}
+          user={qrModal.user}
+          initialStudentId={qrModal.studentId}
+          siteSettings={siteSettings}
+          isAdmin={true}
+          onNavigateToSettings={onNavigateToSettings}
+        />
+      )}
     </div>
   );
 };

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Minus, X, Upload, CheckCircle2, AlertTriangle, AlertCircle, Edit3, User as UserIcon } from 'lucide-react';
-import { User, Transaction } from '../../types/ledger';
+import { User, Transaction, SiteSettings } from '../../types/ledger';
 import { SearchableSelect, CategoryCombobox } from '../SearchableSelect';
 import { apiUploadReceipt } from '../../services/api';
 
@@ -13,6 +13,7 @@ interface TransactionModalProps {
   users: User[];
   creditCategories: string[];
   debitCategories: string[];
+  siteSettings?: SiteSettings;
   onClose: () => void;
   onSubmit: (data: {
     userId: string;
@@ -36,6 +37,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   users,
   creditCategories,
   debitCategories,
+  siteSettings,
   onClose,
   onSubmit,
 }) => {
@@ -226,7 +228,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               {editingTransaction
                 ? 'Edit Transaction Record'
                 : isMasterEntry
-                ? 'Add Manual Master Entry'
+                ? `Add Manual ${siteSettings?.masterAccountName || 'Master'} Entry`
                 : txType === 'credit'
                 ? 'Add Student Credit (Payment)'
                 : 'Add Student Debit (Fee / Charge)'}

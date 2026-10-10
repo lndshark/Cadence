@@ -15,6 +15,7 @@ import {
   Shield,
 } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
+import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
 
 interface NavigationProps {
   currentView: string;
@@ -34,17 +35,12 @@ export const Navigation: React.FC<NavigationProps> = ({
   return (
     <aside className="w-full md:w-64 bg-slate-900 text-slate-300 flex flex-col shrink-0 md:sticky top-0 md:h-screen z-20 select-none">
       <div className="p-5 flex items-center gap-3 text-white font-bold text-lg border-b border-slate-800">
-        {siteSettings.logo ? (
-          <img
-            src={siteSettings.logo}
-            alt="Logo"
-            className="w-9 h-9 rounded-xl object-cover bg-white shrink-0 shadow-md"
-          />
-        ) : (
-          <div className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center shrink-0 shadow-md">
-            <DollarSign className="w-5 h-5 text-white" />
-          </div>
-        )}
+        <img
+          src={siteSettings.logo || DEFAULT_LOGO_URL}
+          alt="Logo"
+          onError={handleLogoImageError}
+          className="w-9 h-9 rounded-xl object-cover bg-white shrink-0 shadow-md"
+        />
         <div className="truncate">
           <div
             className="truncate text-base"
@@ -89,7 +85,7 @@ export const Navigation: React.FC<NavigationProps> = ({
             }`}
           >
             <PieChart className="w-4 h-4 shrink-0" />
-            <span>Master Ledger</span>
+            <span className="truncate">{siteSettings.masterAccountName || 'Master Ledger'}</span>
           </button>
         )}
 

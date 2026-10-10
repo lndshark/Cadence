@@ -1,0 +1,722 @@
+import React, { useState, useMemo } from 'react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+  AreaChart,
+  Area,
+} from 'recharts';
+import {
+  TrendingUp,
+  TrendingDown,
+  DollarSign,
+  Calendar,
+  Layers,
+  BarChart3,
+  ChevronDown,
+  Filter,
+  FileSpreadsheet,
+} from 'lucide-react';
+import { Transaction, SiteSettings, User } from '../types/ledger';
+import { formatCurrency, exportCSV } from '../utils/formatters';
+
+export interface DashboardWidgetProps {
+  transactions: Transaction[];
+  siteSettings: SiteSettings;
+  users?: User[];
+  className?: string;
+  onNavigateToLedger?: () => void;
+}
+
+interface MonthlyDataPoint {
+  key: string;
+  year: number;
+  monthIndex: number;
+  monthName: string;
+  shortName: string;
+  credits: number;
+  debits: number;
+  net: number;
+  creditCount: number;
+  debitCount: number;
+  totalCount: number;
+}
+
+export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
+  transactions,
+  siteSettings,
+  users = [],
+  className = '',
+  onNavigateToLedger,
+}) => {
+  const [chartType, setChartType] = useState<'bar' | 'stacked' | 'area'>('bar');
+  const [accountScope, setAccountScope] = useState<'students' | 'master'>('students');
+  const [showTable, setShowTable] = useState(false);
+
+  const fiscalYearStart = siteSettings?.fiscalYearStart || '07-01';
+
+  // Compute fiscal year boundaries
+  const fiscalYearsList = useMemo(() => {
+    const [mStr, dStr] = fiscalYearStart.split('-');
+    const m = parseInt(mStr, 10) || 7;
+    const d = parseInt(dStr, 10) || 1;
+
+    // Scan all transactions to find span of years
+    const currentYear = new Date().getFullYear();
+    const currentMonth = new Date().getMonth() + 1;
+    const currentDay = new Date().getDate();
+
+    let currentFyStartYear = currentYear;
+    if (currentMonth < m || (currentMonth === m && currentDay < d)) {
+      currentFyStartYear--;
+    }
+
+    const yearsSet = new Set<number>();
+    yearsSet.add(currentFyStartYear);
+    yearsSet.add(currentFyStartYear - 1);
+    yearsSet.add(currentFyStartYear - 2);
+
+    transactions.forEach(tx => {
+      if (!tx.date) return;
+      const txDate = new Date(tx.date);
+      if (isNaN(txDate.getTime())) return;
+      const y = txDate.getFullYear();
+      const mo = txDate.getMonth() + 1;
+      const day = txDate.getDate();
+      let fyY = y;
+      if (mo < m || (mo === m && day < d)) {
+        fyY--;
+      }
+      yearsSet.add(fyY);
+    });
+
+    const sortedYears = Array.from(yearsSet).sort((a, b) => b - a);
+    return {
+      currentFyStartYear,
+      sortedYears,
+      startMonth: m,
+      startDay: d,
+    };
+  }, [fiscalYearStart, transactions]);
+
+  const [selectedFyStartYear, setSelectedFyStartYear] = useState<number>(
+    fiscalYearsList.currentFyStartYear
+  );
+
+  // Sync if current fiscal year changes
+  React.useEffect(() => {
+    setSelectedFyStartYear(fiscalYearsList.currentFyStartYear);
+  }, [fiscalYearsList.currentFyStartYear]);
+
+  // Filter transactions based on scope and fiscal year
+  const filteredTxs = useMemo(() => {
+    return transactions.filter(t => {
+      if (accountScope === 'students' && t.userId === 'system_master_account') {
+        return false;
+      }
+      if (accountScope === 'master' && t.userId !== 'system_master_account') {
+        return false;
+      }
+      return true;
+    });
+  }, [transactions, accountScope]);
+
+  // Compute the 12 months data points for the selected fiscal year
+  const chartData = useMemo(() => {
+    const { startMonth } = fiscalYearsList;
+    const monthNames = [
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December',
+    ];
+    const monthShort = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+
+    const points: MonthlyDataPoint[] = [];
+
+    // 12 months sequence
+    for (let i = 0; i < 12; i++) {
+      const monthIdx = (startMonth - 1 + i) % 12; // 0..11
+      const calYear = selectedFyStartYear + Math.floor((startMonth - 1 + i) / 12);
+      const key = `${calYear}-${String(monthIdx + 1).padStart(2, '0')}`;
+
+      points.push({
+        key,
+        year: calYear,
+        monthIndex: monthIdx,
+        monthName: `${monthNames[monthIdx]} ${calYear}`,
+        shortName: `${monthShort[monthIdx]} '${String(calYear).slice(-2)}`,
+        credits: 0,
+        debits: 0,
+        net: 0,
+        creditCount: 0,
+        debitCount: 0,
+        totalCount: 0,
+      });
+    }
+
+    const pointMap = new Map<string, MonthlyDataPoint>();
+    points.forEach(p => pointMap.set(p.key, p));
+
+    // Aggregate transactions
+    filteredTxs.forEach(tx => {
+      if (!tx.date) return;
+      const d = new Date(tx.date);
+      if (isNaN(d.getTime())) return;
+
+      const txYear = d.getFullYear();
+      const txMonth = d.getMonth() + 1;
+      const key = `${txYear}-${String(txMonth).padStart(2, '0')}`;
+
+      const point = pointMap.get(key);
+      if (point) {
+        const amt = Number(tx.amount) || 0;
+        if (tx.type === 'credit') {
+          point.credits += amt;
+          point.creditCount += 1;
+        } else if (tx.type === 'debit') {
+          point.debits += amt;
+          point.debitCount += 1;
+        }
+        point.totalCount += 1;
+        point.net = point.credits - point.debits;
+      }
+    });
+
+    // Round values
+    return points.map(p => ({
+      ...p,
+      credits: Math.round(p.credits * 100) / 100,
+      debits: Math.round(p.debits * 100) / 100,
+      net: Math.round(p.net * 100) / 100,
+    }));
+  }, [filteredTxs, selectedFyStartYear, fiscalYearsList]);
+
+  // Overall FY summary stats
+  const summaryTotals = useMemo(() => {
+    let totalCredits = 0;
+    let totalDebits = 0;
+    let totalCreditsCount = 0;
+    let totalDebitsCount = 0;
+
+    chartData.forEach(p => {
+      totalCredits += p.credits;
+      totalDebits += p.debits;
+      totalCreditsCount += p.creditCount;
+      totalDebitsCount += p.debitCount;
+    });
+
+    const net = totalCredits - totalDebits;
+    return {
+      totalCredits,
+      totalDebits,
+      net,
+      totalCreditsCount,
+      totalDebitsCount,
+      totalTransactions: totalCreditsCount + totalDebitsCount,
+    };
+  }, [chartData]);
+
+  // Export CSV of monthly figures
+  const handleExportCSV = () => {
+    const fyLabel = `FY_${selectedFyStartYear}_${selectedFyStartYear + 1}`;
+    const headers = [
+      'Month',
+      'Calendar Year',
+      'Total Credits ($)',
+      'Total Debits ($)',
+      'Net Cash Flow ($)',
+      'Credit Count',
+      'Debit Count',
+      'Total Transactions',
+    ];
+    const data = chartData.map(p => [
+      p.monthName,
+      p.year,
+      p.credits.toFixed(2),
+      p.debits.toFixed(2),
+      p.net.toFixed(2),
+      p.creditCount,
+      p.debitCount,
+      p.totalCount,
+    ]);
+    const summary = [
+      { label: 'Fiscal Year', value: `FY ${selectedFyStartYear} - ${selectedFyStartYear + 1}` },
+      { label: 'Scope', value: accountScope.toUpperCase() },
+      { label: 'Total Credits', value: formatCurrency(summaryTotals.totalCredits) },
+      { label: 'Total Debits', value: formatCurrency(summaryTotals.totalDebits) },
+      { label: 'Net Cash Flow', value: formatCurrency(summaryTotals.net) },
+      { label: 'Total Transactions', value: summaryTotals.totalTransactions.toString() },
+    ];
+    exportCSV(`${fyLabel}_monthly_credits_vs_debits.csv`, headers, data, summary);
+  };
+
+  // Custom Recharts Tooltip
+  const CustomTooltip = ({ active, payload, label }: any) => {
+    if (active && payload && payload.length) {
+      const dataPoint: MonthlyDataPoint = payload[0]?.payload;
+      if (!dataPoint) return null;
+      return (
+        <div className="bg-slate-900/95 backdrop-blur-sm text-white px-4 py-3 rounded-xl shadow-xl border border-slate-700/60 text-xs min-w-[200px] z-50">
+          <p className="font-bold text-slate-100 text-sm mb-2 border-b border-slate-700 pb-1 flex items-center justify-between">
+            <span>{dataPoint.monthName}</span>
+            <span className="text-[10px] text-slate-400 font-normal">
+              {dataPoint.totalCount} txns
+            </span>
+          </p>
+          <div className="space-y-1.5">
+            <div className="flex justify-between items-center text-emerald-400">
+              <span className="flex items-center gap-1.5 font-medium">
+                <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                Credits:
+              </span>
+              <span className="font-bold">
+                {formatCurrency(dataPoint.credits)} ({dataPoint.creditCount})
+              </span>
+            </div>
+            <div className="flex justify-between items-center text-rose-400">
+              <span className="flex items-center gap-1.5 font-medium">
+                <span className="w-2 h-2 rounded-full bg-rose-400" />
+                Debits:
+              </span>
+              <span className="font-bold">
+                {formatCurrency(dataPoint.debits)} ({dataPoint.debitCount})
+              </span>
+            </div>
+            <div className="pt-2 mt-1 border-t border-slate-700/80 flex justify-between items-center">
+              <span className="text-slate-300 font-semibold">Monthly Net:</span>
+              <span
+                className={`font-bold ${
+                  dataPoint.net >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {dataPoint.net >= 0 ? '+' : ''}
+                {formatCurrency(dataPoint.net)}
+              </span>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const isCurrentFY = selectedFyStartYear === fiscalYearsList.currentFyStartYear;
+
+  return (
+    <div
+      className={`bg-white rounded-2xl shadow-sm border border-slate-100 p-6 space-y-6 ${className}`}
+    >
+      {/* Widget Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-5">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <div className="p-2.5 rounded-xl bg-blue-50 text-blue-600">
+              <BarChart3 className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-base font-bold text-slate-800">
+                  Fiscal Year Cash Flow
+                </h3>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                    isCurrentFY
+                      ? 'bg-blue-100 text-blue-700 border border-blue-200'
+                      : 'bg-slate-100 text-slate-600 border border-slate-200'
+                  }`}
+                >
+                  FY {selectedFyStartYear}–{selectedFyStartYear + 1}
+                  {isCurrentFY ? ' (Current)' : ''}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Monthly credit (income / deposits) vs debit (charges / expenses) transaction totals
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Filter Controls */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Fiscal Year Selector */}
+          <div className="relative">
+            <select
+              value={selectedFyStartYear}
+              onChange={e => setSelectedFyStartYear(Number(e.target.value))}
+              className="text-xs font-semibold bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl px-3 py-2 pr-7 appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+            >
+              {fiscalYearsList.sortedYears.map(year => (
+                <option key={year} value={year}>
+                  FY {year}–{year + 1} {year === fiscalYearsList.currentFyStartYear ? '• Current' : ''}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          </div>
+
+          {/* Account Scope Toggle */}
+          {siteSettings?.masterAccountEnabled && (
+            <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200/60">
+              <button
+                onClick={() => setAccountScope('students')}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                  accountScope === 'students'
+                    ? 'bg-white text-slate-800 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                Students Only
+              </button>
+              <button
+                onClick={() => setAccountScope('master')}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                  accountScope === 'master'
+                    ? 'bg-white text-slate-800 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                {siteSettings?.masterAccountName || 'Master'}
+              </button>
+            </div>
+          )}
+
+          {/* Chart Type Toggle */}
+          <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200/60">
+            <button
+              onClick={() => setChartType('bar')}
+              title="Side-by-side Bars"
+              className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                chartType === 'bar'
+                  ? 'bg-white text-blue-700 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              Grouped
+            </button>
+            <button
+              onClick={() => setChartType('stacked')}
+              title="Stacked Bars"
+              className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                chartType === 'stacked'
+                  ? 'bg-white text-blue-700 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              Stacked
+            </button>
+            <button
+              onClick={() => setChartType('area')}
+              title="Area Trend"
+              className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                chartType === 'area'
+                  ? 'bg-white text-blue-700 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              Trend
+            </button>
+          </div>
+
+          {/* Export CSV */}
+          <button
+            onClick={handleExportCSV}
+            title="Export Monthly Data CSV"
+            className="p-2 text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 rounded-xl border border-slate-200 transition-colors"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Top Summary Metrics */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        {/* Total Credits */}
+        <div className="bg-emerald-50/60 border border-emerald-100 rounded-xl p-4 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-semibold text-emerald-800 uppercase tracking-wider">
+              Total Credits ({summaryTotals.totalCreditsCount})
+            </p>
+            <h4 className="text-xl font-bold text-emerald-700 mt-0.5">
+              +{formatCurrency(summaryTotals.totalCredits)}
+            </h4>
+            <p className="text-[11px] text-emerald-600 mt-0.5">Income & student payments</p>
+          </div>
+          <div className="p-3 bg-emerald-100 rounded-xl text-emerald-700">
+            <TrendingUp className="w-5 h-5" />
+          </div>
+        </div>
+
+        {/* Total Debits */}
+        <div className="bg-rose-50/60 border border-rose-100 rounded-xl p-4 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-semibold text-rose-800 uppercase tracking-wider">
+              Total Debits ({summaryTotals.totalDebitsCount})
+            </p>
+            <h4 className="text-xl font-bold text-rose-700 mt-0.5">
+              -{formatCurrency(summaryTotals.totalDebits)}
+            </h4>
+            <p className="text-[11px] text-rose-600 mt-0.5">Expenses, fees & charges</p>
+          </div>
+          <div className="p-3 bg-rose-100 rounded-xl text-rose-700">
+            <TrendingDown className="w-5 h-5" />
+          </div>
+        </div>
+
+        {/* Net Cash Flow */}
+        <div
+          className={`border rounded-xl p-4 flex items-center justify-between ${
+            summaryTotals.net >= 0
+              ? 'bg-blue-50/60 border-blue-100 text-blue-900'
+              : 'bg-amber-50/60 border-amber-100 text-amber-900'
+          }`}
+        >
+          <div>
+            <p
+              className={`text-[11px] font-semibold uppercase tracking-wider ${
+                summaryTotals.net >= 0 ? 'text-blue-800' : 'text-amber-800'
+              }`}
+            >
+              Fiscal Net Cash Flow
+            </p>
+            <h4
+              className={`text-xl font-bold mt-0.5 ${
+                summaryTotals.net >= 0 ? 'text-blue-700' : 'text-amber-700'
+              }`}
+            >
+              {summaryTotals.net >= 0 ? '+' : ''}
+              {formatCurrency(summaryTotals.net)}
+            </h4>
+            <p
+              className={`text-[11px] mt-0.5 ${
+                summaryTotals.net >= 0 ? 'text-blue-600' : 'text-amber-600'
+              }`}
+            >
+              {summaryTotals.net >= 0 ? 'Positive net margin' : 'Net deficit'}
+            </p>
+          </div>
+          <div
+            className={`p-3 rounded-xl ${
+              summaryTotals.net >= 0
+                ? 'bg-blue-100 text-blue-700'
+                : 'bg-amber-100 text-amber-700'
+            }`}
+          >
+            <DollarSign className="w-5 h-5" />
+          </div>
+        </div>
+      </div>
+
+      {/* Recharts Visual Canvas */}
+      <div className="w-full h-[320px] pt-2">
+        <ResponsiveContainer width="100%" height="100%">
+          {chartType === 'area' ? (
+            <AreaChart data={chartData} margin={{ top: 10, right: 10, left: 0, bottom: 20 }}>
+              <defs>
+                <linearGradient id="colorCredit" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#10b981" stopOpacity={0.4} />
+                  <stop offset="95%" stopColor="#10b981" stopOpacity={0.0} />
+                </linearGradient>
+                <linearGradient id="colorDebit" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#f43f5e" stopOpacity={0.4} />
+                  <stop offset="95%" stopColor="#f43f5e" stopOpacity={0.0} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+              <XAxis
+                dataKey="shortName"
+                tick={{ fill: '#64748b', fontSize: 11 }}
+                axisLine={{ stroke: '#e2e8f0' }}
+                tickLine={false}
+              />
+              <YAxis
+                tickFormatter={val =>
+                  val === 0 ? '$0' : `$${val >= 1000 ? `${(val / 1000).toFixed(0)}k` : val}`
+                }
+                tick={{ fill: '#64748b', fontSize: 11 }}
+                axisLine={false}
+                tickLine={false}
+                width={55}
+              />
+              <Tooltip content={<CustomTooltip />} />
+              <Legend
+                verticalAlign="top"
+                align="right"
+                iconType="circle"
+                wrapperStyle={{ paddingBottom: 15, fontSize: 12 }}
+              />
+              <Area
+                type="monotone"
+                dataKey="credits"
+                name="Credits (Income)"
+                stroke="#10b981"
+                strokeWidth={2.5}
+                fillOpacity={1}
+                fill="url(#colorCredit)"
+              />
+              <Area
+                type="monotone"
+                dataKey="debits"
+                name="Debits (Expenses)"
+                stroke="#f43f5e"
+                strokeWidth={2.5}
+                fillOpacity={1}
+                fill="url(#colorDebit)"
+              />
+            </AreaChart>
+          ) : (
+            <BarChart
+              data={chartData}
+              margin={{ top: 10, right: 10, left: 0, bottom: 20 }}
+              barGap={chartType === 'stacked' ? 0 : 4}
+            >
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+              <XAxis
+                dataKey="shortName"
+                tick={{ fill: '#64748b', fontSize: 11 }}
+                axisLine={{ stroke: '#e2e8f0' }}
+                tickLine={false}
+              />
+              <YAxis
+                tickFormatter={val =>
+                  val === 0 ? '$0' : `$${val >= 1000 ? `${(val / 1000).toFixed(0)}k` : val}`
+                }
+                tick={{ fill: '#64748b', fontSize: 11 }}
+                axisLine={false}
+                tickLine={false}
+                width={55}
+              />
+              <Tooltip content={<CustomTooltip />} />
+              <Legend
+                verticalAlign="top"
+                align="right"
+                iconType="circle"
+                wrapperStyle={{ paddingBottom: 15, fontSize: 12 }}
+              />
+              <Bar
+                dataKey="credits"
+                name="Credits (Income)"
+                fill="#10b981"
+                stackId={chartType === 'stacked' ? 'a' : undefined}
+                radius={chartType === 'stacked' ? [0, 0, 0, 0] : [4, 4, 0, 0]}
+                maxBarSize={36}
+              />
+              <Bar
+                dataKey="debits"
+                name="Debits (Expenses)"
+                fill="#f43f5e"
+                stackId={chartType === 'stacked' ? 'a' : undefined}
+                radius={chartType === 'stacked' ? [4, 4, 0, 0] : [4, 4, 0, 0]}
+                maxBarSize={36}
+              />
+            </BarChart>
+          )}
+        </ResponsiveContainer>
+      </div>
+
+      {/* Toggle Monthly Data Table */}
+      <div className="pt-2 border-t border-slate-100 flex flex-col space-y-3">
+        <div className="flex items-center justify-between text-xs text-slate-500">
+          <button
+            onClick={() => setShowTable(!showTable)}
+            className="flex items-center gap-1.5 font-semibold text-blue-600 hover:text-blue-700 transition-colors"
+          >
+            <Calendar className="w-3.5 h-3.5" />
+            <span>{showTable ? 'Hide Monthly Breakdown' : 'Show Monthly Breakdown Table'}</span>
+          </button>
+          <span className="text-[11px] text-slate-400">
+            Fiscal Year begins on {fiscalYearStart}
+          </span>
+        </div>
+
+        {showTable && (
+          <div className="overflow-x-auto rounded-xl border border-slate-100">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-100">
+                <tr>
+                  <th className="px-4 py-2.5">Month</th>
+                  <th className="px-4 py-2.5 text-right">Credits ($)</th>
+                  <th className="px-4 py-2.5 text-right">Debits ($)</th>
+                  <th className="px-4 py-2.5 text-right">Monthly Net</th>
+                  <th className="px-4 py-2.5 text-center">Tx Count</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-slate-700">
+                {chartData.map(row => (
+                  <tr key={row.key} className="hover:bg-slate-50/70 transition-colors">
+                    <td className="px-4 py-2 font-medium text-slate-800">{row.monthName}</td>
+                    <td className="px-4 py-2 text-right font-medium text-emerald-600">
+                      {row.credits > 0 ? `+${formatCurrency(row.credits)}` : '$0.00'}
+                    </td>
+                    <td className="px-4 py-2 text-right font-medium text-rose-600">
+                      {row.debits > 0 ? `-${formatCurrency(row.debits)}` : '$0.00'}
+                    </td>
+                    <td
+                      className={`px-4 py-2 text-right font-bold ${
+                        row.net >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {row.net >= 0 ? '+' : ''}
+                      {formatCurrency(row.net)}
+                    </td>
+                    <td className="px-4 py-2 text-center text-slate-400">
+                      {row.totalCount}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="bg-slate-50 font-bold border-t border-slate-200 text-slate-800">
+                <tr>
+                  <td className="px-4 py-2.5">FY Total</td>
+                  <td className="px-4 py-2.5 text-right text-emerald-700">
+                    +{formatCurrency(summaryTotals.totalCredits)}
+                  </td>
+                  <td className="px-4 py-2.5 text-right text-rose-700">
+                    -{formatCurrency(summaryTotals.totalDebits)}
+                  </td>
+                  <td
+                    className={`px-4 py-2.5 text-right ${
+                      summaryTotals.net >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                    }`}
+                  >
+                    {summaryTotals.net >= 0 ? '+' : ''}
+                    {formatCurrency(summaryTotals.net)}
+                  </td>
+                  <td className="px-4 py-2.5 text-center text-slate-600">
+                    {summaryTotals.totalTransactions}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

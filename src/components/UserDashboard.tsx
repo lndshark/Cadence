@@ -17,6 +17,8 @@ import {
   User as UserIcon,
   AlertTriangle,
   Filter,
+  Pin,
+  QrCode,
 } from 'lucide-react';
 import { User, Transaction, SiteSettings } from '../types/ledger';
 import {
@@ -26,6 +28,9 @@ import {
   exportCSV,
   exportPDF,
 } from '../utils/formatters';
+import { QuickNotesSection } from './QuickNotesSection';
+import { PaymentQrCodeModal } from './modals/PaymentQrCodeModal';
+import { generateQrCodeDataUrl, resolvePaymentUrl } from '../utils/qrcode';
 
 interface UserDashboardProps {
   user: User;
@@ -33,12 +38,15 @@ interface UserDashboardProps {
   activeUser: User;
   siteSettings: SiteSettings;
   onBackToAdmin?: () => void;
+  onNavigateToSettings?: () => void;
   onOpenModal: (type: string, userId?: string | null, studentId?: string | null, txId?: string | null) => void;
   onDeleteUser: (userId: string) => void;
   onEmailBalance: (user: User) => void;
   onEditTransaction: (txId: string) => void;
   onDeleteTransaction: (txId: string) => void;
   onViewTransaction: (txId: string) => void;
+  onReloadData?: () => Promise<void>;
+  showToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
 export const UserDashboard: React.FC<UserDashboardProps> = ({
@@ -53,6 +61,9 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   onEditTransaction,
   onDeleteTransaction,
   onViewTransaction,
+  onReloadData,
+  showToast,
+  onNavigateToSettings,
 }) => {
   const isAdmin = activeUser.isAdmin;
   const isOwnProfile = activeUser.id === user.id;
@@ -61,8 +72,12 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const [selectedStudentFilter, setSelectedStudentFilter] = useState<string>('all');
   const [notice, setNotice] = useState<string | null>(null);
 
+  // Student Payment QR Code modal state
+  const [isQrModalOpen, setIsQrModalOpen] = useState(false);
+  const [qrModalStudentId, setQrModalStudentId] = useState<string | null>(null);
+
   const userTxs = useMemo(() => {
-    return transactions.filter(t => t.userId === user.id);
+    return transactions.filter(t => t.userId === user.id && t.userId !== 'system_master_account');
   }, [transactions, user.id]);
 
   const filteredTxs = useMemo(() => {
@@ -80,7 +95,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
   const hasStudents = user.students && user.students.length > 0;
 
-  const handleExportStatement = (type: 'csv' | 'pdf') => {
+  const handleExportStatement = async (type: 'csv' | 'pdf') => {
     const selectedStudent = user.students?.find(s => s.id === selectedStudentFilter);
     const headers = ['Date', 'Student Applied', 'Description', 'Type', 'Amount'];
     const data = filteredTxs.map(t => {
@@ -94,6 +109,18 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       ];
     });
 
+    const studentTxsForStatement = selectedStudent
+      ? userTxs.filter(
+          t => t.studentId === selectedStudent.id || (user.students.length === 1 && !t.studentId)
+        )
+      : userTxs;
+    const currentBal = selectedStudent
+      ? studentTxsForStatement.reduce(
+          (sum, t) => sum + (t.type === 'credit' ? t.amount : -t.amount),
+          0
+        )
+      : user.balance;
+
     const summary = [
       { label: 'Account Holder', value: user.name },
       {
@@ -102,11 +129,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       },
       {
         label: 'Current Account Balance',
-        value: formatCurrency(
-          selectedStudent && selectedStudent.balance !== undefined
-            ? selectedStudent.balance
-            : user.balance
-        ),
+        value: formatCurrency(currentBal),
       },
       {
         label: 'Statement Date Range',
@@ -122,11 +145,36 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     if (type === 'csv') {
       exportCSV(filename, headers, data, summary);
     } else {
+      let qrCodeDataUrl: string | undefined = undefined;
+      let targetPaymentUrl: string | undefined = undefined;
+      if (siteSettings.paymentUrl) {
+        try {
+          targetPaymentUrl = resolvePaymentUrl(
+            siteSettings.paymentUrl,
+            selectedStudent ? { id: selectedStudent.id, name: selectedStudent.name } : null,
+            currentBal,
+            { id: user.id, name: user.name }
+          );
+          qrCodeDataUrl = await generateQrCodeDataUrl(targetPaymentUrl, {
+            width: 240,
+            margin: 1,
+            errorCorrectionLevel: 'M',
+          });
+        } catch (e) {
+          console.warn('Could not generate QR code for PDF statement:', e);
+        }
+      }
+
       exportPDF(
         `${user.name} - Official Student Account Statement ${selectedStudent ? `(${selectedStudent.name})` : ''}`,
         headers,
         data,
-        summary
+        summary,
+        {
+          qrCodeDataUrl,
+          paymentUrl: targetPaymentUrl,
+          studentName: selectedStudent ? selectedStudent.name : user.name,
+        }
       );
     }
   };
@@ -184,6 +232,45 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         </div>
       )}
 
+      {/* Admin Pinned Account Status Banner */}
+      {isAdmin && user.notes && user.notes.some(n => n.isPinned) && (
+        <div className="p-4 bg-gradient-to-r from-amber-50 via-amber-50/70 to-orange-50 border border-amber-300/80 rounded-2xl shadow-xs animate-in fade-in duration-200">
+          <div className="flex items-start gap-3">
+            <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+              <Pin className="w-4 h-4 fill-white" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-amber-950 uppercase tracking-wider">
+                  Pinned Internal Account Notes
+                </span>
+                <span className="text-[10px] font-semibold bg-amber-200 text-amber-800 px-2 py-0.5 rounded-full border border-amber-300">
+                  Staff Internal
+                </span>
+              </div>
+              <div className="mt-2 space-y-1.5">
+                {user.notes.filter(n => n.isPinned).map(pn => (
+                  <div key={pn.id} className="text-xs text-amber-950 flex flex-wrap items-baseline gap-2 bg-white/70 p-2 rounded-lg border border-amber-200/60">
+                    <span className="font-bold text-amber-800 bg-amber-100/90 px-1.5 py-0.5 rounded text-[10px] border border-amber-200">
+                      {pn.statusTag}
+                    </span>
+                    {pn.studentId && (
+                      <span className="text-[11px] font-semibold text-slate-600">
+                        ({user.students?.find(s => s.id === pn.studentId)?.name || 'Specific Student'}):
+                      </span>
+                    )}
+                    <span className="font-normal text-slate-800">{pn.content}</span>
+                    <span className="text-[10px] text-amber-700/80 ml-auto shrink-0 font-medium">
+                      — {pn.authorName} ({formatDateTime(pn.createdAt)})
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column: Balance & Quick Actions */}
         <div className="space-y-5 lg:col-span-1">
@@ -225,6 +312,19 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                   <span>Make an Online Payment</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setQrModalStudentId(user.students?.[0]?.id || null);
+                  setIsQrModalOpen(true);
+                }}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-xl text-xs shadow-xs transition-colors"
+                title="Generate QR code linking directly to configured payment URL for phone scanning"
+              >
+                <QrCode className="w-4 h-4 text-indigo-400" />
+                <span>Payment QR Code (Scan to Pay)</span>
+              </button>
 
               {isAdmin && (
                 <>
@@ -305,7 +405,20 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 <div className="space-y-2.5">
                   {hasStudents ? (
                     user.students.map((s, idx) => {
-                      const studentBalance = s.balance !== undefined ? s.balance : 0;
+                      // Calculate balance reflecting strictly only Student/User transactions, excluding Master Account
+                      const studentTxs = userTxs.filter(
+                        t => t.studentId === s.id || (user.students.length === 1 && !t.studentId)
+                      );
+                      const calculatedBalance = studentTxs.reduce(
+                        (sum, t) => sum + (t.type === 'credit' ? t.amount : -t.amount),
+                        0
+                      );
+                      const studentBalance = studentTxs.length > 0
+                        ? calculatedBalance
+                        : (s.balance !== undefined ? s.balance : 0);
+                      const studentPinnedNotes = isAdmin
+                        ? user.notes?.filter(n => n.isPinned && n.studentId === s.id) || []
+                        : [];
                       return (
                         <div
                           key={s.id || idx}
@@ -317,7 +430,12 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                                 <UserIcon className="w-4 h-4" />
                               </div>
                               <div>
-                                <div className="font-bold text-slate-800 text-xs">{s.name}</div>
+                                <div className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
+                                  <span>{s.name}</span>
+                                  <span className="text-[10px] text-slate-400 font-normal">
+                                    ({studentTxs.length} txs)
+                                  </span>
+                                </div>
                                 <div className="text-[10px] text-slate-400">
                                   {s.schoolLevel} {s.section && `• ${s.section}`}
                                 </div>
@@ -342,25 +460,53 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                             </div>
                           </div>
 
-                          {/* Quick student-specific transaction buttons for admins */}
-                          {isAdmin && (
-                            <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-100">
-                              <button
-                                onClick={() => onOpenModal('credit', user.id, s.id)}
-                                className="flex-1 py-1 px-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold rounded-lg text-[11px] flex items-center justify-center gap-1 transition-colors border border-emerald-200/60"
-                                title={`Add credit directly to ${s.name}`}
-                              >
-                                <Plus className="w-3 h-3" /> Credit {s.name.split(' ')[0]}
-                              </button>
-                              <button
-                                onClick={() => onOpenModal('debit', user.id, s.id)}
-                                className="flex-1 py-1 px-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold rounded-lg text-[11px] flex items-center justify-center gap-1 transition-colors border border-rose-200/60"
-                                title={`Add debit directly to ${s.name}`}
-                              >
-                                <Minus className="w-3 h-3" /> Debit {s.name.split(' ')[0]}
-                              </button>
+                          {/* Student-specific Pinned Notes indicator */}
+                          {studentPinnedNotes.length > 0 && (
+                            <div className="bg-amber-50/90 border border-amber-200 rounded-lg p-2 text-xs space-y-1">
+                              {studentPinnedNotes.map(pn => (
+                                <div key={pn.id} className="flex items-start gap-1.5 text-[11px] text-amber-950 leading-tight">
+                                  <Pin className="w-3 h-3 text-amber-600 fill-amber-500 shrink-0 mt-0.5" />
+                                  <div className="flex-1 min-w-0">
+                                    <span className="font-bold text-amber-800">[{pn.statusTag}] </span>
+                                    <span>{pn.content}</span>
+                                  </div>
+                                </div>
+                              ))}
                             </div>
                           )}
+
+                          {/* Student actions: Payment QR Code for parents/admins, and quick credit/debit for admins */}
+                          <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-100">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQrModalStudentId(s.id);
+                                setIsQrModalOpen(true);
+                              }}
+                              className="flex-1 py-1 px-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold rounded-lg text-[11px] flex items-center justify-center gap-1 transition-colors border border-indigo-200/60"
+                              title={`Generate Payment QR Code for ${s.name}`}
+                            >
+                              <QrCode className="w-3.5 h-3.5 text-indigo-600" /> Payment QR
+                            </button>
+                            {isAdmin && (
+                              <>
+                                <button
+                                  onClick={() => onOpenModal('credit', user.id, s.id)}
+                                  className="flex-1 py-1 px-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold rounded-lg text-[11px] flex items-center justify-center gap-1 transition-colors border border-emerald-200/60"
+                                  title={`Add credit directly to ${s.name}`}
+                                >
+                                  <Plus className="w-3 h-3" /> Credit {s.name.split(' ')[0]}
+                                </button>
+                                <button
+                                  onClick={() => onOpenModal('debit', user.id, s.id)}
+                                  className="flex-1 py-1 px-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold rounded-lg text-[11px] flex items-center justify-center gap-1 transition-colors border border-rose-200/60"
+                                  title={`Add debit directly to ${s.name}`}
+                                >
+                                  <Minus className="w-3 h-3" /> Debit {s.name.split(' ')[0]}
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </div>
                       );
                     })
@@ -389,9 +535,19 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           </div>
         </div>
 
-        {/* Right Column: Transaction History */}
-        <div className="lg:col-span-2 space-y-4">
-          <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 h-full flex flex-col">
+        {/* Right Column: Quick Notes & Transaction History */}
+        <div className="lg:col-span-2 space-y-5">
+          {isAdmin && (
+            <QuickNotesSection
+              user={user}
+              activeUser={activeUser}
+              students={user.students}
+              onReloadData={onReloadData}
+              showToast={showToast}
+            />
+          )}
+
+          <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 flex flex-col">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-5 pb-4 border-b border-slate-100">
               <div>
                 <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
@@ -553,6 +709,19 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Student Payment QR Code Modal */}
+      {isQrModalOpen && (
+        <PaymentQrCodeModal
+          isOpen={isQrModalOpen}
+          onClose={() => setIsQrModalOpen(false)}
+          user={user}
+          initialStudentId={qrModalStudentId}
+          siteSettings={siteSettings}
+          isAdmin={isAdmin}
+          onNavigateToSettings={onNavigateToSettings}
+        />
+      )}
     </div>
   );
 };
