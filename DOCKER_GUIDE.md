@@ -121,3 +121,27 @@ Then run `certbot --nginx` to obtain a free SSL certificate.
 
 1. **One-Click Web Backup:** Go to **Settings → Backup & Restore Manager** inside the app to download an instant `.sqlite` snapshot.
 2. **File-level Backup:** You can simply copy the `./data/ledger.sqlite` file to any safe location at any time.
+
+---
+
+## 🛠️ Troubleshooting & Clean Builds
+
+- **Clean Rebuild:** If you ever run into cached build layer issues when rebuilding:
+  ```bash
+  docker compose build --no-cache
+  docker compose up -d
+  ```
+
+- **Inspect Live Container Logs:**
+  ```bash
+  docker compose logs -f ledger
+  ```
+
+- **Check Container Health Status:**
+  ```bash
+  docker ps -a
+  ```
+
+- **Architecture Support:**
+  The container uses `node:22-bookworm-slim` (standard glibc), providing full cross-platform compatibility across Intel/AMD (`x86_64`) and ARM64 servers (Apple Silicon, Raspberry Pi, AWS Graviton).
+

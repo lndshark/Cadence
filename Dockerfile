@@ -3,61 +3,63 @@
 # ==========================================
 
 # ------------------------------------------
-# Stage 1: Build the Vite React Frontend
+# Stage 1: Build Frontend and Backend Bundle
 # ------------------------------------------
-FROM node:22-alpine AS builder
+FROM node:22-bookworm-slim AS builder
 
 WORKDIR /app
 
 # Copy dependency manifests
 COPY package.json package-lock.json* ./
 
-# Install all dependencies required to build the frontend
+# Install all dependencies (including devDependencies like vite, esbuild, typescript)
 RUN npm install
 
 # Copy application source code
 COPY . .
 
-# Build the production frontend distribution bundle
+# Build both frontend distribution (dist/) and bundled backend (server.js)
 RUN npm run build
 
 # ------------------------------------------
 # Stage 2: Production Server Runtime
 # ------------------------------------------
-FROM node:22-alpine AS runner
+FROM node:22-bookworm-slim AS runner
 
 WORKDIR /app
 
 ENV NODE_ENV=production
 ENV PORT=3000
 
-# Install curl for container health check
-RUN apk add --no-cache curl
+# Install curl and ca-certificates for health checks
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
 # Copy dependency manifests
 COPY package.json package-lock.json* ./
 
 # Install only production dependencies
-RUN npm install --omit=dev
+RUN npm install --omit=dev --no-audit
 
-# Copy built frontend assets from builder
+# Copy built frontend assets and backend server bundle from builder
 COPY --from=builder /app/dist ./dist
-
-# Copy backend server code and shared types
+COPY --from=builder /app/server.js ./server.js
 COPY --from=builder /app/server.ts ./server.ts
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/src/types ./src/types
 COPY --from=builder /app/public ./public
 
-# Create persistent storage directories
+# Create persistent storage directories with appropriate permissions
 RUN mkdir -p /app/data /app/uploads/receipts /app/uploads/logos /app/backups
 
 # Expose default application port
 EXPOSE 3000
 
-# Health check
+# Health check using curl with Node fetch fallback
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -f http://localhost:3000/api/data || exit 1
+  CMD curl -f http://localhost:3000/api/data || node -e "fetch('http://localhost:3000/api/data').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 # Start the full-stack server
 CMD ["npm", "start"]

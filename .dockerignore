@@ -1,5 +1,6 @@
 node_modules
 dist
+server.js
 .git
 .github
 .env
@@ -8,3 +9,4 @@ dist
 *.log
 npm-debug.log*
 data/*.sqlite-journal
+backups/*
