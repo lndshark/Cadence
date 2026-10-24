@@ -238,6 +238,24 @@ export async function apiDeleteUser(id: string): Promise<void> {
   }
 }
 
+export async function apiDeleteStudent(
+  studentId: string,
+  deleteTransactions = true,
+  actorName?: string
+): Promise<void> {
+  const params = new URLSearchParams();
+  if (deleteTransactions) params.append('deleteTransactions', 'true');
+  if (actorName) params.append('actor', actorName);
+
+  const res = await fetch(`${API_BASE}/students/${studentId}?${params.toString()}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to delete student');
+  }
+}
+
 export async function apiUploadReceipt(file: File): Promise<string> {
   const formData = new FormData();
   formData.append('receipt', file);

@@ -13,6 +13,7 @@ import {
   apiCreateUser,
   apiUpdateUser,
   apiDeleteUser,
+  apiDeleteStudent,
   apiSendEmail,
   apiUpdateSettings,
   apiCreateCategory,
@@ -340,7 +341,7 @@ export default function App() {
     setConfirmProps({
       isOpen: true,
       title: 'Delete User Account',
-      message: `Permanently delete ${targetUser?.name || 'this account'} and all associated student profiles & transactions?${balanceWarning}`,
+      message: `Permanently delete ${targetUser?.name || 'this account'} and all associated student profiles?${balanceWarning}\n\nNote: Mirrored payment records to the Master Account remain securely preserved as organizational revenue.`,
       confirmLabel: 'Delete Account',
       variant: 'danger',
       onCancel: () => setConfirmProps(null),
@@ -349,10 +350,47 @@ export default function App() {
         try {
           await apiDeleteUser(userId);
           await loadData();
-          showToast('User account deleted.');
+          showToast('User account deleted. Master account revenue preserved.');
           if (currentView === 'user' && selectedUserId === userId) {
             setCurrentView('admin');
           }
+        } catch (err: any) {
+          showToast(err.message, 'error');
+        }
+      },
+    });
+  };
+
+  const handleDeleteStudent = (userId: string, studentId: string) => {
+    const targetUser = users.find(u => u.id === userId);
+    const targetStudent = targetUser?.students?.find(s => s.id === studentId);
+    if (!targetStudent) return;
+
+    const studentTxs = transactions.filter(
+      t => t.userId === userId && t.studentId === studentId
+    );
+    const balance = studentTxs.reduce(
+      (sum, t) => sum + (t.type === 'credit' ? t.amount : -t.amount),
+      0
+    );
+
+    const txInfo = studentTxs.length > 0
+      ? `\n\nNotice: This student has ${studentTxs.length} transaction${studentTxs.length > 1 ? 's' : ''} (net: ${balance >= 0 ? '$' + balance.toFixed(2) : '-$' + Math.abs(balance).toFixed(2)}). Student profile and account entries will be removed, while all mirrored payments to the Master Account remain securely preserved as organizational revenue.`
+      : '\n\nNote: All mirrored payments to the Master Account remain securely preserved as organizational revenue.';
+
+    setConfirmProps({
+      isOpen: true,
+      title: `Delete Student: ${targetStudent.name}`,
+      message: `Are you sure you want to permanently delete ${targetStudent.name} from ${targetUser?.name || 'this account'}?${txInfo}`,
+      confirmLabel: 'Delete Student',
+      variant: 'danger',
+      onCancel: () => setConfirmProps(null),
+      onConfirm: async () => {
+        setConfirmProps(null);
+        try {
+          await apiDeleteStudent(studentId, true, activeUser?.name);
+          await loadData();
+          showToast(`Student ${targetStudent.name} deleted. Master revenue preserved.`);
         } catch (err: any) {
           showToast(err.message, 'error');
         }
@@ -364,7 +402,7 @@ export default function App() {
     setConfirmProps({
       isOpen: true,
       title: `Delete ${userIds.length} Accounts`,
-      message: `Permanently delete ${userIds.length} accounts and all their student records and transactions?`,
+      message: `Permanently delete ${userIds.length} accounts and their student records?\n\nNote: Mirrored payment records to the Master Account remain securely preserved as organizational revenue.`,
       confirmLabel: 'Confirm Delete',
       variant: 'danger',
       onCancel: () => setConfirmProps(null),
@@ -375,7 +413,7 @@ export default function App() {
             await apiDeleteUser(uid);
           }
           await loadData();
-          showToast(`Deleted ${userIds.length} accounts.`);
+          showToast(`Deleted ${userIds.length} accounts. Master revenue preserved.`);
         } catch (err: any) {
           showToast(err.message, 'error');
         }
@@ -400,7 +438,7 @@ export default function App() {
     setConfirmProps({
       isOpen: true,
       title: `Archive ${seniors.length} Class of ${currentYear} Accounts`,
-      message: `Are you sure you want to archive graduating students for ${seniors.length} accounts? Empty family accounts will be cleanly removed.`,
+      message: `Are you sure you want to archive graduating students for ${seniors.length} accounts? Empty family accounts will be cleanly removed, and all revenue transactions mirrored to the Master Account will remain intact.`,
       confirmLabel: 'Confirm Closeout',
       variant: 'warning',
       onCancel: () => setConfirmProps(null),
@@ -706,6 +744,7 @@ export default function App() {
                 }
               }}
               onDeleteUser={handleDeleteUser}
+              onDeleteStudent={handleDeleteStudent}
               onEmailBalance={handleEmailBalance}
               onEditTransaction={handleStartEditTransaction}
               onDeleteTransaction={handleDeleteTransaction}

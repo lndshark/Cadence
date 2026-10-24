@@ -1280,6 +1280,64 @@ router.post("/students/batch-graduate-ms", async (req, res) => {
     return res.status(500).json({ status: "error", message: err.message });
   }
 });
+router.delete(["/students/:id", "/users/:userId/students/:id"], async (req, res) => {
+  try {
+    const { id } = req.params;
+    const actor = req.query.actor || req.body?.actor || "Admin";
+    const deleteTransactions = req.query.deleteTransactions !== "false";
+    const db = await getDb();
+    const student = queryOne(db, "SELECT * FROM students WHERE id = ?", [id]);
+    if (!student) {
+      return res.status(404).json({ status: "error", message: "Student not found" });
+    }
+    const parentUser = queryOne(db, "SELECT id, name FROM users WHERE id = ?", [student.user_id]);
+    db.run("BEGIN TRANSACTION;");
+    try {
+      if (deleteTransactions) {
+        const studentTxIds = queryAll(
+          db,
+          'SELECT id FROM transactions WHERE student_id = ? AND user_id != "system_master_account"',
+          [id]
+        ).map((r) => r.id);
+        for (const txId of studentTxIds) {
+          db.run(
+            `UPDATE transactions 
+             SET original_tx_id = NULL, student_id = NULL 
+             WHERE original_tx_id = ? AND user_id = 'system_master_account'`,
+            [txId]
+          );
+        }
+        db.run(
+          `UPDATE transactions 
+           SET student_id = NULL 
+           WHERE student_id = ? AND user_id = 'system_master_account'`,
+          [id]
+        );
+        db.run('DELETE FROM transactions WHERE student_id = ? AND user_id != "system_master_account"', [id]);
+        db.run("DELETE FROM user_notes WHERE student_id = ?", [id]);
+      } else {
+        db.run("UPDATE transactions SET student_id = NULL WHERE student_id = ?", [id]);
+        db.run("UPDATE user_notes SET student_id = NULL WHERE student_id = ?", [id]);
+      }
+      db.run("DELETE FROM students WHERE id = ?", [id]);
+      addAuditLog(
+        db,
+        "DELETE_STUDENT",
+        actor,
+        null,
+        `Deleted student ${student.name} from account ${parentUser ? parentUser.name : student.user_id}`
+      );
+      db.run("COMMIT;");
+      persistDb();
+      return res.json({ status: "success", message: `Student ${student.name} deleted successfully` });
+    } catch (innerErr) {
+      db.run("ROLLBACK;");
+      throw innerErr;
+    }
+  } catch (err) {
+    return res.status(500).json({ status: "error", message: err.message });
+  }
+});
 router.post("/seniors/write-off", async (req, res) => {
   try {
     const { userId, studentId, amount, description, authorName } = req.body;
@@ -1538,15 +1596,20 @@ router.delete("/users/:id", async (req, res) => {
     }
     db.run("BEGIN TRANSACTION;");
     try {
-      const userTxIds = queryAll(db, "SELECT id FROM transactions WHERE user_id = ?", [id]).map((r) => r.id);
+      const userTxIds = queryAll(db, 'SELECT id FROM transactions WHERE user_id = ? AND user_id != "system_master_account"', [id]).map((r) => r.id);
       for (const txId of userTxIds) {
-        db.run("DELETE FROM transactions WHERE original_tx_id = ?", [txId]);
+        db.run(
+          `UPDATE transactions 
+           SET original_tx_id = NULL, student_id = NULL 
+           WHERE original_tx_id = ? AND user_id = 'system_master_account'`,
+          [txId]
+        );
       }
-      db.run("DELETE FROM transactions WHERE user_id = ?", [id]);
+      db.run('DELETE FROM transactions WHERE user_id = ? AND user_id != "system_master_account"', [id]);
       db.run("DELETE FROM students WHERE user_id = ?", [id]);
       db.run("DELETE FROM user_notes WHERE user_id = ?", [id]);
       db.run("DELETE FROM users WHERE id = ?", [id]);
-      addAuditLog(db, "DELETE_USER", "Admin", null, `Deleted user ${existing.name} (${existing.email})`);
+      addAuditLog(db, "DELETE_USER", "Admin", null, `Deleted user ${existing.name} (${existing.email}) - preserved master account revenue`);
       db.run("COMMIT;");
       persistDb();
       return res.json({ status: "success" });

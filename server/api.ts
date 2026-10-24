@@ -1176,6 +1176,83 @@ router.post('/students/batch-graduate-ms', async (req: Request, res: Response) =
   }
 });
 
+router.delete(['/students/:id', '/users/:userId/students/:id'], async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const actor = (req.query.actor as string) || (req.body?.actor as string) || 'Admin';
+    const deleteTransactions = req.query.deleteTransactions !== 'false';
+
+    const db = await getDb();
+    const student = queryOne(db, 'SELECT * FROM students WHERE id = ?', [id]);
+    if (!student) {
+      return res.status(404).json({ status: 'error', message: 'Student not found' });
+    }
+
+    const parentUser = queryOne(db, 'SELECT id, name FROM users WHERE id = ?', [student.user_id]);
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      if (deleteTransactions) {
+        // Find all student transactions
+        const studentTxIds = queryAll(
+          db, 
+          'SELECT id FROM transactions WHERE student_id = ? AND user_id != "system_master_account"', 
+          [id]
+        ).map(r => r.id);
+
+        // Revenue preservation: Do NOT delete mirrored master account transactions!
+        // Unlink original_tx_id and student_id on mirrored master transactions so they persist as permanent Master Account revenue
+        for (const txId of studentTxIds) {
+          db.run(
+            `UPDATE transactions 
+             SET original_tx_id = NULL, student_id = NULL 
+             WHERE original_tx_id = ? AND user_id = 'system_master_account'`,
+            [txId]
+          );
+        }
+
+        // Also ensure any direct master account transactions tagged with this studentId are safely unlinked
+        db.run(
+          `UPDATE transactions 
+           SET student_id = NULL 
+           WHERE student_id = ? AND user_id = 'system_master_account'`,
+          [id]
+        );
+
+        // Delete non-master student transactions
+        db.run('DELETE FROM transactions WHERE student_id = ? AND user_id != "system_master_account"', [id]);
+        // Delete notes associated with student
+        db.run('DELETE FROM user_notes WHERE student_id = ?', [id]);
+      } else {
+        // Unlink transactions and notes by setting student_id to NULL
+        db.run('UPDATE transactions SET student_id = NULL WHERE student_id = ?', [id]);
+        db.run('UPDATE user_notes SET student_id = NULL WHERE student_id = ?', [id]);
+      }
+
+      // Delete the student record
+      db.run('DELETE FROM students WHERE id = ?', [id]);
+
+      addAuditLog(
+        db,
+        'DELETE_STUDENT',
+        actor,
+        null,
+        `Deleted student ${student.name} from account ${parentUser ? parentUser.name : student.user_id}`
+      );
+
+      db.run('COMMIT;');
+      persistDb();
+
+      return res.json({ status: 'success', message: `Student ${student.name} deleted successfully` });
+    } catch (innerErr: any) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
 // ==========================================
 // SENIOR COHORT CLOSEOUT & WRITE-OFF
 // ==========================================
@@ -1482,19 +1559,25 @@ router.delete('/users/:id', async (req: Request, res: Response) => {
 
     db.run('BEGIN TRANSACTION;');
     try {
-      // Find all mirrored master transactions tied to this user's transactions and remove them
-      const userTxIds = queryAll(db, 'SELECT id FROM transactions WHERE user_id = ?', [id]).map(r => r.id);
+      // Revenue preservation: Do NOT delete mirrored master account transactions!
+      // Unlink original_tx_id and student_id on mirrored master transactions so they persist as permanent Master Account revenue
+      const userTxIds = queryAll(db, 'SELECT id FROM transactions WHERE user_id = ? AND user_id != "system_master_account"', [id]).map(r => r.id);
       for (const txId of userTxIds) {
-        db.run('DELETE FROM transactions WHERE original_tx_id = ?', [txId]);
+        db.run(
+          `UPDATE transactions 
+           SET original_tx_id = NULL, student_id = NULL 
+           WHERE original_tx_id = ? AND user_id = 'system_master_account'`,
+          [txId]
+        );
       }
 
-      // Delete transactions, students, notes, and user
-      db.run('DELETE FROM transactions WHERE user_id = ?', [id]);
+      // Delete non-master transactions, students, notes, and user
+      db.run('DELETE FROM transactions WHERE user_id = ? AND user_id != "system_master_account"', [id]);
       db.run('DELETE FROM students WHERE user_id = ?', [id]);
       db.run('DELETE FROM user_notes WHERE user_id = ?', [id]);
       db.run('DELETE FROM users WHERE id = ?', [id]);
 
-      addAuditLog(db, 'DELETE_USER', 'Admin', null, `Deleted user ${existing.name} (${existing.email})`);
+      addAuditLog(db, 'DELETE_USER', 'Admin', null, `Deleted user ${existing.name} (${existing.email}) - preserved master account revenue`);
       db.run('COMMIT;');
       persistDb();
 

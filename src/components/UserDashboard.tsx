@@ -20,7 +20,7 @@ import {
   Pin,
   QrCode,
 } from 'lucide-react';
-import { User, Transaction, SiteSettings } from '../types/ledger';
+import { User, Student, Transaction, SiteSettings } from '../types/ledger';
 import {
   formatCurrency,
   formatDateTime,
@@ -41,6 +41,7 @@ interface UserDashboardProps {
   onNavigateToSettings?: () => void;
   onOpenModal: (type: string, userId?: string | null, studentId?: string | null, txId?: string | null) => void;
   onDeleteUser: (userId: string) => void;
+  onDeleteStudent?: (userId: string, studentId: string) => void;
   onEmailBalance: (user: User) => void;
   onEditTransaction: (txId: string) => void;
   onDeleteTransaction: (txId: string) => void;
@@ -57,6 +58,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   onBackToAdmin,
   onOpenModal,
   onDeleteUser,
+  onDeleteStudent,
   onEmailBalance,
   onEditTransaction,
   onDeleteTransaction,
@@ -94,6 +96,15 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   }, [userTxs, dateFilter, selectedStudentFilter]);
 
   const hasStudents = user.students && user.students.length > 0;
+
+  const handleDeleteStudentClick = (student: Student) => {
+    if (selectedStudentFilter === student.id) {
+      setSelectedStudentFilter('all');
+    }
+    if (onDeleteStudent) {
+      onDeleteStudent(user.id, student.id);
+    }
+  };
 
   const handleExportStatement = async (type: 'csv' | 'pdf') => {
     const selectedStudent = user.students?.find(s => s.id === selectedStudentFilter);
@@ -442,21 +453,34 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                               </div>
                             </div>
 
-                            <div className="text-right">
-                              <div
-                                className={`text-xs font-extrabold ${
-                                  studentBalance > 0
-                                    ? 'text-emerald-600'
-                                    : studentBalance < 0
-                                    ? 'text-rose-600'
-                                    : 'text-slate-700'
-                                }`}
-                              >
-                                {formatCurrency(studentBalance)}
+                            <div className="text-right flex items-start gap-1.5">
+                              <div>
+                                <div
+                                  className={`text-xs font-extrabold ${
+                                    studentBalance > 0
+                                      ? 'text-emerald-600'
+                                      : studentBalance < 0
+                                      ? 'text-rose-600'
+                                      : 'text-slate-700'
+                                  }`}
+                                >
+                                  {formatCurrency(studentBalance)}
+                                </div>
+                                <span className="text-[10px] font-semibold text-slate-400">
+                                  Class of {s.graduationYear || '—'}
+                                </span>
                               </div>
-                              <span className="text-[10px] font-semibold text-slate-400">
-                                Class of {s.graduationYear || '—'}
-                              </span>
+
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteStudentClick(s)}
+                                  className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors shrink-0 -mr-1"
+                                  title={`Delete student ${s.name}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
                           </div>
 
@@ -475,7 +499,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                             </div>
                           )}
 
-                          {/* Student actions: Payment QR Code for parents/admins, and quick credit/debit for admins */}
+                          {/* Student actions: Payment QR Code for parents/admins, and quick credit/debit/delete for admins */}
                           <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-100">
                             <button
                               type="button"
@@ -503,6 +527,14 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                                   title={`Add debit directly to ${s.name}`}
                                 >
                                   <Minus className="w-3 h-3" /> Debit {s.name.split(' ')[0]}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteStudentClick(s)}
+                                  className="py-1 px-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold rounded-lg text-[11px] flex items-center justify-center gap-1 transition-colors border border-rose-200/60"
+                                  title={`Delete student ${s.name}`}
+                                >
+                                  <Trash2 className="w-3 h-3 text-rose-600" /> Delete
                                 </button>
                               </>
                             )}

@@ -885,15 +885,13 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
                           >
                             <Edit className="w-4 h-4" />
                           </button>
-                          {!isMirrored && (
-                            <button
-                              onClick={() => onDeleteTransaction(t.id)}
-                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                              title="Delete manual entry"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
+                          <button
+                            onClick={() => onDeleteTransaction(t.id)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                            title="Delete entry"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
                         </div>
                       </td>
                     </tr>
