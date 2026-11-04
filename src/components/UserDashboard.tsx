@@ -19,10 +19,19 @@ import {
   Filter,
   Pin,
   QrCode,
+  Calendar,
+  GraduationCap,
+  ChevronDown,
+  ChevronRight,
+  Layers,
+  CheckCircle2,
+  TrendingUp,
+  TrendingDown,
 } from 'lucide-react';
 import { User, Student, Transaction, SiteSettings } from '../types/ledger';
 import {
   formatCurrency,
+  formatDate,
   formatDateTime,
   formatPhoneNumber,
   exportCSV,
@@ -31,6 +40,12 @@ import {
 import { QuickNotesSection } from './QuickNotesSection';
 import { PaymentQrCodeModal } from './modals/PaymentQrCodeModal';
 import { generateQrCodeDataUrl, resolvePaymentUrl } from '../utils/qrcode';
+import {
+  getSchoolYearInfo,
+  getSchoolYearForDate,
+  getSchoolYearRangeFromKey,
+  SchoolYearGroup,
+} from '../utils/schoolYear';
 
 interface UserDashboardProps {
   user: User;
@@ -72,6 +87,9 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
   const [dateFilter, setDateFilter] = useState({ start: '', end: '' });
   const [selectedStudentFilter, setSelectedStudentFilter] = useState<string>('all');
+  const [selectedSchoolYearFilter, setSelectedSchoolYearFilter] = useState<string>('all');
+  const [groupBySchoolYear, setGroupBySchoolYear] = useState<boolean>(true);
+  const [collapsedYears, setCollapsedYears] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<string | null>(null);
 
   // Student Payment QR Code modal state
@@ -82,6 +100,48 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     return transactions.filter(t => t.userId === user.id && t.userId !== 'system_master_account');
   }, [transactions, user.id]);
 
+  // Active School Year info based on siteSettings.schoolYearStart
+  const currentSchoolYearInfo = useMemo(() => {
+    return getSchoolYearInfo(siteSettings.schoolYearStart || '08-01');
+  }, [siteSettings.schoolYearStart]);
+
+  // Determine all available school years sorted descending
+  const availableSchoolYears = useMemo(() => {
+    const set = new Set<string>();
+    // Always include current academic year
+    set.add(`${currentSchoolYearInfo.startYear}-${currentSchoolYearInfo.endYear}`);
+
+    // Add school years from all user transactions
+    userTxs.forEach(t => {
+      const sy = getSchoolYearForDate(t.date, siteSettings.schoolYearStart || '08-01');
+      set.add(sy.key);
+    });
+
+    // Add school years from student graduation cohorts
+    user.students?.forEach(s => {
+      const grad = typeof s.graduationYear === 'number' ? s.graduationYear : parseInt(String(s.graduationYear), 10);
+      if (grad && !isNaN(grad)) {
+        for (let y = grad - 4; y < grad; y++) {
+          set.add(`${y}-${y + 1}`);
+        }
+      }
+    });
+
+    const sorted = Array.from(set).sort((a, b) => {
+      const yA = parseInt(a.split('-')[0], 10) || 0;
+      const yB = parseInt(b.split('-')[0], 10) || 0;
+      return yB - yA;
+    });
+
+    return sorted.map(key => {
+      const range = getSchoolYearRangeFromKey(key, siteSettings.schoolYearStart || '08-01')!;
+      return {
+        ...range,
+        isCurrent: key === `${currentSchoolYearInfo.startYear}-${currentSchoolYearInfo.endYear}`,
+      };
+    });
+  }, [userTxs, user.students, currentSchoolYearInfo, siteSettings.schoolYearStart]);
+
   const filteredTxs = useMemo(() => {
     return userTxs.filter(t => {
       const txDate = new Date(t.date);
@@ -91,9 +151,84 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         !dateFilter.end || txDate <= new Date(dateFilter.end + 'T23:59:59');
       const matchesStudent =
         selectedStudentFilter === 'all' || t.studentId === selectedStudentFilter;
-      return afterStart && beforeEnd && matchesStudent;
+
+      let matchesSchoolYear = true;
+      if (selectedSchoolYearFilter !== 'all') {
+        const sy = getSchoolYearForDate(t.date, siteSettings.schoolYearStart || '08-01');
+        matchesSchoolYear = sy.key === selectedSchoolYearFilter;
+      }
+
+      return afterStart && beforeEnd && matchesStudent && matchesSchoolYear;
     });
-  }, [userTxs, dateFilter, selectedStudentFilter]);
+  }, [userTxs, dateFilter, selectedStudentFilter, selectedSchoolYearFilter, siteSettings.schoolYearStart]);
+
+  // Student-scoped transactions (unaffected by school year filter) for carried-forward balance computation
+  const studentScopedTxs = useMemo(() => {
+    return userTxs.filter(t => {
+      return selectedStudentFilter === 'all' || t.studentId === selectedStudentFilter;
+    });
+  }, [userTxs, selectedStudentFilter]);
+
+  // School Year Groups with accurate starting balance, credits, debits, net change, and ending balance
+  const schoolYearGroups = useMemo<SchoolYearGroup[]>(() => {
+    const targetYears = selectedSchoolYearFilter !== 'all'
+      ? availableSchoolYears.filter(sy => sy.key === selectedSchoolYearFilter)
+      : availableSchoolYears;
+
+    return targetYears
+      .map(sy => {
+        const txsInYear = filteredTxs.filter(t => {
+          const tSy = getSchoolYearForDate(t.date, siteSettings.schoolYearStart || '08-01');
+          return tSy.key === sy.key;
+        });
+
+        const priorTxs = studentScopedTxs.filter(t => {
+          const tDate = new Date(t.date);
+          const syStartDate = new Date(sy.startDateStr + 'T00:00:00');
+          return tDate < syStartDate;
+        });
+
+        const startingBalance = priorTxs.reduce(
+          (sum, t) => sum + (t.type === 'credit' ? t.amount : -t.amount),
+          0
+        );
+
+        const totalCredits = txsInYear
+          .filter(t => t.type === 'credit')
+          .reduce((sum, t) => sum + t.amount, 0);
+
+        const totalDebits = txsInYear
+          .filter(t => t.type === 'debit')
+          .reduce((sum, t) => sum + t.amount, 0);
+
+        const netChange = totalCredits - totalDebits;
+        const endingBalance = startingBalance + netChange;
+
+        return {
+          key: sy.key,
+          label: sy.label,
+          startYear: sy.startYear,
+          endYear: sy.endYear,
+          startDateStr: sy.startDateStr,
+          endDateStr: sy.endDateStr,
+          isCurrent: sy.isCurrent,
+          transactions: txsInYear,
+          totalCredits,
+          totalDebits,
+          netChange,
+          startingBalance,
+          endingBalance,
+        };
+      })
+      .filter(group => group.transactions.length > 0 || group.isCurrent || selectedSchoolYearFilter !== 'all');
+  }, [availableSchoolYears, selectedSchoolYearFilter, filteredTxs, studentScopedTxs, siteSettings.schoolYearStart]);
+
+  const handleToggleYearCollapse = (key: string) => {
+    setCollapsedYears(prev => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  };
 
   const hasStudents = user.students && user.students.length > 0;
 
@@ -108,16 +243,26 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
   const handleExportStatement = async (type: 'csv' | 'pdf') => {
     const selectedStudent = user.students?.find(s => s.id === selectedStudentFilter);
-    const headers = ['Date', 'Student Applied', 'Description', 'Type', 'Amount'];
+    const activeSy = selectedSchoolYearFilter !== 'all'
+      ? availableSchoolYears.find(sy => sy.key === selectedSchoolYearFilter)
+      : null;
+
+    const includeSyColumn = groupBySchoolYear || selectedSchoolYearFilter === 'all';
+    const headers = includeSyColumn
+      ? ['School Year', 'Date', 'Student Applied', 'Description', 'Type', 'Amount']
+      : ['Date', 'Student Applied', 'Description', 'Type', 'Amount'];
+
     const data = filteredTxs.map(t => {
       const st = user.students?.find(s => s.id === t.studentId);
-      return [
+      const sy = getSchoolYearForDate(t.date, siteSettings.schoolYearStart || '08-01');
+      const baseRow = [
         formatDateTime(t.date),
         st?.name || 'Specific Student',
         t.description,
         t.type.toUpperCase(),
         formatCurrency(t.amount),
       ];
+      return includeSyColumn ? [sy.label, ...baseRow] : baseRow;
     });
 
     const studentTxsForStatement = selectedStudent
@@ -132,27 +277,58 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         )
       : user.balance;
 
-    const summary = [
+    const totalFilteredCredits = filteredTxs
+      .filter(t => t.type === 'credit')
+      .reduce((sum, t) => sum + t.amount, 0);
+    const totalFilteredDebits = filteredTxs
+      .filter(t => t.type === 'debit')
+      .reduce((sum, t) => sum + t.amount, 0);
+
+    const summary: Array<{ label: string; value: string }> = [
       { label: 'Account Holder', value: user.name },
       {
         label: 'Student Scope',
         value: selectedStudent ? selectedStudent.name : 'All Registered Students',
       },
       {
-        label: 'Current Account Balance',
-        value: formatCurrency(currentBal),
-      },
-      {
-        label: 'Statement Date Range',
-        value:
-          dateFilter.start || dateFilter.end
-            ? `${dateFilter.start || 'Start'} to ${dateFilter.end || 'End'}`
-            : 'All Recorded Time',
+        label: 'School Year Scope',
+        value: activeSy
+          ? `${activeSy.label} School Year (${formatDate(activeSy.startDateStr)} – ${formatDate(activeSy.endDateStr)})`
+          : (groupBySchoolYear ? 'All School Years (Grouped by School Year)' : 'All School Years'),
       },
     ];
 
+    if (activeSy) {
+      const group = schoolYearGroups.find(g => g.key === activeSy.key);
+      if (group) {
+        summary.push(
+          { label: 'School Year Starting Balance', value: formatCurrency(group.startingBalance) },
+          { label: 'School Year Total Credits', value: `+${formatCurrency(group.totalCredits)}` },
+          { label: 'School Year Total Dues', value: `-${formatCurrency(group.totalDebits)}` },
+          { label: 'School Year Net Change', value: formatCurrency(group.netChange) },
+          { label: 'School Year Ending Balance', value: formatCurrency(group.endingBalance) }
+        );
+      }
+    } else {
+      summary.push(
+        { label: 'Period Total Credits', value: `+${formatCurrency(totalFilteredCredits)}` },
+        { label: 'Period Total Dues', value: `-${formatCurrency(totalFilteredDebits)}` },
+        { label: 'Current Account Balance', value: formatCurrency(currentBal) }
+      );
+    }
+
+    summary.push({
+      label: 'Statement Date Range',
+      value:
+        dateFilter.start || dateFilter.end
+          ? `${dateFilter.start || 'Start'} to ${dateFilter.end || 'End'}`
+          : activeSy ? `${formatDate(activeSy.startDateStr)} to ${formatDate(activeSy.endDateStr)}` : 'All Recorded Time',
+    });
+
     const studentSuffix = selectedStudent ? `_${selectedStudent.name.replace(/\s+/g, '_')}` : '';
-    const filename = `${user.name.replace(/\s+/g, '_')}${studentSuffix}_Statement`;
+    const sySuffix = activeSy ? `_${activeSy.key}` : '';
+    const filename = `${user.name.replace(/\s+/g, '_')}${studentSuffix}${sySuffix}_Statement`;
+
     if (type === 'csv') {
       exportCSV(filename, headers, data, summary);
     } else {
@@ -177,7 +353,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       }
 
       exportPDF(
-        `${user.name} - Official Student Account Statement ${selectedStudent ? `(${selectedStudent.name})` : ''}`,
+        `${user.name} - Official Student Account Statement ${selectedStudent ? `(${selectedStudent.name})` : ''} ${activeSy ? `[${activeSy.label} School Year]` : ''}`,
         headers,
         data,
         summary,
@@ -542,12 +718,49 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                         </div>
                       );
                     })
+                  ) : user.isAdmin ? (
+                    <div className="p-4 bg-gradient-to-r from-blue-50 to-indigo-50/60 rounded-xl border border-blue-200/80 text-blue-900 text-xs space-y-2">
+                      <div className="flex items-center gap-2">
+                        <div className="p-1.5 bg-blue-600 text-white rounded-lg shadow-2xs">
+                          <Shield className="w-3.5 h-3.5" />
+                        </div>
+                        <div>
+                          <span className="font-bold text-xs text-blue-950 block">Personnel / Admin Account</span>
+                          <span className="text-[10px] text-blue-700">No linked students required</span>
+                        </div>
+                      </div>
+                      <p className="text-slate-600 text-[11px] leading-relaxed">
+                        This administrative account is not linked to any student profile. System administration, reporting, and settings management do not incur personal student ledger balances.
+                      </p>
+                      {isAdmin && (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            onClick={() => onOpenModal('editUser', user.id)}
+                            className="px-2.5 py-1 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-2xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer shadow-2xs"
+                          >
+                            <Plus className="w-3 h-3" /> Link Student Profile (Optional)
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   ) : (
                     <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-amber-800 text-xs flex items-start gap-2">
                       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                       <div>
-                        <span className="font-bold block">No Students Registered:</span>
-                        Transactions must be applied to a Student, not a General Family Account. Please edit this account to register at least one student.
+                        <span className="font-bold block">Staff / No Students Registered:</span>
+                        <p className="text-[11px] text-amber-700 mt-0.5 leading-relaxed">
+                          This account does not currently have any student profiles linked. Financial dues and student transactions do not apply.
+                        </p>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenModal('editUser', user.id)}
+                            className="mt-2 px-2.5 py-1 bg-white hover:bg-amber-100/60 text-amber-900 border border-amber-300 rounded-lg text-2xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" /> Add Student
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -594,12 +807,12 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 {/* Student Filter Dropdown */}
                 {user.students && user.students.length > 1 && (
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
                     <Filter className="w-3.5 h-3.5 text-slate-400" />
                     <select
                       value={selectedStudentFilter}
                       onChange={e => setSelectedStudentFilter(e.target.value)}
-                      className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs outline-none font-medium text-slate-700"
+                      className="bg-transparent text-xs outline-none font-medium text-slate-700 cursor-pointer"
                     >
                       <option value="all">All Students ({user.students.length})</option>
                       {user.students.map(s => (
@@ -611,11 +824,45 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                   </div>
                 )}
 
+                {/* School Year Filter Dropdown */}
+                <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
+                  <GraduationCap className="w-3.5 h-3.5 text-indigo-600" />
+                  <select
+                    value={selectedSchoolYearFilter}
+                    onChange={e => setSelectedSchoolYearFilter(e.target.value)}
+                    className="bg-transparent text-xs outline-none font-medium text-slate-700 cursor-pointer"
+                    title="Filter statement transactions by School Year"
+                  >
+                    <option value="all">All School Years</option>
+                    {availableSchoolYears.map(sy => (
+                      <option key={sy.key} value={sy.key}>
+                        {sy.label} School Year {sy.isCurrent ? '(Active)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Group by School Year Toggle Button */}
+                <button
+                  type="button"
+                  onClick={() => setGroupBySchoolYear(prev => !prev)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-all cursor-pointer ${
+                    groupBySchoolYear
+                      ? 'bg-indigo-50 border-indigo-200 text-indigo-700 shadow-2xs ring-1 ring-indigo-200'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:text-slate-900'
+                  }`}
+                  title={groupBySchoolYear ? 'Switch to flat chronological list' : 'Group transactions and display totals by school year'}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>By School Year</span>
+                </button>
+
                 <input
                   type="date"
                   value={dateFilter.start}
                   onChange={e => setDateFilter(prev => ({ ...prev, start: e.target.value }))}
                   className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs outline-none"
+                  title="Custom start date"
                 />
                 <span className="text-slate-400">-</span>
                 <input
@@ -623,15 +870,17 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                   value={dateFilter.end}
                   onChange={e => setDateFilter(prev => ({ ...prev, end: e.target.value }))}
                   className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs outline-none"
+                  title="Custom end date"
                 />
-                {(dateFilter.start || dateFilter.end || selectedStudentFilter !== 'all') && (
+                {(dateFilter.start || dateFilter.end || selectedStudentFilter !== 'all' || selectedSchoolYearFilter !== 'all') && (
                   <button
                     onClick={() => {
                       setDateFilter({ start: '', end: '' });
                       setSelectedStudentFilter('all');
+                      setSelectedSchoolYearFilter('all');
                     }}
                     className="text-slate-400 hover:text-rose-500 p-1"
-                    title="Clear filters"
+                    title="Reset all filters"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -656,88 +905,402 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               </div>
             </div>
 
-            <div className="overflow-x-auto flex-1">
-              <table className="w-full text-left">
-                <thead>
-                  <tr className="bg-slate-50 text-slate-500 uppercase text-[11px] font-semibold border-b border-slate-100">
-                    <th className="px-4 py-3">Date</th>
-                    <th className="px-4 py-3">Applied Student</th>
-                    <th className="px-4 py-3">Description</th>
-                    <th className="px-4 py-3 text-right">Amount</th>
-                    {isAdmin && <th className="px-4 py-3 text-right">Actions</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {filteredTxs.length === 0 ? (
-                    <tr>
-                      <td colSpan={isAdmin ? 5 : 4} className="px-4 py-10 text-center text-slate-400">
-                        No transactions found matching your criteria.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredTxs.map(t => {
-                      const student = user.students?.find(s => s.id === t.studentId);
-                      return (
-                        <tr
-                          key={t.id}
-                          onClick={() => onViewTransaction(t.id)}
-                          className="hover:bg-slate-50 cursor-pointer group transition-colors"
+            {/* School Year Statement Totals Summary Banner */}
+            {selectedSchoolYearFilter !== 'all' ? (
+              (() => {
+                const group = schoolYearGroups.find(g => g.key === selectedSchoolYearFilter);
+                const syRange = availableSchoolYears.find(sy => sy.key === selectedSchoolYearFilter);
+                return (
+                  <div className="mb-5 p-4 rounded-xl bg-gradient-to-r from-indigo-50/80 via-blue-50/60 to-slate-50 border border-indigo-100">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                      <div className="flex items-center gap-2">
+                        <div className="p-1.5 rounded-lg bg-indigo-600 text-white shrink-0 shadow-2xs">
+                          <GraduationCap className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h4 className="text-xs font-bold text-slate-900">
+                              {syRange?.label || selectedSchoolYearFilter} School Year Summary
+                            </h4>
+                            {syRange?.isCurrent && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded-full border border-indigo-200">
+                                Current Academic Year
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            Academic Period: {formatDate(syRange?.startDateStr)} – {formatDate(syRange?.endDateStr)}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        <span>{group?.transactions.length || 0} transaction{group?.transactions.length === 1 ? '' : 's'} recorded</span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+                      <div className="bg-white/90 p-2.5 rounded-xl border border-indigo-100/80 shadow-2xs">
+                        <span className="text-[10px] font-semibold text-slate-400 block uppercase tracking-wider">
+                          Starting Balance
+                        </span>
+                        <span className="text-sm font-bold text-slate-800 block mt-0.5">
+                          {formatCurrency(group?.startingBalance || 0)}
+                        </span>
+                        <span className="text-[10px] text-slate-400">Prior to school year</span>
+                      </div>
+
+                      <div className="bg-white/90 p-2.5 rounded-xl border border-emerald-100/80 shadow-2xs">
+                        <span className="text-[10px] font-semibold text-emerald-600 block uppercase tracking-wider">
+                          Credits in Year
+                        </span>
+                        <span className="text-sm font-bold text-emerald-700 block mt-0.5">
+                          +{formatCurrency(group?.totalCredits || 0)}
+                        </span>
+                        <span className="text-[10px] text-slate-400">Payments & credits</span>
+                      </div>
+
+                      <div className="bg-white/90 p-2.5 rounded-xl border border-rose-100/80 shadow-2xs">
+                        <span className="text-[10px] font-semibold text-rose-600 block uppercase tracking-wider">
+                          Dues & Charges
+                        </span>
+                        <span className="text-sm font-bold text-rose-700 block mt-0.5">
+                          -{formatCurrency(group?.totalDebits || 0)}
+                        </span>
+                        <span className="text-[10px] text-slate-400">Fees & billed dues</span>
+                      </div>
+
+                      <div className="bg-white/90 p-2.5 rounded-xl border border-indigo-200 shadow-2xs">
+                        <span className="text-[10px] font-semibold text-indigo-700 block uppercase tracking-wider">
+                          Ending Balance
+                        </span>
+                        <span
+                          className={`text-sm font-extrabold block mt-0.5 ${
+                            (group?.endingBalance || 0) > 0
+                              ? 'text-emerald-700'
+                              : (group?.endingBalance || 0) < 0
+                              ? 'text-rose-700'
+                              : 'text-slate-800'
+                          }`}
                         >
-                          <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">
-                            {formatDateTime(t.date)}
-                          </td>
-                          <td className="px-4 py-3 font-semibold text-slate-800 text-xs">
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-blue-50 text-blue-700 rounded-md border border-blue-100 font-medium">
-                              <UserIcon className="w-3 h-3 text-blue-500" />
-                              <span>{student?.name || 'Specific Student'}</span>
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 text-slate-700 text-xs">
-                            <div className="flex items-center gap-1.5">
-                              <span>{t.description}</span>
-                              {t.receiptFile && (
-                                <Paperclip className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                          {formatCurrency(group?.endingBalance || 0)}
+                        </span>
+                        <span className="text-[10px] text-slate-500">Net change: {formatCurrency(group?.netChange || 0)}</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()
+            ) : (
+              <div className="mb-5 p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-1.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-100">
+                    <GraduationCap className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <span className="font-bold text-slate-800 block text-xs">
+                      School Year Ledger Statement
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      {schoolYearGroups.length} academic year{schoolYearGroups.length === 1 ? '' : 's'} recorded • Starts {siteSettings.schoolYearStart || '08-01'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-slate-700 font-semibold text-2xs">
+                    <span className="text-slate-400 font-normal">Total Credits:</span> <span className="text-emerald-600">+{formatCurrency(filteredTxs.filter(t => t.type === 'credit').reduce((s, t) => s + t.amount, 0))}</span>
+                  </div>
+                  <div className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-slate-700 font-semibold text-2xs">
+                    <span className="text-slate-400 font-normal">Total Dues:</span> <span className="text-rose-600">-{formatCurrency(filteredTxs.filter(t => t.type === 'debit').reduce((s, t) => s + t.amount, 0))}</span>
+                  </div>
+                  <div className="px-2.5 py-1 bg-white border border-indigo-200 rounded-lg text-indigo-900 font-bold text-2xs">
+                    <span className="text-slate-400 font-normal">Current Balance:</span>{' '}
+                    <span className={user.balance < 0 ? 'text-rose-600' : 'text-slate-800'}>
+                      {formatCurrency(user.balance)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Statement Transaction Tables */}
+            {groupBySchoolYear ? (
+              <div className="space-y-4 flex-1">
+                {schoolYearGroups.length === 0 ? (
+                  <div className="px-4 py-10 text-center text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                    No transactions found matching your criteria.
+                  </div>
+                ) : (
+                  schoolYearGroups.map(group => {
+                    const isCollapsed = collapsedYears[group.key];
+                    return (
+                      <div
+                        key={group.key}
+                        className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-2xs"
+                      >
+                        {/* Group Header */}
+                        <div
+                          onClick={() => handleToggleYearCollapse(group.key)}
+                          className="flex flex-wrap items-center justify-between p-3.5 bg-slate-50/90 hover:bg-slate-100/80 cursor-pointer transition-colors border-b border-slate-200 gap-3 select-none"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <span className="p-1 text-slate-400 hover:text-slate-700 rounded-md transition-colors">
+                              {isCollapsed ? (
+                                <ChevronRight className="w-4 h-4" />
+                              ) : (
+                                <ChevronDown className="w-4 h-4" />
                               )}
+                            </span>
+                            <div className="p-1.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-100 shrink-0">
+                              <GraduationCap className="w-4 h-4" />
                             </div>
-                          </td>
-                          <td
-                            className={`px-4 py-3 font-bold text-right text-xs whitespace-nowrap ${
-                              t.type === 'credit' ? 'text-emerald-600' : 'text-rose-600'
-                            }`}
-                          >
-                            {t.type === 'credit' ? '+' : '-'}
-                            {formatCurrency(t.amount)}
-                          </td>
-                          {isAdmin && (
-                            <td
-                              className="px-4 py-3 text-right whitespace-nowrap"
-                              onClick={e => e.stopPropagation()}
+                            <div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold text-slate-900 text-xs sm:text-sm">
+                                  {group.label} School Year
+                                </span>
+                                {group.isCurrent && (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded-full border border-indigo-200">
+                                    Active Year
+                                  </span>
+                                )}
+                                <span className="text-2xs text-slate-400 font-medium">
+                                  ({group.transactions.length} {group.transactions.length === 1 ? 'transaction' : 'transactions'})
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                {formatDate(group.startDateStr)} – {formatDate(group.endDateStr)}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Group Sub-totals Badges */}
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <span
+                              className="px-2 py-0.5 bg-white border border-slate-200 rounded-md text-slate-600 text-2xs"
+                              title="Starting Balance prior to this school year"
                             >
-                              <div className="flex items-center justify-end gap-1 opacity-70 group-hover:opacity-100">
-                                <button
-                                  onClick={() => onEditTransaction(t.id)}
-                                  className="p-1 text-slate-400 hover:text-blue-600 rounded transition-colors"
-                                  title="Edit Transaction"
-                                >
-                                  <Edit className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  onClick={() => onDeleteTransaction(t.id)}
-                                  className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors"
-                                  title="Delete Transaction"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                              <span className="text-slate-400">Start:</span>{' '}
+                              <strong className="text-slate-700">{formatCurrency(group.startingBalance)}</strong>
+                            </span>
+                            <span
+                              className="px-2 py-0.5 bg-emerald-50 border border-emerald-100 rounded-md text-emerald-700 text-2xs font-semibold"
+                              title="Total credits in this school year"
+                            >
+                              <span>+{formatCurrency(group.totalCredits)}</span>
+                            </span>
+                            <span
+                              className="px-2 py-0.5 bg-rose-50 border border-rose-100 rounded-md text-rose-700 text-2xs font-semibold"
+                              title="Total charges/dues in this school year"
+                            >
+                              <span>-{formatCurrency(group.totalDebits)}</span>
+                            </span>
+                            <span
+                              className="px-2 py-0.5 bg-indigo-50 border border-indigo-100 rounded-md text-indigo-900 text-2xs font-bold"
+                              title="Balance after this school year"
+                            >
+                              <span className="text-indigo-400 font-normal">End:</span>{' '}
+                              {formatCurrency(group.endingBalance)}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Group Itemized Transactions */}
+                        {!isCollapsed && (
+                          <div>
+                            {group.transactions.length === 0 ? (
+                              <div className="p-6 text-center text-xs text-slate-400 italic">
+                                No transactions recorded for the {group.label} school year.
+                              </div>
+                            ) : (
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-left">
+                                  <thead>
+                                    <tr className="bg-slate-50/60 text-slate-500 uppercase text-[10px] font-semibold border-b border-slate-100">
+                                      <th className="px-4 py-2.5">Date</th>
+                                      <th className="px-4 py-2.5">Applied Student</th>
+                                      <th className="px-4 py-2.5">Description</th>
+                                      <th className="px-4 py-2.5 text-right">Amount</th>
+                                      {isAdmin && <th className="px-4 py-2.5 text-right">Actions</th>}
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100 text-xs">
+                                    {group.transactions.map(t => {
+                                      const student = user.students?.find(s => s.id === t.studentId);
+                                      return (
+                                        <tr
+                                          key={t.id}
+                                          onClick={() => onViewTransaction(t.id)}
+                                          className="hover:bg-slate-50 cursor-pointer group transition-colors"
+                                        >
+                                          <td className="px-4 py-2.5 text-slate-500 whitespace-nowrap">
+                                            {formatDateTime(t.date)}
+                                          </td>
+                                          <td className="px-4 py-2.5 font-semibold text-slate-800">
+                                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-blue-50 text-blue-700 rounded-md border border-blue-100 font-medium">
+                                              <UserIcon className="w-3 h-3 text-blue-500" />
+                                              <span>{student?.name || 'Specific Student'}</span>
+                                            </span>
+                                          </td>
+                                          <td className="px-4 py-2.5 text-slate-700">
+                                            <div className="flex items-center gap-1.5">
+                                              <span>{t.description}</span>
+                                              {t.receiptFile && (
+                                                <Paperclip className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                                              )}
+                                            </div>
+                                          </td>
+                                          <td
+                                            className={`px-4 py-2.5 font-bold text-right whitespace-nowrap ${
+                                              t.type === 'credit' ? 'text-emerald-600' : 'text-rose-600'
+                                            }`}
+                                          >
+                                            {t.type === 'credit' ? '+' : '-'}
+                                            {formatCurrency(t.amount)}
+                                          </td>
+                                          {isAdmin && (
+                                            <td
+                                              className="px-4 py-2.5 text-right whitespace-nowrap"
+                                              onClick={e => e.stopPropagation()}
+                                            >
+                                              <div className="flex items-center justify-end gap-1 opacity-70 group-hover:opacity-100">
+                                                <button
+                                                  onClick={() => onEditTransaction(t.id)}
+                                                  className="p-1 text-slate-400 hover:text-blue-600 rounded transition-colors"
+                                                  title="Edit Transaction"
+                                                >
+                                                  <Edit className="w-3.5 h-3.5" />
+                                                </button>
+                                                <button
+                                                  onClick={() => onDeleteTransaction(t.id)}
+                                                  className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors"
+                                                  title="Delete Transaction"
+                                                >
+                                                  <Trash2 className="w-3.5 h-3.5" />
+                                                </button>
+                                              </div>
+                                            </td>
+                                          )}
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                  <tfoot>
+                                    <tr className="bg-slate-50/80 border-t border-slate-200 text-2xs font-semibold text-slate-600">
+                                      <td colSpan={isAdmin ? 5 : 4} className="px-4 py-2 text-right">
+                                        <span className="text-slate-500">{group.label} School Year Subtotals:</span>{' '}
+                                        <span className="text-emerald-700 font-bold ml-2">Credits: +{formatCurrency(group.totalCredits)}</span>
+                                        <span className="text-slate-300 mx-1.5">|</span>
+                                        <span className="text-rose-700 font-bold">Dues: -{formatCurrency(group.totalDebits)}</span>
+                                        <span className="text-slate-300 mx-1.5">|</span>
+                                        <span className="text-slate-900 font-extrabold">Net Change: {formatCurrency(group.netChange)}</span>
+                                        <span className="text-slate-300 mx-1.5">|</span>
+                                        <span className="text-indigo-950 font-extrabold">Ending Balance: {formatCurrency(group.endingBalance)}</span>
+                                      </td>
+                                    </tr>
+                                  </tfoot>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            ) : (
+              <div className="overflow-x-auto flex-1">
+                <table className="w-full text-left">
+                  <thead>
+                    <tr className="bg-slate-50 text-slate-500 uppercase text-[11px] font-semibold border-b border-slate-100">
+                      <th className="px-4 py-3">Date</th>
+                      <th className="px-4 py-3">School Year</th>
+                      <th className="px-4 py-3">Applied Student</th>
+                      <th className="px-4 py-3">Description</th>
+                      <th className="px-4 py-3 text-right">Amount</th>
+                      {isAdmin && <th className="px-4 py-3 text-right">Actions</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {filteredTxs.length === 0 ? (
+                      <tr>
+                        <td colSpan={isAdmin ? 6 : 5} className="px-4 py-10 text-center text-slate-400">
+                          No transactions found matching your criteria.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredTxs.map(t => {
+                        const student = user.students?.find(s => s.id === t.studentId);
+                        const sy = getSchoolYearForDate(t.date, siteSettings.schoolYearStart || '08-01');
+                        return (
+                          <tr
+                            key={t.id}
+                            onClick={() => onViewTransaction(t.id)}
+                            className="hover:bg-slate-50 cursor-pointer group transition-colors"
+                          >
+                            <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">
+                              {formatDateTime(t.date)}
+                            </td>
+                            <td className="px-4 py-3 text-xs whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-md font-medium text-2xs border border-indigo-100">
+                                <GraduationCap className="w-3 h-3 text-indigo-500" />
+                                <span>{sy.label}</span>
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 font-semibold text-slate-800 text-xs">
+                              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-blue-50 text-blue-700 rounded-md border border-blue-100 font-medium">
+                                <UserIcon className="w-3 h-3 text-blue-500" />
+                                <span>{student?.name || 'Specific Student'}</span>
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-slate-700 text-xs">
+                              <div className="flex items-center gap-1.5">
+                                <span>{t.description}</span>
+                                {t.receiptFile && (
+                                  <Paperclip className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                                )}
                               </div>
                             </td>
-                          )}
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
+                            <td
+                              className={`px-4 py-3 font-bold text-right text-xs whitespace-nowrap ${
+                                t.type === 'credit' ? 'text-emerald-600' : 'text-rose-600'
+                              }`}
+                            >
+                              {t.type === 'credit' ? '+' : '-'}
+                              {formatCurrency(t.amount)}
+                            </td>
+                            {isAdmin && (
+                              <td
+                                className="px-4 py-3 text-right whitespace-nowrap"
+                                onClick={e => e.stopPropagation()}
+                              >
+                                <div className="flex items-center justify-end gap-1 opacity-70 group-hover:opacity-100">
+                                  <button
+                                    onClick={() => onEditTransaction(t.id)}
+                                    className="p-1 text-slate-400 hover:text-blue-600 rounded transition-colors"
+                                    title="Edit Transaction"
+                                  >
+                                    <Edit className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    onClick={() => onDeleteTransaction(t.id)}
+                                    className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors"
+                                    title="Delete Transaction"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       </div>

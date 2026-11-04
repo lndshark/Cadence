@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { UserPlus, Edit, Plus, X } from 'lucide-react';
+import { UserPlus, Edit, Plus, X, Shield, Users, Info } from 'lucide-react';
 import { User } from '../../types/ledger';
 
 interface UserModalProps {
@@ -22,6 +22,13 @@ export const UserModal: React.FC<UserModalProps> = ({
   const [phoneNumber, setPhoneNumber] = useState(user?.phoneNumber || '');
   const [password, setPassword] = useState('');
   const [isAdmin, setIsAdmin] = useState(user?.isAdmin || false);
+  const [accountType, setAccountType] = useState<'family' | 'personnel'>(() => {
+    if (user?.isAdmin || (user && (!user.students || user.students.length === 0))) {
+      return 'personnel';
+    }
+    return 'family';
+  });
+
   const [students, setStudents] = useState<
     Array<{ id: string; name: string; graduationYear: string; section: string; schoolLevel: string }>
   >(() => {
@@ -33,6 +40,9 @@ export const UserModal: React.FC<UserModalProps> = ({
         section: s.section || '',
         schoolLevel: s.schoolLevel || 'High School',
       }));
+    }
+    if (user && (!user.students || user.students.length === 0)) {
+      return [];
     }
     return [
       {
@@ -47,6 +57,30 @@ export const UserModal: React.FC<UserModalProps> = ({
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+
+  const handleSelectPersonnel = () => {
+    setAccountType('personnel');
+    setIsAdmin(true);
+    // If existing student row is empty, clear it down to 0
+    if (students.every(s => !s.name.trim())) {
+      setStudents([]);
+    }
+  };
+
+  const handleSelectFamily = () => {
+    setAccountType('family');
+    if (students.length === 0) {
+      setStudents([
+        {
+          id: `st_${Date.now()}`,
+          name: '',
+          graduationYear: '',
+          section: '',
+          schoolLevel: 'High School',
+        },
+      ]);
+    }
+  };
 
   const addStudentRow = () => {
     setStudents(prev => [
@@ -70,17 +104,30 @@ export const UserModal: React.FC<UserModalProps> = ({
     setErrorMessage('');
 
     const validStudents = students.filter(s => s.name.trim().length > 0);
-    if (!isAdmin && validStudents.length === 0) {
-      setErrorMessage('Please add at least one student name. Financial transactions must be applied to a student, not a general family account.');
+    const isPersonnelOrAdmin = isAdmin || accountType === 'personnel';
+
+    // Validate that if details were typed, a name is present
+    const partiallyFilled = students.some(
+      s => !s.name.trim() && (s.section.trim() || s.graduationYear.trim())
+    );
+    if (partiallyFilled) {
+      setErrorMessage('Please provide a name for each added student or remove the empty student row.');
+      return;
+    }
+
+    if (!isPersonnelOrAdmin && validStudents.length === 0) {
+      setErrorMessage(
+        'Please add at least one student name for family accounts, or switch Account Type to "Personnel / Admin" if this account has no linked students.'
+      );
       return;
     }
 
     setSubmitting(true);
     try {
       await onSubmit({
-        name,
-        email,
-        phoneNumber,
+        name: name.trim(),
+        email: email.trim(),
+        phoneNumber: phoneNumber.trim() || undefined,
         isAdmin,
         newPassword: password.trim() ? password.trim() : undefined,
         students: validStudents,
@@ -94,6 +141,8 @@ export const UserModal: React.FC<UserModalProps> = ({
   };
 
   if (!isOpen) return null;
+
+  const isPersonnelOrAdmin = isAdmin || accountType === 'personnel';
 
   return (
     <div
@@ -133,6 +182,65 @@ export const UserModal: React.FC<UserModalProps> = ({
               {errorMessage}
             </div>
           )}
+
+          {/* Account Type Selector for New User or Admin Edit */}
+          {type !== 'editProfile' && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Account Type & Role
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={handleSelectFamily}
+                  className={`p-3 rounded-xl border text-left flex items-start gap-2.5 transition-all cursor-pointer ${
+                    accountType === 'family'
+                      ? 'border-blue-600 bg-blue-50/70 text-blue-900 shadow-2xs ring-1 ring-blue-600'
+                      : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  <div
+                    className={`p-1.5 rounded-lg shrink-0 ${
+                      accountType === 'family' ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-500'
+                    }`}
+                  >
+                    <Users className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="font-bold text-xs">Family / Student</div>
+                    <div className="text-[10px] text-slate-500 leading-tight mt-0.5">
+                      Parent/family account with linked students
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSelectPersonnel}
+                  className={`p-3 rounded-xl border text-left flex items-start gap-2.5 transition-all cursor-pointer ${
+                    accountType === 'personnel'
+                      ? 'border-purple-600 bg-purple-50/70 text-purple-900 shadow-2xs ring-1 ring-purple-600'
+                      : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  <div
+                    className={`p-1.5 rounded-lg shrink-0 ${
+                      accountType === 'personnel' ? 'bg-purple-600 text-white' : 'bg-slate-100 text-slate-500'
+                    }`}
+                  >
+                    <Shield className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="font-bold text-xs">Personnel / Admin</div>
+                    <div className="text-[10px] text-slate-500 leading-tight mt-0.5">
+                      Staff or admins with no student required
+                    </div>
+                  </div>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
               Account Holder Full Name
@@ -140,9 +248,10 @@ export const UserModal: React.FC<UserModalProps> = ({
             <input
               type="text"
               required
+              placeholder="e.g. Jane Doe"
               value={name}
               onChange={e => setName(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none"
+              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
 
@@ -153,9 +262,10 @@ export const UserModal: React.FC<UserModalProps> = ({
             <input
               type="email"
               required
+              placeholder="jane.doe@example.com"
               value={email}
               onChange={e => setEmail(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none"
+              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
 
@@ -166,7 +276,7 @@ export const UserModal: React.FC<UserModalProps> = ({
               value={phoneNumber}
               onChange={e => setPhoneNumber(e.target.value)}
               placeholder="(555) 000-0000"
-              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none"
+              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
 
@@ -180,7 +290,7 @@ export const UserModal: React.FC<UserModalProps> = ({
                 placeholder="••••••••"
                 value={password}
                 onChange={e => setPassword(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none"
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
           )}
@@ -189,130 +299,173 @@ export const UserModal: React.FC<UserModalProps> = ({
           {type !== 'editProfile' && (
             <div className="pt-3 border-t border-slate-100">
               <div className="flex justify-between items-center mb-3">
-                <span className="text-xs font-bold text-slate-800">Associated Students</span>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-slate-800">Associated Students</span>
+                  {isPersonnelOrAdmin && (
+                    <span className="text-[10px] font-semibold bg-purple-100 text-purple-800 px-2 py-0.5 rounded-full border border-purple-200">
+                      Optional for Personnel/Admin
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={addStudentRow}
-                  className="px-2.5 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors"
+                  className="px-2.5 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" /> Add Student
                 </button>
               </div>
 
-              <div className="space-y-3">
-                {students.map((student, i) => (
-                  <div
-                    key={student.id}
-                    className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl relative space-y-2.5"
+              {students.length === 0 ? (
+                <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-2">
+                  <div className="w-8 h-8 rounded-full bg-slate-200 text-slate-600 flex items-center justify-center mx-auto">
+                    <Users className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <span className="font-bold text-xs text-slate-800 block">No Linked Students</span>
+                    <p className="text-[11px] text-slate-500 max-w-sm mx-auto mt-0.5">
+                      {isPersonnelOrAdmin
+                        ? 'Personnel and administrator accounts do not require linked students. Financial dues and student transactions do not apply.'
+                        : 'Family accounts typically require a student profile for ledger tracking. Click below to add one.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={addStudentRow}
+                    className="mt-1 px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-xs font-medium inline-flex items-center gap-1 shadow-2xs cursor-pointer"
                   >
-                    {students.length > 1 && (
+                    <Plus className="w-3.5 h-3.5 text-blue-600" /> Link a Student (Optional)
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {students.map((student, i) => (
+                    <div
+                      key={student.id}
+                      className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl relative space-y-2.5"
+                    >
                       <button
                         type="button"
                         onClick={() => removeStudentRow(i)}
-                        className="absolute top-2.5 right-2.5 text-slate-400 hover:text-rose-500 p-1"
+                        className="absolute top-2.5 right-2.5 text-slate-400 hover:text-rose-500 p-1 rounded-md transition-colors cursor-pointer"
+                        title="Remove student"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
-                    )}
 
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Student Name
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={student.name}
-                        onChange={e => {
-                          const n = e.target.value;
-                          setStudents(prev =>
-                            prev.map((s, idx) => (idx === i ? { ...s, name: n } : s))
-                          );
-                        }}
-                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-xs outline-none bg-white"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2">
                       <div>
-                        <label className="block text-[10px] font-semibold text-slate-500 mb-1">
-                          Grad Year
-                        </label>
-                        <input
-                          type="number"
-                          placeholder="2027"
-                          value={student.graduationYear}
-                          onChange={e => {
-                            const y = e.target.value;
-                            setStudents(prev =>
-                              prev.map((s, idx) => (idx === i ? { ...s, graduationYear: y } : s))
-                            );
-                          }}
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs outline-none bg-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-500 mb-1">
-                          Section
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Student Name
                         </label>
                         <input
                           type="text"
-                          placeholder="e.g. Band"
-                          value={student.section}
+                          placeholder="e.g. Jane Doe"
+                          value={student.name}
                           onChange={e => {
-                            const sec = e.target.value;
+                            const n = e.target.value;
                             setStudents(prev =>
-                              prev.map((s, idx) => (idx === i ? { ...s, section: sec } : s))
+                              prev.map((s, idx) => (idx === i ? { ...s, name: n } : s))
                             );
                           }}
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs outline-none bg-white"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-xs outline-none bg-white focus:ring-2 focus:ring-blue-500"
                         />
                       </div>
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-500 mb-1">
-                          School Level
-                        </label>
-                        <select
-                          value={student.schoolLevel}
-                          onChange={e => {
-                            const lvl = e.target.value;
-                            setStudents(prev =>
-                              prev.map((s, idx) => (idx === i ? { ...s, schoolLevel: lvl } : s))
-                            );
-                          }}
-                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 text-xs outline-none bg-white"
-                        >
-                          <option value="High School">High School</option>
-                          <option value="Middle School">Middle School</option>
-                        </select>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                            Grad Year
+                          </label>
+                          <input
+                            type="number"
+                            placeholder="2027"
+                            value={student.graduationYear}
+                            onChange={e => {
+                              const y = e.target.value;
+                              setStudents(prev =>
+                                prev.map((s, idx) => (idx === i ? { ...s, graduationYear: y } : s))
+                              );
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs outline-none bg-white focus:ring-2 focus:ring-blue-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                            Section
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. Band"
+                            value={student.section}
+                            onChange={e => {
+                              const sec = e.target.value;
+                              setStudents(prev =>
+                                prev.map((s, idx) => (idx === i ? { ...s, section: sec } : s))
+                              );
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs outline-none bg-white focus:ring-2 focus:ring-blue-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                            School Level
+                          </label>
+                          <select
+                            value={student.schoolLevel}
+                            onChange={e => {
+                              const lvl = e.target.value;
+                              setStudents(prev =>
+                                prev.map((s, idx) => (idx === i ? { ...s, schoolLevel: lvl } : s))
+                              );
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-200 text-xs outline-none bg-white focus:ring-2 focus:ring-blue-500"
+                          >
+                            <option value="High School">High School</option>
+                            <option value="Middle School">Middle School</option>
+                          </select>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
           {/* Admin Toggle */}
           {type !== 'editProfile' && (
-            <div className="flex items-center gap-2 pt-2">
-              <input
-                type="checkbox"
-                id="isAdminCheckbox"
-                checked={isAdmin}
-                onChange={e => setIsAdmin(e.target.checked)}
-                className="w-4 h-4 text-blue-600 rounded border-slate-300"
-              />
-              <label htmlFor="isAdminCheckbox" className="text-xs font-semibold text-slate-700">
-                Grant Administrator Privileges
-              </label>
+            <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-1.5">
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  id="isAdminCheckbox"
+                  checked={isAdmin}
+                  onChange={e => {
+                    const checked = e.target.checked;
+                    setIsAdmin(checked);
+                    if (checked && accountType === 'family' && students.every(s => !s.name.trim())) {
+                      setAccountType('personnel');
+                      setStudents([]);
+                    }
+                  }}
+                  className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500 cursor-pointer"
+                />
+                <label htmlFor="isAdminCheckbox" className="text-xs font-semibold text-slate-800 cursor-pointer">
+                  Grant Administrator Privileges
+                </label>
+              </div>
+              <p className="text-[11px] text-slate-500 pl-6 leading-relaxed">
+                {isAdmin
+                  ? 'Administrators have full access to manage accounts, assess fees, post transactions, and edit system settings.'
+                  : 'Standard account permissions. Leave unchecked for staff or parents without administrative rights.'}
+              </p>
             </div>
           )}
 
           <button
             type="submit"
             disabled={submitting}
-            className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-colors shadow-sm mt-4"
+            className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-colors shadow-sm mt-4 cursor-pointer disabled:opacity-50"
           >
             {submitting ? 'Saving...' : type === 'newUser' ? 'Create Account' : 'Save Changes'}
           </button>

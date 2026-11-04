@@ -33,6 +33,7 @@ import {
   UserCheck,
   UserPlus,
   FileSpreadsheet,
+  Calendar,
 } from 'lucide-react';
 import { User, Student, Transaction, SiteSettings } from '../types/ledger';
 import { formatCurrency, exportCSV, parseCSV } from '../utils/formatters';
@@ -40,6 +41,7 @@ import { MultiSearchableSelect } from './SearchableSelect';
 import { apiCreateUser, apiUpdateUser, apiDeleteUser } from '../services/api';
 import { BackupRestoreManager } from './BackupRestoreManager';
 import { TransactionCsvImportModal } from './modals/TransactionCsvImportModal';
+import { getSchoolYearInfo, getCohortGradYears } from '../utils/schoolYear';
 
 export interface SeniorRecord {
   id: string;
@@ -70,7 +72,7 @@ interface AdminFunctionsProps {
   onImportTransactions: (txs: any[]) => Promise<void>;
   onAddCategory: (name: string, type: 'credit' | 'debit') => Promise<void>;
   onDeleteCategory: (name: string) => Promise<void>;
-  onCloseoutSeniorClass: (onlyPaid: boolean) => Promise<void>;
+  onCloseoutSeniorClass: (onlyPaid: boolean, targetGradYear?: string) => Promise<void>;
   onGraduateMiddleSchool: (studentIds: string[]) => Promise<void>;
   onNavigateToUser?: (userId: string) => void;
   onWriteOffSenior?: (payload: { userId: string; studentId?: string | null; amount: number; description: string }) => Promise<void>;
@@ -123,9 +125,36 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   const [newCreditCat, setNewCreditCat] = useState('');
   const [newDebitCat, setNewDebitCat] = useState('');
 
-  // Closeout Year
-  const currentYear = new Date().getFullYear().toString();
-  const targetMsGradYear = (new Date().getFullYear() + 4).toString();
+  // Academic School Year & Cohorts
+  const schoolYearInfo = useMemo(
+    () => getSchoolYearInfo(siteSettings.schoolYearStart || '08-01'),
+    [siteSettings.schoolYearStart]
+  );
+
+  const [selectedSeniorGradYear, setSelectedSeniorGradYear] = useState<string>(
+    schoolYearInfo.seniorGradYear
+  );
+  const [selectedMsTargetGradYear, setSelectedMsTargetGradYear] = useState<string>(
+    schoolYearInfo.msTargetGradYear
+  );
+
+  // Sync cohort graduation years if schoolYearStart changes in siteSettings
+  useEffect(() => {
+    setSelectedSeniorGradYear(schoolYearInfo.seniorGradYear);
+    setSelectedMsTargetGradYear(schoolYearInfo.msTargetGradYear);
+  }, [schoolYearInfo.seniorGradYear, schoolYearInfo.msTargetGradYear]);
+
+  const currentYear = selectedSeniorGradYear;
+  const targetMsGradYear = selectedMsTargetGradYear;
+
+  const seniorCohortOptions = useMemo(
+    () => getCohortGradYears(schoolYearInfo.seniorGradYear, 3, 5),
+    [schoolYearInfo.seniorGradYear]
+  );
+  const msCohortOptions = useMemo(
+    () => getCohortGradYears(schoolYearInfo.msTargetGradYear, 3, 5),
+    [schoolYearInfo.msTargetGradYear]
+  );
 
   const graduatingUsers = useMemo(() => {
     return users
@@ -195,6 +224,10 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     `Senior Cohort Closeout - Batch Debt Write-Off (Class of ${currentYear})`
   );
   const [isProcessingWriteOff, setIsProcessingWriteOff] = useState(false);
+
+  useEffect(() => {
+    setBatchWriteOffDesc(`Senior Cohort Closeout - Batch Debt Write-Off (Class of ${currentYear})`);
+  }, [currentYear]);
 
   // If unpaid records are found on first load, prefer showing unpaid view
   useEffect(() => {
@@ -1264,9 +1297,14 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                     <Archive className="w-5 h-5" />
                   </div>
                   <div>
-                    <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
-                      <span>Senior Cohort Closeout (Class of {currentYear})</span>
-                    </h3>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
+                        <span>Senior Cohort Closeout (Class of {currentYear})</span>
+                      </h3>
+                      <span className="text-[11px] font-semibold px-2.5 py-0.5 bg-rose-100 text-rose-800 rounded-full border border-rose-200">
+                        {schoolYearInfo.schoolYearLabel} School Year
+                      </span>
+                    </div>
                     <p className="text-xs text-slate-500">
                       Audit graduating seniors, pursue collections on unpaid accounts, write off uncollectible debt, and archive settled accounts.
                     </p>
@@ -1274,6 +1312,20 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 text-xs">
+                    <span className="font-semibold text-slate-600">Cohort:</span>
+                    <select
+                      value={selectedSeniorGradYear}
+                      onChange={e => setSelectedSeniorGradYear(e.target.value)}
+                      className="bg-transparent font-bold text-rose-700 outline-none cursor-pointer"
+                    >
+                      {seniorCohortOptions.map(yr => (
+                        <option key={yr} value={yr}>
+                          Class of {yr} {yr === schoolYearInfo.seniorGradYear ? `(Active ${schoolYearInfo.schoolYearLabel})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                   <span className="text-xs font-semibold px-2.5 py-1 bg-slate-100 text-slate-700 rounded-lg">
                     Total: {seniorRecords.length} Senior{seniorRecords.length === 1 ? '' : 's'}
                   </span>
@@ -1580,9 +1632,9 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => onCloseoutSeniorClass(true)}
+                  onClick={() => onCloseoutSeniorClass(true, currentYear)}
                   className="py-2 px-4 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border border-rose-200 transition-colors cursor-pointer"
-                  title="Archive senior accounts that have $0.00 or positive balances"
+                  title={`Archive Class of ${currentYear} senior accounts that have $0.00 or positive balances`}
                 >
                   <Trash2 className="w-3.5 h-3.5" /> Archive Settled Accounts ({settledSeniorRecords.length})
                 </button>
@@ -1599,14 +1651,33 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                     <GraduationCap className="w-5 h-5" />
                   </div>
                   <div>
-                    <h3 className="text-base font-bold text-slate-800">Graduate Middle School</h3>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-base font-bold text-slate-800">Graduate Middle School</h3>
+                      <span className="text-[11px] font-semibold px-2.5 py-0.5 bg-purple-100 text-purple-800 rounded-full border border-purple-200">
+                        {schoolYearInfo.schoolYearLabel} School Year
+                      </span>
+                    </div>
                     <p className="text-xs text-slate-500">
-                      Promote Middle School 8th graders in Class of {targetMsGradYear} (this year + 4) to High School in batch.
+                      Promote Middle School 8th graders in Class of {targetMsGradYear} (academic cohort for {schoolYearInfo.schoolYearLabel}) to High School in batch.
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 text-xs">
+                    <span className="font-semibold text-slate-600">Cohort:</span>
+                    <select
+                      value={selectedMsTargetGradYear}
+                      onChange={e => setSelectedMsTargetGradYear(e.target.value)}
+                      className="bg-transparent font-bold text-purple-700 outline-none cursor-pointer"
+                    >
+                      {msCohortOptions.map(yr => (
+                        <option key={yr} value={yr}>
+                          Class of {yr} {yr === schoolYearInfo.msTargetGradYear ? `(Active ${schoolYearInfo.schoolYearLabel})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                   <span className="text-xs font-semibold px-2.5 py-1 bg-purple-50 text-purple-700 rounded-lg border border-purple-100">
                     Target Grad Year: Class of {targetMsGradYear}
                   </span>
@@ -1655,7 +1726,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                   <GraduationCap className="w-8 h-8 text-slate-300 mx-auto mb-2" />
                   <p className="text-sm font-semibold text-slate-700">No Eligible Middle School Students Found</p>
                   <p className="text-xs text-slate-400 max-w-md mx-auto mt-1">
-                    There are currently no students set to "Middle School" with graduation year {targetMsGradYear} (this year + 4). 
+                    There are currently no students set to "Middle School" with graduation year {targetMsGradYear} ({schoolYearInfo.schoolYearLabel} school year + 4). 
                     When rising 8th graders are registered with graduation year {targetMsGradYear}, they will appear here.
                   </p>
                 </div>
@@ -2391,6 +2462,439 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
         onImportTransactions={onImportTransactions}
         showToast={onShowToast}
       />
+
+      {/* Create Admin / Personnel Modal */}
+      {createAdminModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-2 bg-blue-50 text-blue-600 rounded-xl border border-blue-100">
+                  <UserPlus className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-800">Add Admin / Personnel Account</h3>
+                  <p className="text-2xs text-slate-400">Creates an account with no linked students</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateAdminModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateAdminSubmit} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. John Miller"
+                  value={newAdminName}
+                  onChange={e => setNewAdminName(e.target.value)}
+                  className="w-full px-3.5 py-2 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Email Address</label>
+                <input
+                  type="email"
+                  required
+                  placeholder="john.miller@example.com"
+                  value={newAdminEmail}
+                  onChange={e => setNewAdminEmail(e.target.value)}
+                  className="w-full px-3.5 py-2 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Phone Number (Optional)</label>
+                <input
+                  type="tel"
+                  placeholder="(555) 000-0000"
+                  value={newAdminPhone}
+                  onChange={e => setNewAdminPhone(e.target.value)}
+                  className="w-full px-3.5 py-2 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              {/* Password Options */}
+              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2.5">
+                <label className="block text-xs font-bold text-slate-700">Initial Password</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNewAdminPasswordType('auto')}
+                    className={`py-1.5 px-3 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                      newAdminPasswordType === 'auto'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Auto-Generate Secure
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewAdminPasswordType('custom')}
+                    className={`py-1.5 px-3 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                      newAdminPasswordType === 'custom'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Set Custom Password
+                  </button>
+                </div>
+
+                {newAdminPasswordType === 'custom' && (
+                  <input
+                    type="password"
+                    placeholder="Minimum 6 characters"
+                    value={newAdminCustomPassword}
+                    onChange={e => setNewAdminCustomPassword(e.target.value)}
+                    className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                )}
+
+                <div className="flex items-center gap-2 pt-1">
+                  <input
+                    type="checkbox"
+                    id="newAdminMustChangeCheck"
+                    checked={newAdminMustChange}
+                    onChange={e => setNewAdminMustChange(e.target.checked)}
+                    className="w-3.5 h-3.5 text-blue-600 rounded border-slate-300 cursor-pointer"
+                  />
+                  <label htmlFor="newAdminMustChangeCheck" className="text-2xs text-slate-600 cursor-pointer">
+                    Require password change on first login
+                  </label>
+                </div>
+              </div>
+
+              {/* Admin Role Checkbox */}
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  type="checkbox"
+                  id="newAdminIsAdminCheck"
+                  checked={newAdminIsAdmin}
+                  onChange={e => setNewAdminIsAdmin(e.target.checked)}
+                  className="w-4 h-4 text-blue-600 rounded border-slate-300 cursor-pointer"
+                />
+                <label htmlFor="newAdminIsAdminCheck" className="text-xs font-semibold text-slate-800 cursor-pointer">
+                  Grant Full Administrator Privileges
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setCreateAdminModalOpen(false)}
+                  className="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingAdmin}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>{isSavingAdmin ? 'Creating Account...' : 'Create Account'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Admin Account Modal */}
+      {editAdminModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-2 bg-blue-50 text-blue-600 rounded-xl border border-blue-100">
+                  <Edit className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-800">Edit Account Details</h3>
+                  <p className="text-2xs text-slate-400">{editAdminModal.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditAdminModal(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateAdminSubmit} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
+                <input
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={e => setEditName(e.target.value)}
+                  className="w-full px-3.5 py-2 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Email Address</label>
+                <input
+                  type="email"
+                  required
+                  value={editEmail}
+                  onChange={e => setEditEmail(e.target.value)}
+                  className="w-full px-3.5 py-2 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Phone Number</label>
+                <input
+                  type="tel"
+                  value={editPhone}
+                  onChange={e => setEditPhone(e.target.value)}
+                  className="w-full px-3.5 py-2 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  type="checkbox"
+                  id="editIsAdminCheck"
+                  checked={editIsAdmin}
+                  onChange={e => setEditIsAdmin(e.target.checked)}
+                  className="w-4 h-4 text-blue-600 rounded border-slate-300 cursor-pointer"
+                />
+                <label htmlFor="editIsAdminCheck" className="text-xs font-semibold text-slate-800 cursor-pointer">
+                  Grant Administrator Privileges
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setEditAdminModal(null)}
+                  className="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingAdmin}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <span>{isSavingAdmin ? 'Saving Changes...' : 'Save Changes'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Reset Password Modal */}
+      {resetPasswordModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-2 bg-amber-50 text-amber-700 rounded-xl border border-amber-100">
+                  <Key className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-800">Reset Account Password</h3>
+                  <p className="text-2xs text-slate-400">{resetPasswordModal.name} ({resetPasswordModal.email})</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetPasswordModal(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmResetPassword} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">New Temporary Password</label>
+                <input
+                  type="text"
+                  required
+                  value={resetPassValue}
+                  onChange={e => setResetPassValue(e.target.value)}
+                  className="w-full px-3.5 py-2 border border-slate-200 rounded-xl text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  id="resetMustChangeCheck"
+                  checked={resetMustChange}
+                  onChange={e => setResetMustChange(e.target.checked)}
+                  className="w-3.5 h-3.5 text-amber-600 rounded border-slate-300 cursor-pointer"
+                />
+                <label htmlFor="resetMustChangeCheck" className="text-2xs text-slate-600 cursor-pointer">
+                  Require password change on next login
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setResetPasswordModal(null)}
+                  className="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingAdmin}
+                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <Key className="w-4 h-4" />
+                  <span>{isSavingAdmin ? 'Resetting Password...' : 'Reset Password'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Admin Account Confirmation Modal */}
+      {deleteConfirmUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-2 bg-rose-50 text-rose-600 rounded-xl border border-rose-100">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-800">Delete Account</h3>
+                  <p className="text-2xs text-slate-400">{deleteConfirmUser.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmUser(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Are you sure you want to permanently delete the account for <strong className="text-slate-800">{deleteConfirmUser.name}</strong> ({deleteConfirmUser.email})?
+              Mirrored transactions in the Master Account will remain intact as organizational revenue.
+            </p>
+
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmUser(null)}
+                className="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSavingAdmin}
+                onClick={handleDeleteAdminSubmit}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer disabled:cursor-not-allowed"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>{isSavingAdmin ? 'Deleting...' : 'Delete Account'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Credentials Notice Modal with 1-Click Copy */}
+      {credentialsNotice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-2 bg-emerald-50 text-emerald-600 rounded-xl border border-emerald-100">
+                  <CheckCircle2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-800">Account Credentials Ready</h3>
+                  <p className="text-2xs text-slate-400">{credentialsNotice.message}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCredentialsNotice(null);
+                  setCopiedCredentials(false);
+                }}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Name:</span>
+                <span className="font-semibold text-slate-800">{credentialsNotice.name}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Email:</span>
+                <span className="font-mono text-slate-800 text-2xs">{credentialsNotice.email}</span>
+              </div>
+              {credentialsNotice.tempPassword && (
+                <div className="flex justify-between items-center border-t border-slate-200 pt-2">
+                  <span className="text-slate-700 font-semibold">Initial Password:</span>
+                  <span className="font-mono font-bold text-blue-700 bg-blue-100/70 px-2 py-0.5 rounded text-xs select-all">
+                    {credentialsNotice.tempPassword}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+              {credentialsNotice.tempPassword && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const text = `Account Name: ${credentialsNotice.name}\nEmail: ${credentialsNotice.email}\nTemporary Password: ${credentialsNotice.tempPassword}`;
+                    navigator.clipboard.writeText(text);
+                    setCopiedCredentials(true);
+                    setTimeout(() => setCopiedCredentials(false), 2500);
+                  }}
+                  className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  {copiedCredentials ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedCredentials ? 'Copied!' : 'Copy Credentials'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setCredentialsNotice(null);
+                  setCopiedCredentials(false);
+                }}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

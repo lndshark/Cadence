@@ -232,6 +232,7 @@ function initSchema(db) {
     treasurerEmail: "admin@example.com",
     reminderTemplate: "Dear {name},\n\nThis is a friendly reminder that your student account currently has an outstanding balance of {balance}. Please review your dashboard statement at your earliest convenience.\n\nThank you,\n{treasurerName}",
     fiscalYearStart: "07-01",
+    schoolYearStart: "08-01",
     titleFont: "Inter",
     colorTheme: "blue",
     paymentUrl: "",

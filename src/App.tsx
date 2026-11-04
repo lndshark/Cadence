@@ -42,6 +42,7 @@ import { ViewTransactionModal } from './components/modals/ViewTransactionModal';
 import { ConfirmDialog, ConfirmDialogProps } from './components/modals/ConfirmDialog';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { ThemeStyles } from './components/ThemeStyles';
+import { getSchoolYearInfo } from './utils/schoolYear';
 
 export default function App() {
   const [users, setUsers] = useState<User[]>([]);
@@ -54,6 +55,7 @@ export default function App() {
     treasurerEmail: 'admin@example.com',
     reminderTemplate: 'Dear {name},\n\nThis is a friendly reminder that your student account currently has an outstanding balance of {balance}. Please review your dashboard statement at your earliest convenience.\n\nThank you,\n{treasurerName}',
     fiscalYearStart: '07-01',
+    schoolYearStart: '08-01',
     titleFont: 'Inter',
     colorTheme: 'blue',
     paymentUrl: '',
@@ -422,22 +424,23 @@ export default function App() {
   };
 
   // Senior Closeout
-  const handleSeniorCloseout = async (onlyPaid: boolean) => {
-    const currentYear = new Date().getFullYear().toString();
+  const handleSeniorCloseout = async (onlyPaid: boolean, targetGradYear?: string) => {
+    const schoolYearInfo = getSchoolYearInfo(siteSettings.schoolYearStart || '08-01');
+    const closeoutYear = targetGradYear || schoolYearInfo.seniorGradYear;
     const seniors = users.filter(u =>
       u.id !== 'system_master_account' &&
-      u.students?.some(s => String(s.graduationYear) === currentYear) &&
+      u.students?.some(s => String(s.graduationYear) === closeoutYear) &&
       (!onlyPaid || u.balance >= 0)
     );
 
     if (seniors.length === 0) {
-      showToast('No eligible senior accounts found.', 'info');
+      showToast(`No eligible Class of ${closeoutYear} senior accounts found.`, 'info');
       return;
     }
 
     setConfirmProps({
       isOpen: true,
-      title: `Archive ${seniors.length} Class of ${currentYear} Accounts`,
+      title: `Archive ${seniors.length} Class of ${closeoutYear} Accounts`,
       message: `Are you sure you want to archive graduating students for ${seniors.length} accounts? Empty family accounts will be cleanly removed, and all revenue transactions mirrored to the Master Account will remain intact.`,
       confirmLabel: 'Confirm Closeout',
       variant: 'warning',
@@ -446,7 +449,7 @@ export default function App() {
         setConfirmProps(null);
         try {
           for (const u of seniors) {
-            const remaining = u.students.filter(s => String(s.graduationYear) !== currentYear);
+            const remaining = u.students.filter(s => String(s.graduationYear) !== closeoutYear);
             if (remaining.length === 0 && !u.isAdmin) {
               await apiDeleteUser(u.id);
             } else {
@@ -460,7 +463,7 @@ export default function App() {
             }
           }
           await loadData();
-          showToast(`Class of ${currentYear} closeout complete.`);
+          showToast(`Class of ${closeoutYear} closeout complete.`);
         } catch (err: any) {
           showToast(err.message, 'error');
         }

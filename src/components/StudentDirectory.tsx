@@ -13,6 +13,7 @@ import {
   X,
   Pin,
   QrCode,
+  Shield,
 } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
 import { formatCurrency } from '../utils/formatters';
@@ -408,9 +409,13 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
                         >
                           {user.students && user.students.length > 0 ? (
                             user.students.map(s => s.name).join(', ')
+                          ) : user.isAdmin ? (
+                            <span className="inline-flex items-center gap-1 text-purple-700 bg-purple-50 border border-purple-200 px-2 py-0.5 rounded text-xs font-semibold">
+                              <Shield className="w-3 h-3 text-purple-600" /> Personnel / Admin
+                            </span>
                           ) : (
-                            <span className="text-amber-600 text-xs italic font-normal flex items-center gap-1">
-                              No registered students
+                            <span className="text-slate-500 text-xs italic font-normal flex items-center gap-1">
+                              Staff / No students
                             </span>
                           )}
                         </button>

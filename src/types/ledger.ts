@@ -58,6 +58,7 @@ export interface SiteSettings {
   treasurerEmail: string;
   reminderTemplate: string;
   fiscalYearStart: string;
+  schoolYearStart?: string;
   logo?: string | null;
   titleFont: string;
   colorTheme: string;
