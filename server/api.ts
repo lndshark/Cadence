@@ -1074,31 +1074,70 @@ router.post('/transactions/batch', async (req: Request, res: Response) => {
   }
 });
 
-// Assess Fees across school levels
+// Assess Fees across cohorts, sections, and school levels
 router.post('/transactions/assess-fees', async (req: Request, res: Response) => {
   try {
-    const { targetLevel, amount, description, date, authorName } = req.body;
+    const {
+      targetLevel,
+      targetCohort,
+      targetSection,
+      studentIds,
+      amount,
+      description,
+      category,
+      date,
+      authorName,
+    } = req.body;
+
     const numAmount = parseFloat(amount);
     if (isNaN(numAmount) || numAmount <= 0) {
       return res.status(400).json({ status: 'error', message: 'Valid fee amount required' });
     }
 
     const db = await getDb();
-    let sql = 'SELECT id, user_id, name, school_level FROM students';
-    const params: any[] = [];
-    if (targetLevel && targetLevel !== 'Both') {
-      sql += ' WHERE school_level = ?';
-      params.push(targetLevel);
+    let students: any[] = [];
+
+    if (Array.isArray(studentIds) && studentIds.length > 0) {
+      const placeholders = studentIds.map(() => '?').join(',');
+      students = queryAll(
+        db,
+        `SELECT id, user_id, name, graduation_year, section, school_level FROM students WHERE id IN (${placeholders})`,
+        studentIds
+      );
+    } else {
+      let sql = 'SELECT id, user_id, name, graduation_year, section, school_level FROM students WHERE 1=1';
+      const params: any[] = [];
+
+      if (targetLevel && targetLevel !== 'Both' && targetLevel !== 'all') {
+        sql += ' AND school_level = ?';
+        params.push(targetLevel);
+      }
+
+      if (targetCohort && targetCohort !== 'all') {
+        sql += ' AND CAST(graduation_year AS TEXT) = ?';
+        params.push(String(targetCohort).trim());
+      }
+
+      if (targetSection && targetSection !== 'all') {
+        if (targetSection === '__unassigned__' || targetSection === 'Unassigned') {
+          sql += " AND (section IS NULL OR trim(section) = '')";
+        } else {
+          sql += ' AND lower(trim(section)) = lower(trim(?))';
+          params.push(targetSection);
+        }
+      }
+
+      students = queryAll(db, sql, params);
     }
 
-    const students = queryAll(db, sql, params);
     if (students.length === 0) {
-      return res.status(400).json({ status: 'error', message: 'No students found matching level' });
+      return res.status(400).json({ status: 'error', message: 'No students found matching the selected cohort, section, or level criteria' });
     }
 
     const now = new Date().toISOString();
     const txDate = date ? new Date(date).toISOString() : now;
     const actor = authorName || 'System Admin';
+    const txCategory = category || 'Fee Assessment';
 
     db.run('BEGIN TRANSACTION;');
     try {
@@ -1107,14 +1146,15 @@ router.post('/transactions/assess-fees', async (req: Request, res: Response) => 
         db.run(
           `INSERT INTO transactions 
            (id, user_id, student_id, type, amount, date, description, category, created_by, last_modified_by, last_modified_at)
-           VALUES (?, ?, ?, 'debit', ?, ?, ?, 'Fee Assessment', ?, ?, ?)`,
+           VALUES (?, ?, ?, 'debit', ?, ?, ?, ?, ?, ?, ?)`,
           [
             txId,
             s.user_id,
             s.id,
             numAmount,
             txDate,
-            description || `Assessed Fee (${targetLevel || 'All'})`,
+            description || `Assessed Fee`,
+            txCategory,
             actor,
             actor,
             now
@@ -1122,7 +1162,19 @@ router.post('/transactions/assess-fees', async (req: Request, res: Response) => 
         );
       }
 
-      addAuditLog(db, 'ASSESS_FEES', actor, null, `Assessed $${numAmount} to ${students.length} students (${targetLevel})`);
+      const scopeDetails: string[] = [];
+      if (targetCohort && targetCohort !== 'all') scopeDetails.push(`Class of ${targetCohort}`);
+      if (targetSection && targetSection !== 'all') scopeDetails.push(`Section: ${targetSection}`);
+      if (targetLevel && targetLevel !== 'Both' && targetLevel !== 'all') scopeDetails.push(targetLevel);
+
+      const scopeStr = scopeDetails.length > 0 ? ` [${scopeDetails.join(' • ')}]` : '';
+      addAuditLog(
+        db,
+        'ASSESS_FEES',
+        actor,
+        null,
+        `Assessed $${numAmount.toFixed(2)} to ${students.length} students${scopeStr}`
+      );
       db.run('COMMIT;');
       persistDb();
 

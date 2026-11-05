@@ -1,16 +1,46 @@
-import React, { useState } from 'react';
-import { Layers, X } from 'lucide-react';
-import { User } from '../../types/ledger';
+import React, { useState, useMemo, useEffect } from 'react';
+import {
+  Layers,
+  X,
+  CheckSquare,
+  Square,
+  Search,
+  GraduationCap,
+  Users,
+  Music,
+  ChevronDown,
+  ChevronUp,
+  Tag,
+  Calendar,
+  DollarSign,
+  AlertCircle,
+  CheckCircle2,
+} from 'lucide-react';
+import { User, Student, SiteSettings } from '../../types/ledger';
 import { formatCurrency } from '../../utils/formatters';
+import { getSchoolYearInfo } from '../../utils/schoolYear';
+
+interface EnrichedStudent extends Student {
+  parentName: string;
+  parentEmail: string;
+  userId: string;
+  familyBalance: number;
+}
 
 interface AssessFeesModalProps {
   isOpen: boolean;
   users: User[];
+  siteSettings?: SiteSettings;
+  categories?: string[];
   onClose: () => void;
   onSubmit: (data: {
     targetLevel: string;
+    targetCohort: string;
+    targetSection: string;
+    studentIds: string[];
     amount: number;
     description: string;
+    category?: string;
     date: string;
   }) => Promise<void>;
 }
@@ -18,38 +48,234 @@ interface AssessFeesModalProps {
 export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
   isOpen,
   users,
+  siteSettings,
+  categories = ['Fees', 'Uniform & Gear', 'Equipment', 'Travel'],
   onClose,
   onSubmit,
 }) => {
   const [targetLevel, setTargetLevel] = useState<string>('Both');
+  const [targetCohort, setTargetCohort] = useState<string>('all');
+  const [targetSection, setTargetSection] = useState<string>('all');
   const [amount, setAmount] = useState<string>('');
+  const [category, setCategory] = useState<string>('Fee Assessment');
   const [description, setDescription] = useState<string>('');
+  const [userEditedDesc, setUserEditedDesc] = useState<boolean>(false);
   const [date, setDate] = useState<string>(() => {
     const now = new Date();
     const offset = now.getTimezoneOffset() * 60000;
     return new Date(now.getTime() - offset).toISOString().slice(0, 16);
   });
-  const [submitting, setSubmitting] = useState(false);
+  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
+  const [showStudentList, setShowStudentList] = useState<boolean>(false);
+  const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
+  const [submitting, setSubmitting] = useState<boolean>(false);
 
-  // Compute matching student count
-  const matchingStudentsCount = users
-    .filter(u => u.id !== 'system_master_account')
-    .flatMap(u => u.students || [])
-    .filter(s => targetLevel === 'Both' || s.schoolLevel === targetLevel).length;
+  // Active School Year info based on siteSettings.schoolYearStart
+  const schoolYearInfo = useMemo(() => {
+    return getSchoolYearInfo(siteSettings?.schoolYearStart || '08-01');
+  }, [siteSettings?.schoolYearStart]);
+
+  // Flatten all enrolled students across accounts (excluding master account)
+  const allStudents = useMemo<EnrichedStudent[]>(() => {
+    const list: EnrichedStudent[] = [];
+    users
+      .filter(u => u.id !== 'system_master_account')
+      .forEach(u => {
+        (u.students || []).forEach(s => {
+          list.push({
+            ...s,
+            parentName: u.name,
+            parentEmail: u.email,
+            userId: u.id,
+            familyBalance: u.balance,
+          });
+        });
+      });
+    return list;
+  }, [users]);
+
+  // Cohort options with student counts and friendly academic labels
+  const cohortOptions = useMemo(() => {
+    const seniorYear = parseInt(schoolYearInfo.seniorGradYear, 10);
+    const cohortYearSet = new Set<string>();
+
+    // Add standard high school & middle school cohort years based on active school year
+    if (!isNaN(seniorYear)) {
+      for (let i = 0; i <= 4; i++) {
+        cohortYearSet.add(String(seniorYear + i));
+      }
+    }
+
+    // Add any graduation years present among registered students
+    allStudents.forEach(s => {
+      if (s.graduationYear !== undefined && s.graduationYear !== null && String(s.graduationYear).trim()) {
+        cohortYearSet.add(String(s.graduationYear).trim());
+      }
+    });
+
+    const sortedYears = Array.from(cohortYearSet).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+
+    return sortedYears.map(yr => {
+      const yrNum = parseInt(yr, 10);
+      let roleLabel = '';
+      if (!isNaN(seniorYear)) {
+        const diff = yrNum - seniorYear;
+        if (diff === 0) roleLabel = 'Seniors';
+        else if (diff === 1) roleLabel = 'Juniors';
+        else if (diff === 2) roleLabel = 'Sophomores';
+        else if (diff === 3) roleLabel = 'Freshmen';
+        else if (diff === 4) roleLabel = '8th Grade / Middle School';
+      }
+
+      // Count students in this cohort
+      const count = allStudents.filter(s => String(s.graduationYear).trim() === yr).length;
+      const label = roleLabel ? `Class of ${yr} (${roleLabel})` : `Class of ${yr}`;
+
+      return {
+        year: yr,
+        label,
+        count,
+      };
+    });
+  }, [allStudents, schoolYearInfo]);
+
+  // Available sections within the currently selected cohort and level
+  const sectionOptions = useMemo(() => {
+    // Filter students by selected level and selected cohort
+    const cohortStudents = allStudents.filter(s => {
+      const matchesLevel = targetLevel === 'Both' || s.schoolLevel === targetLevel;
+      const matchesCohort = targetCohort === 'all' || String(s.graduationYear).trim() === String(targetCohort).trim();
+      return matchesLevel && matchesCohort;
+    });
+
+    const sectionCounts: Record<string, number> = {};
+    let unassignedCount = 0;
+
+    cohortStudents.forEach(s => {
+      const sec = (s.section || '').trim();
+      if (!sec) {
+        unassignedCount++;
+      } else {
+        sectionCounts[sec] = (sectionCounts[sec] || 0) + 1;
+      }
+    });
+
+    const sortedSections = Object.keys(sectionCounts).sort((a, b) => a.localeCompare(b));
+
+    return {
+      totalCount: cohortStudents.length,
+      sections: sortedSections.map(sec => ({
+        name: sec,
+        count: sectionCounts[sec],
+      })),
+      unassignedCount,
+    };
+  }, [allStudents, targetLevel, targetCohort]);
+
+  // If the selected section is no longer present in the updated cohort, reset to 'all'
+  useEffect(() => {
+    if (targetSection !== 'all' && targetSection !== '__unassigned__') {
+      const exists = sectionOptions.sections.some(s => s.name.toLowerCase() === targetSection.toLowerCase());
+      if (!exists) {
+        setTargetSection('all');
+      }
+    } else if (targetSection === '__unassigned__' && sectionOptions.unassignedCount === 0) {
+      setTargetSection('all');
+    }
+  }, [sectionOptions, targetSection]);
+
+  // Compute matching students based on targetLevel, targetCohort, targetSection
+  const matchingStudents = useMemo(() => {
+    return allStudents.filter(s => {
+      const matchesLevel = targetLevel === 'Both' || s.schoolLevel === targetLevel;
+      const matchesCohort = targetCohort === 'all' || String(s.graduationYear).trim() === String(targetCohort).trim();
+      let matchesSection = true;
+      if (targetSection !== 'all') {
+        if (targetSection === '__unassigned__') {
+          matchesSection = !s.section || !s.section.trim();
+        } else {
+          matchesSection = (s.section || '').trim().toLowerCase() === targetSection.trim().toLowerCase();
+        }
+      }
+      return matchesLevel && matchesCohort && matchesSection;
+    });
+  }, [allStudents, targetLevel, targetCohort, targetSection]);
+
+  // Automatically select all matching students whenever cohort/section/level criteria change
+  useEffect(() => {
+    setSelectedStudentIds(matchingStudents.map(s => s.id));
+  }, [matchingStudents]);
+
+  // Smart auto-generate description if user has not entered a custom one
+  useEffect(() => {
+    if (userEditedDesc) return;
+
+    const parts: string[] = [];
+    if (targetCohort !== 'all') {
+      parts.push(`Class of ${targetCohort}`);
+    } else if (targetLevel !== 'Both') {
+      parts.push(targetLevel);
+    }
+
+    if (targetSection !== 'all') {
+      if (targetSection === '__unassigned__') {
+        parts.push('Unassigned Section');
+      } else {
+        parts.push(targetSection);
+      }
+    }
+
+    if (parts.length === 0) {
+      setDescription('Annual Program Fee Assessment');
+    } else {
+      setDescription(`${parts.join(' - ')} Fee Assessment`);
+    }
+  }, [targetCohort, targetSection, targetLevel, userEditedDesc]);
+
+  // Filtered matching students for the preview drawer search
+  const previewMatchingStudents = useMemo(() => {
+    if (!studentSearchQuery.trim()) return matchingStudents;
+    const q = studentSearchQuery.toLowerCase().trim();
+    return matchingStudents.filter(
+      s =>
+        s.name.toLowerCase().includes(q) ||
+        s.parentName.toLowerCase().includes(q) ||
+        (s.section && s.section.toLowerCase().includes(q)) ||
+        String(s.graduationYear || '').includes(q)
+    );
+  }, [matchingStudents, studentSearchQuery]);
+
+  const handleToggleStudent = (id: string) => {
+    setSelectedStudentIds(prev =>
+      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleSelectAll = () => {
+    setSelectedStudentIds(matchingStudents.map(s => s.id));
+  };
+
+  const handleDeselectAll = () => {
+    setSelectedStudentIds([]);
+  };
 
   const numAmount = parseFloat(amount) || 0;
-  const totalCharge = numAmount * matchingStudentsCount;
+  const totalCharge = numAmount * selectedStudentIds.length;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (numAmount <= 0) return;
+    if (numAmount <= 0 || selectedStudentIds.length === 0) return;
 
     setSubmitting(true);
     try {
       await onSubmit({
         targetLevel,
+        targetCohort,
+        targetSection,
+        studentIds: selectedStudentIds,
         amount: numAmount,
-        description,
+        description: description.trim() || 'Fee Assessment',
+        category,
         date,
       });
       onClose();
@@ -62,105 +288,363 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-slate-100 animate-in fade-in zoom-in-95"
+        className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden border border-slate-100 animate-in fade-in zoom-in-95 flex flex-col max-h-[92vh]"
         onClick={e => e.stopPropagation()}
       >
-        <div className="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50">
-          <h3 className="font-bold text-slate-800 text-base flex items-center gap-2">
-            <Layers className="w-5 h-5 text-purple-600" />
-            <span>Global Fee Assessment</span>
-          </h3>
+        {/* Modal Header */}
+        <div className="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50/80 shrink-0">
+          <div className="flex items-center gap-3">
+            <div className="p-2 bg-purple-100 text-purple-700 rounded-xl shadow-2xs">
+              <Layers className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-bold text-slate-900 text-base flex items-center gap-2">
+                <span>Global Fee Assessment</span>
+              </h3>
+              <p className="text-xs text-slate-500">
+                Assess fees targeted by Cohort (Class) and Section within cohorts.
+              </p>
+            </div>
+          </div>
           <button
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-600 rounded-full p-1"
+            className="text-slate-400 hover:text-slate-600 rounded-lg p-1.5 hover:bg-slate-100 transition-colors cursor-pointer"
+            title="Close"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4 max-h-[82vh] overflow-y-auto">
-          <div className="p-3 bg-purple-50 rounded-xl border border-purple-100 text-xs text-purple-900">
-            Debits every student matching the selected level and posts individual ledger records.
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Target Cohort Level
-            </label>
-            <select
-              value={targetLevel}
-              onChange={e => setTargetLevel(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none bg-white font-medium"
-            >
-              <option value="Both">All Enrolled Students (High School & Middle School)</option>
-              <option value="High School">High School Students Only</option>
-              <option value="Middle School">Middle School Students Only</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Assessment Fee Amount ($ per student)
-            </label>
-            <input
-              type="number"
-              step="0.01"
-              min="0.01"
-              required
-              placeholder="0.00"
-              value={amount}
-              onChange={e => setAmount(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none font-bold text-slate-900"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Assessment Date & Time
-            </label>
-            <input
-              type="datetime-local"
-              required
-              value={date}
-              onChange={e => setDate(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Description</label>
-            <input
-              type="text"
-              required
-              placeholder="e.g. 2026 Annual Technology & Activity Assessment"
-              value={description}
-              onChange={e => setDescription(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none"
-            />
-          </div>
-
-          {/* Impact preview */}
-          {matchingStudentsCount > 0 && numAmount > 0 && (
-            <div className="p-3.5 bg-purple-50 rounded-xl border border-purple-100 flex justify-between items-center text-xs text-purple-900">
-              <span className="font-medium">
-                {matchingStudentsCount} student{matchingStudentsCount > 1 ? 's' : ''} × {formatCurrency(numAmount)}
+        {/* Modal Form */}
+        <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto flex-1">
+          {/* Target Scope Card */}
+          <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-3.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                <GraduationCap className="w-4 h-4 text-purple-600" />
+                <span>Target Cohort & Section Selection</span>
               </span>
-              <span className="font-bold text-sm text-purple-700">
-                Total Assessment: {formatCurrency(totalCharge)}
+              <span className="text-[11px] font-semibold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-full border border-purple-200">
+                {matchingStudents.length} matching student{matchingStudents.length === 1 ? '' : 's'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {/* Target Cohort Dropdown */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                  <GraduationCap className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Target Cohort (Class Year)</span>
+                </label>
+                <select
+                  value={targetCohort}
+                  onChange={e => setTargetCohort(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none bg-white font-medium text-slate-800 focus:ring-2 focus:ring-purple-500 cursor-pointer shadow-2xs"
+                >
+                  <option value="all">
+                    All Cohorts ({allStudents.length} total students)
+                  </option>
+                  {cohortOptions.map(opt => (
+                    <option key={opt.year} value={opt.year}>
+                      {opt.label} — {opt.count} student{opt.count === 1 ? '' : 's'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Target Section within Cohort Dropdown */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                  <Music className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Section within Cohort</span>
+                </label>
+                <select
+                  value={targetSection}
+                  onChange={e => setTargetSection(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none bg-white font-medium text-slate-800 focus:ring-2 focus:ring-purple-500 cursor-pointer shadow-2xs"
+                >
+                  <option value="all">
+                    All Sections in Cohort ({sectionOptions.totalCount} students)
+                  </option>
+                  {sectionOptions.sections.map(s => (
+                    <option key={s.name} value={s.name}>
+                      {s.name} ({s.count} student{s.count === 1 ? '' : 's'})
+                    </option>
+                  ))}
+                  {sectionOptions.unassignedCount > 0 && (
+                    <option value="__unassigned__">
+                      Unassigned Section ({sectionOptions.unassignedCount} student{sectionOptions.unassignedCount === 1 ? '' : 's'})
+                    </option>
+                  )}
+                </select>
+              </div>
+            </div>
+
+            {/* Optional Cohort Level (High School / Middle School) */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                School Level Scope
+              </label>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                {[
+                  { id: 'Both', label: 'All Levels' },
+                  { id: 'High School', label: 'High School' },
+                  { id: 'Middle School', label: 'Middle School' },
+                ].map(opt => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setTargetLevel(opt.id)}
+                    className={`py-1.5 px-2 rounded-xl font-semibold border text-center transition-all cursor-pointer ${
+                      targetLevel === opt.id
+                        ? 'bg-purple-600 text-white border-purple-600 shadow-2xs'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Interactive Targeted Students Review Drawer */}
+          <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-2xs">
+            <div
+              onClick={() => setShowStudentList(prev => !prev)}
+              className="px-4 py-2.5 bg-slate-50 hover:bg-slate-100/80 cursor-pointer transition-colors flex items-center justify-between text-xs font-bold text-slate-700 select-none"
+            >
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-purple-600" />
+                <span>
+                  Targeted Students: <strong className="text-purple-700">{selectedStudentIds.length}</strong> of {matchingStudents.length} selected
+                </span>
+                {selectedStudentIds.length < matchingStudents.length && (
+                  <span className="text-[10px] font-semibold px-2 py-0.5 bg-amber-100 text-amber-800 rounded-full border border-amber-200">
+                    {matchingStudents.length - selectedStudentIds.length} exempt
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 text-slate-500 text-2xs font-normal">
+                <span>{showStudentList ? 'Hide student list' : 'Review & customize students'}</span>
+                {showStudentList ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </div>
+            </div>
+
+            {showStudentList && (
+              <div className="p-3 border-t border-slate-200 space-y-2.5 animate-in fade-in">
+                {/* Search & Select/Deselect Toolbar */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="relative flex-1 min-w-[180px]">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      placeholder="Search student or parent name..."
+                      value={studentSearchQuery}
+                      onChange={e => setStudentSearchQuery(e.target.value)}
+                      className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 text-xs outline-none bg-slate-50 focus:bg-white"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleSelectAll}
+                      className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-2xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                    >
+                      <CheckSquare className="w-3 h-3 text-purple-600" /> Select All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDeselectAll}
+                      className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-2xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                    >
+                      <Square className="w-3 h-3 text-slate-400" /> Deselect All
+                    </button>
+                  </div>
+                </div>
+
+                {/* Students Scrollable List */}
+                <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl bg-slate-50/50">
+                  {previewMatchingStudents.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-slate-400">
+                      No students matched your search filter.
+                    </div>
+                  ) : (
+                    previewMatchingStudents.map(student => {
+                      const isChecked = selectedStudentIds.includes(student.id);
+                      return (
+                        <div
+                          key={student.id}
+                          onClick={() => handleToggleStudent(student.id)}
+                          className={`flex items-center justify-between px-3 py-2 text-xs transition-colors cursor-pointer ${
+                            isChecked ? 'bg-purple-50/50 hover:bg-purple-50' : 'hover:bg-slate-100/60 opacity-60'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 pr-2">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => {}} // handled by parent onClick
+                              className="w-4 h-4 text-purple-600 rounded border-slate-300 focus:ring-purple-500 cursor-pointer shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <span className="font-bold text-slate-800 truncate block">
+                                {student.name}
+                              </span>
+                              <span className="text-[11px] text-slate-400 truncate block">
+                                {student.parentName}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {student.section ? (
+                              <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 text-2xs font-medium">
+                                {student.section}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-400 text-2xs font-medium">
+                                Unassigned
+                              </span>
+                            )}
+                            <span className="px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 text-2xs font-semibold">
+                              Class of {student.graduationYear || '—'}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Assessment Fee Details */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                <DollarSign className="w-3.5 h-3.5 text-slate-400" />
+                <span>Assessment Fee Amount ($ per student)</span>
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                required
+                placeholder="0.00"
+                value={amount}
+                onChange={e => setAmount(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none font-bold text-slate-900 focus:ring-2 focus:ring-purple-500 shadow-2xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                <span>Assessment Date & Time</span>
+              </label>
+              <input
+                type="datetime-local"
+                required
+                value={date}
+                onChange={e => setDate(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-purple-500 shadow-2xs"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div className="sm:col-span-1">
+              <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                <Tag className="w-3.5 h-3.5 text-slate-400" />
+                <span>Ledger Category</span>
+              </label>
+              <select
+                value={category}
+                onChange={e => setCategory(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none bg-white font-medium text-slate-800 focus:ring-2 focus:ring-purple-500 shadow-2xs cursor-pointer"
+              >
+                <option value="Fee Assessment">Fee Assessment</option>
+                {categories.map(cat => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Statement Description
+              </label>
+              <input
+                type="text"
+                required
+                placeholder="e.g. Class of 2027 Percussion Assessment Fee"
+                value={description}
+                onChange={e => {
+                  setDescription(e.target.value);
+                  setUserEditedDesc(true);
+                }}
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-purple-500 shadow-2xs"
+              />
+            </div>
+          </div>
+
+          {/* Impact preview summary card */}
+          {selectedStudentIds.length > 0 && numAmount > 0 && (
+            <div className="p-4 bg-gradient-to-r from-purple-50 via-indigo-50 to-purple-50 rounded-2xl border border-purple-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs shadow-2xs animate-in fade-in">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-purple-600 shrink-0" />
+                  <span className="font-bold text-slate-900">
+                    Ready to Apply Global Assessment
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 pl-6">
+                  {selectedStudentIds.length} student{selectedStudentIds.length === 1 ? '' : 's'} × {formatCurrency(numAmount)} per student
+                  {targetCohort !== 'all' && ` • Class of ${targetCohort}`}
+                  {targetSection !== 'all' && ` • ${targetSection === '__unassigned__' ? 'Unassigned Section' : targetSection}`}
+                </p>
+              </div>
+              <div className="text-right sm:pl-4 sm:border-l sm:border-purple-200">
+                <span className="text-[10px] font-semibold text-slate-500 block uppercase tracking-wider">
+                  Total Assessment Sum
+                </span>
+                <span className="text-base font-extrabold text-purple-700">
+                  {formatCurrency(totalCharge)}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {selectedStudentIds.length === 0 && (
+            <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-800 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                No students currently selected. Please adjust your cohort or section criteria, or select students above.
               </span>
             </div>
           )}
 
+          {/* Submit button */}
           <button
             type="submit"
-            disabled={submitting || matchingStudentsCount === 0}
-            className="w-full py-2.5 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-colors shadow-sm mt-2"
+            disabled={submitting || selectedStudentIds.length === 0 || numAmount <= 0}
+            className="w-full py-3 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-all shadow-sm hover:shadow cursor-pointer flex items-center justify-center gap-2 mt-2"
           >
-            {submitting ? 'Applying Assessment...' : `Assess Fees to ${matchingStudentsCount} Students`}
+            <Layers className="w-4 h-4" />
+            <span>
+              {submitting
+                ? 'Applying Assessment to Student Ledgers...'
+                : `Assess ${formatCurrency(numAmount)} to ${selectedStudentIds.length} Student${selectedStudentIds.length === 1 ? '' : 's'}`}
+            </span>
           </button>
         </form>
       </div>

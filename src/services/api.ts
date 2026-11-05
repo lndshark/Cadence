@@ -166,9 +166,13 @@ export async function apiBatchTransactions(payload: {
 }
 
 export async function apiAssessFees(payload: {
-  targetLevel: string;
+  targetLevel?: string;
+  targetCohort?: string;
+  targetSection?: string;
+  studentIds?: string[];
   amount: number;
   description: string;
+  category?: string;
   date?: string;
   authorName?: string;
 }): Promise<number> {

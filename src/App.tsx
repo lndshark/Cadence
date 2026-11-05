@@ -313,12 +313,12 @@ export default function App() {
   };
 
   const handleAssessFeesSubmit = async (data: any) => {
-    await apiAssessFees({
+    const count = await apiAssessFees({
       ...data,
       authorName: activeUser?.name || 'System Admin',
     });
     await loadData();
-    showToast('Fees assessed successfully.');
+    showToast(`Successfully assessed fees to ${count} student${count === 1 ? '' : 's'}.`, 'success');
   };
 
   // User Actions
@@ -901,6 +901,8 @@ export default function App() {
         <AssessFeesModal
           isOpen={assessModalOpen}
           users={users}
+          siteSettings={siteSettings}
+          categories={debitCategories}
           onClose={() => setAssessModalOpen(false)}
           onSubmit={handleAssessFeesSubmit}
         />

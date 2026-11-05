@@ -21,9 +21,10 @@ import {
   ChevronDown,
   Filter,
   FileSpreadsheet,
+  CalendarRange,
 } from 'lucide-react';
 import { Transaction, SiteSettings, User } from '../types/ledger';
-import { formatCurrency, exportCSV } from '../utils/formatters';
+import { formatCurrency, exportCSV, formatDate } from '../utils/formatters';
 
 export interface DashboardWidgetProps {
   transactions: Transaction[];
@@ -55,8 +56,14 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
   onNavigateToLedger,
 }) => {
   const [chartType, setChartType] = useState<'bar' | 'stacked' | 'area'>('bar');
-  const [accountScope, setAccountScope] = useState<'students' | 'master'>('students');
+  // Default to master account for organizational cash flow when master account is enabled
+  const [accountScope, setAccountScope] = useState<'master' | 'students'>(
+    siteSettings?.masterAccountEnabled === false ? 'students' : 'master'
+  );
   const [showTable, setShowTable] = useState(false);
+  const [rangePreset, setRangePreset] = useState<'full' | 'ytd' | 'q1' | 'q2' | 'q3' | 'q4' | 'custom'>('full');
+  const [customStartDate, setCustomStartDate] = useState<string>('');
+  const [customEndDate, setCustomEndDate] = useState<string>('');
 
   const fiscalYearStart = siteSettings?.fiscalYearStart || '07-01';
 
@@ -113,7 +120,159 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
     setSelectedFyStartYear(fiscalYearsList.currentFyStartYear);
   }, [fiscalYearsList.currentFyStartYear]);
 
-  // Filter transactions based on scope and fiscal year
+  // Compute defined date range
+  const { definedRangeStart, definedRangeEnd, rangeLabel } = useMemo(() => {
+    const { startMonth, startDay } = fiscalYearsList;
+    const fyStart = new Date(selectedFyStartYear, startMonth - 1, startDay, 0, 0, 0, 0);
+    const fyEnd = new Date(selectedFyStartYear + 1, startMonth - 1, startDay, 0, 0, 0, 0);
+    fyEnd.setMilliseconds(fyEnd.getMilliseconds() - 1);
+
+    if (rangePreset === 'ytd') {
+      const now = new Date();
+      const effectiveEnd =
+        now.getTime() > fyEnd.getTime()
+          ? fyEnd
+          : now.getTime() < fyStart.getTime()
+          ? fyStart
+          : now;
+      return {
+        definedRangeStart: fyStart,
+        definedRangeEnd: effectiveEnd,
+        rangeLabel: 'Year to Date (YTD)',
+      };
+    }
+
+    if (rangePreset === 'q1') {
+      const q1End = new Date(selectedFyStartYear, startMonth - 1 + 3, startDay, 0, 0, 0, 0);
+      q1End.setMilliseconds(q1End.getMilliseconds() - 1);
+      return {
+        definedRangeStart: fyStart,
+        definedRangeEnd: q1End,
+        rangeLabel: 'Q1',
+      };
+    }
+
+    if (rangePreset === 'q2') {
+      const q2Start = new Date(selectedFyStartYear, startMonth - 1 + 3, startDay, 0, 0, 0, 0);
+      const q2End = new Date(selectedFyStartYear, startMonth - 1 + 6, startDay, 0, 0, 0, 0);
+      q2End.setMilliseconds(q2End.getMilliseconds() - 1);
+      return {
+        definedRangeStart: q2Start,
+        definedRangeEnd: q2End,
+        rangeLabel: 'Q2',
+      };
+    }
+
+    if (rangePreset === 'q3') {
+      const q3Start = new Date(selectedFyStartYear, startMonth - 1 + 6, startDay, 0, 0, 0, 0);
+      const q3End = new Date(selectedFyStartYear, startMonth - 1 + 9, startDay, 0, 0, 0, 0);
+      q3End.setMilliseconds(q3End.getMilliseconds() - 1);
+      return {
+        definedRangeStart: q3Start,
+        definedRangeEnd: q3End,
+        rangeLabel: 'Q3',
+      };
+    }
+
+    if (rangePreset === 'q4') {
+      const q4Start = new Date(selectedFyStartYear, startMonth - 1 + 9, startDay, 0, 0, 0, 0);
+      return {
+        definedRangeStart: q4Start,
+        definedRangeEnd: fyEnd,
+        rangeLabel: 'Q4',
+      };
+    }
+
+    if (rangePreset === 'custom') {
+      const cStart = customStartDate ? new Date(customStartDate + 'T00:00:00') : fyStart;
+      const cEnd = customEndDate ? new Date(customEndDate + 'T23:59:59.999') : fyEnd;
+      return {
+        definedRangeStart: isNaN(cStart.getTime()) ? fyStart : cStart,
+        definedRangeEnd: isNaN(cEnd.getTime()) ? fyEnd : cEnd,
+        rangeLabel: 'Custom Range',
+      };
+    }
+
+    return {
+      definedRangeStart: fyStart,
+      definedRangeEnd: fyEnd,
+      rangeLabel: 'Full Fiscal Year',
+    };
+  }, [fiscalYearsList, selectedFyStartYear, rangePreset, customStartDate, customEndDate]);
+
+  // Master Account Credits within defined range
+  const masterCreditsInRange = useMemo(() => {
+    return transactions.filter(t => {
+      if (t.userId !== 'system_master_account') return false;
+      if (t.type !== 'credit') return false;
+      if (!t.date) return false;
+      const txDate = new Date(t.date);
+      if (isNaN(txDate.getTime())) return false;
+      const txTime = txDate.getTime();
+      return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
+    });
+  }, [transactions, definedRangeStart, definedRangeEnd]);
+
+  const masterCreditsTotal = useMemo(() => {
+    return masterCreditsInRange.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+  }, [masterCreditsInRange]);
+  const masterCreditsCount = masterCreditsInRange.length;
+
+  // Master Account Debits within defined range
+  const masterDebitsInRange = useMemo(() => {
+    return transactions.filter(t => {
+      if (t.userId !== 'system_master_account') return false;
+      if (t.type !== 'debit') return false;
+      if (!t.date) return false;
+      const txDate = new Date(t.date);
+      if (isNaN(txDate.getTime())) return false;
+      const txTime = txDate.getTime();
+      return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
+    });
+  }, [transactions, definedRangeStart, definedRangeEnd]);
+
+  const masterDebitsTotal = useMemo(() => {
+    return masterDebitsInRange.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+  }, [masterDebitsInRange]);
+  const masterDebitsCount = masterDebitsInRange.length;
+
+  // Student Account Credits within defined range
+  const studentCreditsInRange = useMemo(() => {
+    return transactions.filter(t => {
+      if (t.userId === 'system_master_account') return false;
+      if (t.type !== 'credit') return false;
+      if (!t.date) return false;
+      const txDate = new Date(t.date);
+      if (isNaN(txDate.getTime())) return false;
+      const txTime = txDate.getTime();
+      return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
+    });
+  }, [transactions, definedRangeStart, definedRangeEnd]);
+
+  const studentCreditsTotal = useMemo(() => {
+    return studentCreditsInRange.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+  }, [studentCreditsInRange]);
+  const studentCreditsCount = studentCreditsInRange.length;
+
+  // Student Account Debits within defined range
+  const studentDebitsInRange = useMemo(() => {
+    return transactions.filter(t => {
+      if (t.userId === 'system_master_account') return false;
+      if (t.type !== 'debit') return false;
+      if (!t.date) return false;
+      const txDate = new Date(t.date);
+      if (isNaN(txDate.getTime())) return false;
+      const txTime = txDate.getTime();
+      return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
+    });
+  }, [transactions, definedRangeStart, definedRangeEnd]);
+
+  const studentDebitsTotal = useMemo(() => {
+    return studentDebitsInRange.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+  }, [studentDebitsInRange]);
+  const studentDebitsCount = studentDebitsInRange.length;
+
+  // Filter transactions based on scope and defined date range
   const filteredTxs = useMemo(() => {
     return transactions.filter(t => {
       if (accountScope === 'students' && t.userId === 'system_master_account') {
@@ -122,9 +281,13 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
       if (accountScope === 'master' && t.userId !== 'system_master_account') {
         return false;
       }
-      return true;
+      if (!t.date) return false;
+      const txDate = new Date(t.date);
+      if (isNaN(txDate.getTime())) return false;
+      const txTime = txDate.getTime();
+      return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
     });
-  }, [transactions, accountScope]);
+  }, [transactions, accountScope, definedRangeStart, definedRangeEnd]);
 
   // Compute the 12 months data points for the selected fiscal year
   const chartData = useMemo(() => {
@@ -218,21 +381,19 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
     }));
   }, [filteredTxs, selectedFyStartYear, fiscalYearsList]);
 
-  // Overall FY summary stats
+  // Overall FY summary stats: Total Credits reflects all credits to Master Account within the defined range
   const summaryTotals = useMemo(() => {
-    let totalCredits = 0;
-    let totalDebits = 0;
-    let totalCreditsCount = 0;
-    let totalDebitsCount = 0;
+    const isMasterEnabled = siteSettings?.masterAccountEnabled !== false;
+    // Requirement: Total Credits reflects all credits to the Master Account within the defined range
+    const totalCredits = isMasterEnabled ? masterCreditsTotal : studentCreditsTotal;
+    const totalCreditsCount = isMasterEnabled ? masterCreditsCount : studentCreditsCount;
 
-    chartData.forEach(p => {
-      totalCredits += p.credits;
-      totalDebits += p.debits;
-      totalCreditsCount += p.creditCount;
-      totalDebitsCount += p.debitCount;
-    });
+    // Total Debits matches active scope (master expenses vs student fees)
+    const totalDebits = accountScope === 'master' ? masterDebitsTotal : studentDebitsTotal;
+    const totalDebitsCount = accountScope === 'master' ? masterDebitsCount : studentDebitsCount;
 
     const net = totalCredits - totalDebits;
+
     return {
       totalCredits,
       totalDebits,
@@ -240,12 +401,31 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
       totalCreditsCount,
       totalDebitsCount,
       totalTransactions: totalCreditsCount + totalDebitsCount,
+      masterCreditsTotal,
+      masterCreditsCount,
+      masterDebitsTotal,
+      masterDebitsCount,
+      studentCreditsTotal,
+      studentCreditsCount,
+      studentDebitsTotal,
+      studentDebitsCount,
     };
-  }, [chartData]);
+  }, [
+    siteSettings?.masterAccountEnabled,
+    masterCreditsTotal,
+    masterCreditsCount,
+    masterDebitsTotal,
+    masterDebitsCount,
+    studentCreditsTotal,
+    studentCreditsCount,
+    studentDebitsTotal,
+    studentDebitsCount,
+    accountScope,
+  ]);
 
-  // Export CSV of monthly figures
+  // Export CSV of figures
   const handleExportCSV = () => {
-    const fyLabel = `FY_${selectedFyStartYear}_${selectedFyStartYear + 1}`;
+    const fyLabel = `FY_${selectedFyStartYear}_${selectedFyStartYear + 1}_${rangePreset}`;
     const headers = [
       'Month',
       'Calendar Year',
@@ -268,8 +448,10 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
     ]);
     const summary = [
       { label: 'Fiscal Year', value: `FY ${selectedFyStartYear} - ${selectedFyStartYear + 1}` },
-      { label: 'Scope', value: accountScope.toUpperCase() },
-      { label: 'Total Credits', value: formatCurrency(summaryTotals.totalCredits) },
+      { label: 'Range Filter', value: `${rangeLabel} (${formatDate(definedRangeStart.toISOString())} to ${formatDate(definedRangeEnd.toISOString())})` },
+      { label: 'Active Scope', value: accountScope.toUpperCase() },
+      { label: 'Total Credits (All Master Account Credits)', value: formatCurrency(summaryTotals.totalCredits) },
+      { label: 'Total Master Credit Tx Count', value: summaryTotals.totalCreditsCount.toString() },
       { label: 'Total Debits', value: formatCurrency(summaryTotals.totalDebits) },
       { label: 'Net Cash Flow', value: formatCurrency(summaryTotals.net) },
       { label: 'Total Transactions', value: summaryTotals.totalTransactions.toString() },
@@ -328,6 +510,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
   };
 
   const isCurrentFY = selectedFyStartYear === fiscalYearsList.currentFyStartYear;
+  const masterAccountName = siteSettings?.masterAccountName || 'Master Account';
 
   return (
     <div
@@ -341,7 +524,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
               <BarChart3 className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-base font-bold text-slate-800">
                   Fiscal Year Cash Flow
                 </h3>
@@ -355,9 +538,19 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
                   FY {selectedFyStartYear}–{selectedFyStartYear + 1}
                   {isCurrentFY ? ' (Current)' : ''}
                 </span>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  {rangeLabel}
+                </span>
               </div>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Monthly credit (income / deposits) vs debit (charges / expenses) transaction totals
+              <p className="text-xs text-slate-500 mt-1 flex items-center gap-1.5 flex-wrap">
+                <span>
+                  Defined range: <strong className="text-slate-700 font-semibold">{formatDate(definedRangeStart.toISOString())}</strong> to{' '}
+                  <strong className="text-slate-700 font-semibold">{formatDate(definedRangeEnd.toISOString())}</strong>
+                </span>
+                <span className="text-slate-300">•</span>
+                <span className="text-emerald-700 font-medium">
+                  Total Master Credits: +{formatCurrency(masterCreditsTotal)} ({masterCreditsCount} txns)
+                </span>
               </p>
             </div>
           </div>
@@ -370,6 +563,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
             <select
               value={selectedFyStartYear}
               onChange={e => setSelectedFyStartYear(Number(e.target.value))}
+              aria-label="Select Fiscal Year"
               className="text-xs font-semibold bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl px-3 py-2 pr-7 appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500/20"
             >
               {fiscalYearsList.sortedYears.map(year => (
@@ -381,28 +575,49 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
             <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
 
+          {/* Range Filter Selector */}
+          <div className="relative">
+            <select
+              value={rangePreset}
+              onChange={e => setRangePreset(e.target.value as any)}
+              aria-label="Filter Date Range"
+              className="text-xs font-semibold bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl px-3 py-2 pr-7 appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+            >
+              <option value="full">Full Fiscal Year (12 Mo)</option>
+              <option value="ytd">Year to Date (YTD)</option>
+              <option value="q1">Q1 (1st Quarter)</option>
+              <option value="q2">Q2 (2nd Quarter)</option>
+              <option value="q3">Q3 (3rd Quarter)</option>
+              <option value="q4">Q4 (4th Quarter)</option>
+              <option value="custom">Custom Date Range...</option>
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          </div>
+
           {/* Account Scope Toggle */}
           {siteSettings?.masterAccountEnabled && (
             <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200/60">
               <button
-                onClick={() => setAccountScope('students')}
-                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-all ${
-                  accountScope === 'students'
-                    ? 'bg-white text-slate-800 shadow-sm'
-                    : 'text-slate-500 hover:text-slate-700'
-                }`}
-              >
-                Students Only
-              </button>
-              <button
                 onClick={() => setAccountScope('master')}
+                title="Master Account cash flow & authoritative ledger"
                 className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-all ${
                   accountScope === 'master'
                     ? 'bg-white text-slate-800 shadow-sm'
                     : 'text-slate-500 hover:text-slate-700'
                 }`}
               >
-                {siteSettings?.masterAccountName || 'Master'}
+                {masterAccountName}
+              </button>
+              <button
+                onClick={() => setAccountScope('students')}
+                title="Student sub-ledger transactions"
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                  accountScope === 'students'
+                    ? 'bg-white text-slate-800 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                Student Ledgers
               </button>
             </div>
           )}
@@ -447,7 +662,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
           {/* Export CSV */}
           <button
             onClick={handleExportCSV}
-            title="Export Monthly Data CSV"
+            title="Export Cash Flow CSV"
             className="p-2 text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 rounded-xl border border-slate-200 transition-colors"
           >
             <FileSpreadsheet className="w-4 h-4" />
@@ -455,49 +670,112 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
         </div>
       </div>
 
+      {/* Custom Date Range Picker when selected */}
+      {rangePreset === 'custom' && (
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-3 text-xs">
+          <div className="flex items-center gap-2">
+            <CalendarRange className="w-4 h-4 text-blue-600" />
+            <span className="font-semibold text-slate-700">Custom Date Range:</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-slate-500 font-medium">From:</label>
+            <input
+              type="date"
+              value={customStartDate}
+              onChange={e => setCustomStartDate(e.target.value)}
+              className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-slate-500 font-medium">To:</label>
+            <input
+              type="date"
+              value={customEndDate}
+              onChange={e => setCustomEndDate(e.target.value)}
+              className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+            />
+          </div>
+          {(customStartDate || customEndDate) && (
+            <button
+              onClick={() => {
+                setCustomStartDate('');
+                setCustomEndDate('');
+              }}
+              className="text-xs text-rose-600 hover:text-rose-700 underline font-medium ml-auto"
+            >
+              Reset to Full FY
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Top Summary Metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        {/* Total Credits */}
-        <div className="bg-emerald-50/60 border border-emerald-100 rounded-xl p-4 flex items-center justify-between">
-          <div>
-            <p className="text-[11px] font-semibold text-emerald-800 uppercase tracking-wider">
-              Total Credits ({summaryTotals.totalCreditsCount})
-            </p>
+        {/* Total Credits: Reflects ALL credits to the Master Account within defined range */}
+        <div className="bg-emerald-50/60 border border-emerald-100 rounded-xl p-4 flex items-center justify-between relative overflow-hidden">
+          <div className="relative z-10">
+            <div className="flex items-center gap-1.5 mb-0.5">
+              <p className="text-[11px] font-semibold text-emerald-800 uppercase tracking-wider">
+                Total Credits ({summaryTotals.totalCreditsCount})
+              </p>
+              {siteSettings?.masterAccountEnabled && (
+                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                  {masterAccountName}
+                </span>
+              )}
+            </div>
             <h4 className="text-xl font-bold text-emerald-700 mt-0.5">
               +{formatCurrency(summaryTotals.totalCredits)}
             </h4>
-            <p className="text-[11px] text-emerald-600 mt-0.5">Income & student payments</p>
+            <p className="text-[11px] text-emerald-600 mt-0.5">
+              {accountScope === 'students' && siteSettings?.masterAccountEnabled ? (
+                <>All Master revenue deposits (Student credits: +{formatCurrency(studentCreditsTotal)})</>
+              ) : (
+                <>All credits & revenue deposited to {masterAccountName}</>
+              )}
+            </p>
           </div>
-          <div className="p-3 bg-emerald-100 rounded-xl text-emerald-700">
+          <div className="p-3 bg-emerald-100 rounded-xl text-emerald-700 relative z-10">
             <TrendingUp className="w-5 h-5" />
           </div>
         </div>
 
         {/* Total Debits */}
-        <div className="bg-rose-50/60 border border-rose-100 rounded-xl p-4 flex items-center justify-between">
-          <div>
-            <p className="text-[11px] font-semibold text-rose-800 uppercase tracking-wider">
-              Total Debits ({summaryTotals.totalDebitsCount})
-            </p>
+        <div className="bg-rose-50/60 border border-rose-100 rounded-xl p-4 flex items-center justify-between relative overflow-hidden">
+          <div className="relative z-10">
+            <div className="flex items-center gap-1.5 mb-0.5">
+              <p className="text-[11px] font-semibold text-rose-800 uppercase tracking-wider">
+                Total Debits ({summaryTotals.totalDebitsCount})
+              </p>
+              {accountScope === 'master' && (
+                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-rose-100 text-rose-800 border border-rose-200">
+                  Master Outflow
+                </span>
+              )}
+            </div>
             <h4 className="text-xl font-bold text-rose-700 mt-0.5">
               -{formatCurrency(summaryTotals.totalDebits)}
             </h4>
-            <p className="text-[11px] text-rose-600 mt-0.5">Expenses, fees & charges</p>
+            <p className="text-[11px] text-rose-600 mt-0.5">
+              {accountScope === 'master'
+                ? `Disbursements & expenses from ${masterAccountName}`
+                : 'Student ledger fees & assessed charges'}
+            </p>
           </div>
-          <div className="p-3 bg-rose-100 rounded-xl text-rose-700">
+          <div className="p-3 bg-rose-100 rounded-xl text-rose-700 relative z-10">
             <TrendingDown className="w-5 h-5" />
           </div>
         </div>
 
         {/* Net Cash Flow */}
         <div
-          className={`border rounded-xl p-4 flex items-center justify-between ${
+          className={`border rounded-xl p-4 flex items-center justify-between relative overflow-hidden ${
             summaryTotals.net >= 0
               ? 'bg-blue-50/60 border-blue-100 text-blue-900'
               : 'bg-amber-50/60 border-amber-100 text-amber-900'
           }`}
         >
-          <div>
+          <div className="relative z-10">
             <p
               className={`text-[11px] font-semibold uppercase tracking-wider ${
                 summaryTotals.net >= 0 ? 'text-blue-800' : 'text-amber-800'
@@ -518,11 +796,11 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
                 summaryTotals.net >= 0 ? 'text-blue-600' : 'text-amber-600'
               }`}
             >
-              {summaryTotals.net >= 0 ? 'Positive net margin' : 'Net deficit'}
+              {summaryTotals.net >= 0 ? 'Positive net margin' : 'Net deficit'} • {rangeLabel}
             </p>
           </div>
           <div
-            className={`p-3 rounded-xl ${
+            className={`p-3 rounded-xl relative z-10 ${
               summaryTotals.net >= 0
                 ? 'bg-blue-100 text-blue-700'
                 : 'bg-amber-100 text-amber-700'
@@ -574,7 +852,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
               <Area
                 type="monotone"
                 dataKey="credits"
-                name="Credits (Income)"
+                name={accountScope === 'master' ? `${masterAccountName} Credits` : 'Student Ledger Credits'}
                 stroke="#10b981"
                 strokeWidth={2.5}
                 fillOpacity={1}
@@ -583,7 +861,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
               <Area
                 type="monotone"
                 dataKey="debits"
-                name="Debits (Expenses)"
+                name={accountScope === 'master' ? `${masterAccountName} Debits` : 'Student Ledger Charges'}
                 stroke="#f43f5e"
                 strokeWidth={2.5}
                 fillOpacity={1}
@@ -621,7 +899,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
               />
               <Bar
                 dataKey="credits"
-                name="Credits (Income)"
+                name={accountScope === 'master' ? `${masterAccountName} Credits` : 'Student Ledger Credits'}
                 fill="#10b981"
                 stackId={chartType === 'stacked' ? 'a' : undefined}
                 radius={chartType === 'stacked' ? [0, 0, 0, 0] : [4, 4, 0, 0]}
@@ -629,7 +907,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
               />
               <Bar
                 dataKey="debits"
-                name="Debits (Expenses)"
+                name={accountScope === 'master' ? `${masterAccountName} Debits` : 'Student Ledger Charges'}
                 fill="#f43f5e"
                 stackId={chartType === 'stacked' ? 'a' : undefined}
                 radius={chartType === 'stacked' ? [4, 4, 0, 0] : [4, 4, 0, 0]}
@@ -693,7 +971,9 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
               </tbody>
               <tfoot className="bg-slate-50 font-bold border-t border-slate-200 text-slate-800">
                 <tr>
-                  <td className="px-4 py-2.5">FY Total</td>
+                  <td className="px-4 py-2.5">
+                    Total ({rangeLabel})
+                  </td>
                   <td className="px-4 py-2.5 text-right text-emerald-700">
                     +{formatCurrency(summaryTotals.totalCredits)}
                   </td>
