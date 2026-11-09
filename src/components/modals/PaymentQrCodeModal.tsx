@@ -11,6 +11,7 @@ import {
   AlertCircle,
   User as UserIcon,
   Sparkles,
+  CreditCard,
 } from 'lucide-react';
 import { User, Student, SiteSettings } from '../../types/ledger';
 import { formatCurrency } from '../../utils/formatters';
@@ -30,6 +31,7 @@ interface PaymentQrCodeModalProps {
   siteSettings: SiteSettings;
   isAdmin?: boolean;
   onNavigateToSettings?: () => void;
+  onPaySquare?: (studentId?: string | null) => void;
 }
 
 export const PaymentQrCodeModal: React.FC<PaymentQrCodeModalProps> = ({
@@ -40,6 +42,7 @@ export const PaymentQrCodeModal: React.FC<PaymentQrCodeModalProps> = ({
   siteSettings,
   isAdmin = false,
   onNavigateToSettings,
+  onPaySquare,
 }) => {
   const students = useMemo(() => user.students || [], [user.students]);
 
@@ -66,15 +69,24 @@ export const PaymentQrCodeModal: React.FC<PaymentQrCodeModalProps> = ({
 
   const activeBalance = activeStudent?.balance !== undefined ? activeStudent.balance : user.balance;
 
+  const isSquare = siteSettings.paymentMethod === 'square';
+  const isPaymentConfigured = isSquare
+    ? !!siteSettings.squareApplicationId && !!siteSettings.squareLocationId
+    : !!siteSettings.paymentUrl;
+
   // Resolve target payment URL
   const paymentUrl = useMemo(() => {
+    if (isSquare) {
+      const studentParam = activeStudent?.id ? `&studentId=${encodeURIComponent(activeStudent.id)}` : '';
+      return `${window.location.origin}/?pay=square${studentParam}&userId=${encodeURIComponent(user.id)}`;
+    }
     return resolvePaymentUrl(
       siteSettings.paymentUrl || '',
       activeStudent ? { id: activeStudent.id, name: activeStudent.name } : null,
       activeBalance,
       { id: user.id, name: user.name }
     );
-  }, [siteSettings.paymentUrl, activeStudent, activeBalance, user]);
+  }, [siteSettings.paymentUrl, isSquare, activeStudent, activeBalance, user]);
 
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
@@ -250,15 +262,19 @@ export const PaymentQrCodeModal: React.FC<PaymentQrCodeModalProps> = ({
             </div>
           </div>
 
-          {/* Missing Payment URL Warning */}
-          {!siteSettings.paymentUrl ? (
+          {/* Missing Payment URL / Square Credentials Warning */}
+          {!isPaymentConfigured ? (
             <div className="p-4 bg-amber-50 rounded-2xl border border-amber-200 text-amber-900 space-y-2 text-xs">
               <div className="flex items-start gap-2.5">
                 <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                 <div>
-                  <h4 className="font-bold text-amber-900">Payment Link Not Configured</h4>
+                  <h4 className="font-bold text-amber-900">
+                    {isSquare ? 'Square Payments API Not Configured' : 'Payment Link Not Configured'}
+                  </h4>
                   <p className="text-amber-800 text-[11px] mt-0.5 leading-relaxed">
-                    The online payment URL has not been set yet. An administrator or treasurer needs to configure the payment link (e.g. PayPal, Square, SchoolPay, Stripe) in Settings.
+                    {isSquare
+                      ? 'Square Application ID and Location ID have not been supplied in Settings yet. An administrator or treasurer needs to configure them.'
+                      : 'The online payment URL has not been set yet. An administrator or treasurer needs to configure the payment link (e.g. PayPal, Square, SchoolPay, Stripe) in Settings.'}
                   </p>
                 </div>
               </div>
@@ -272,7 +288,7 @@ export const PaymentQrCodeModal: React.FC<PaymentQrCodeModalProps> = ({
                     }}
                     className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded-xl text-xs transition-colors flex items-center gap-1.5"
                   >
-                    <span>Go to Settings to Configure URL</span>
+                    <span>Go to Settings to Configure {isSquare ? 'Square' : 'Payment URL'}</span>
                   </button>
                 </div>
               )}
@@ -310,17 +326,36 @@ export const PaymentQrCodeModal: React.FC<PaymentQrCodeModalProps> = ({
                     <span>Point phone camera at QR code to pay directly</span>
                   </p>
                   <p className="text-2xs text-slate-500 mt-0.5 max-w-xs">
-                    Parents can scan this code with standard iOS Camera or Android Camera to open the payment portal without typing URLs.
+                    {isSquare
+                      ? 'Opens the in-app Square payment form prefilled with student details and payment memo capture.'
+                      : 'Parents can scan this code with standard iOS Camera or Android Camera to open the payment portal without typing URLs.'}
                   </p>
                 </div>
+
+                {/* If Square is enabled and onPaySquare callback provided, show instant Pay button */}
+                {isSquare && onPaySquare && (
+                  <div className="mt-3.5 w-full max-w-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onPaySquare(activeStudent?.id || null);
+                      }}
+                      className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-xs transition-colors"
+                    >
+                      <CreditCard className="w-4 h-4" />
+                      <span>Pay Online with Square Now</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Direct Link Preview & Copy */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-2xs text-slate-500 font-semibold px-1">
-                  <span>Direct Configured Payment URL</span>
+                  <span>{isSquare ? 'In-App Square Payment Link' : 'Direct Configured Payment URL'}</span>
                   <span className="text-emerald-700 font-bold flex items-center gap-1">
-                    Direct Link Active
+                    {isSquare ? 'Square API Active' : 'Direct Link Active'}
                   </span>
                 </div>
                 <div className="flex items-center gap-2 p-2.5 bg-slate-50 rounded-2xl border border-slate-200">

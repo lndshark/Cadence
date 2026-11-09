@@ -19,6 +19,13 @@ import {
   ExternalLink,
   Calendar,
   GraduationCap,
+  CreditCard,
+  Lock,
+  ShieldCheck,
+  Key,
+  RefreshCw,
+  AlertCircle,
+  CheckCircle2,
 } from 'lucide-react';
 import { SiteSettings, User } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -26,8 +33,10 @@ import {
   apiSendEmail,
   apiUploadLogo,
   apiRemoveLogo,
+  apiTestSquareConnection,
+  apiTestCalendarFeed,
 } from '../services/api';
-import { THEME_PALETTES } from './ThemeStyles';
+import { THEME_PALETTES, THEME_STYLES, ThemeStyleId } from './ThemeStyles';
 import { BackupRestoreManager } from './BackupRestoreManager';
 import { generateQrCodeDataUrl } from '../utils/qrcode';
 import { getSchoolYearInfo } from '../utils/schoolYear';
@@ -53,6 +62,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [paymentQrPreview, setPaymentQrPreview] = useState<string>('');
 
+  // Square Settings State
+  const [testingSquare, setTestingSquare] = useState(false);
+  const [squareStatus, setSquareStatus] = useState<{
+    success: boolean;
+    message: string;
+    merchantName?: string;
+    locationName?: string;
+  } | null>(null);
+  const [showSquareToken, setShowSquareToken] = useState(false);
+
+  // External Calendar Feed State
+  const [testingCalendarFeed, setTestingCalendarFeed] = useState(false);
+  const [calendarFeedStatus, setCalendarFeedStatus] = useState<{
+    success: boolean;
+    message: string;
+    calendarName?: string;
+    totalCount?: number;
+  } | null>(null);
+  const [showCalendarGuide, setShowCalendarGuide] = useState(false);
+
   const schoolYearInfo = getSchoolYearInfo(formData.schoolYearStart || '08-01');
 
   useEffect(() => {
@@ -61,11 +90,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   useEffect(() => {
     let active = true;
-    if (!formData.paymentUrl?.trim()) {
+    const isSquare = formData.paymentMethod === 'square';
+    const targetUrl = isSquare
+      ? `${window.location.origin}/?pay=square`
+      : (formData.paymentUrl || '').trim();
+
+    if (!targetUrl) {
       setPaymentQrPreview('');
       return;
     }
-    generateQrCodeDataUrl(formData.paymentUrl.trim(), { width: 180, margin: 1 })
+    generateQrCodeDataUrl(targetUrl, { width: 180, margin: 1 })
       .then(url => {
         if (active) setPaymentQrPreview(url);
       })
@@ -75,7 +109,100 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return () => {
       active = false;
     };
-  }, [formData.paymentUrl]);
+  }, [formData.paymentUrl, formData.paymentMethod]);
+
+  const handleTestSquareConnection = async () => {
+    if (!formData.squareAccessToken?.trim() || !formData.squareLocationId?.trim()) {
+      onShowToast('Please provide both Square Access Token and Location ID to test.', 'error');
+      return;
+    }
+    setTestingSquare(true);
+    setSquareStatus(null);
+    try {
+      const res = await apiTestSquareConnection({
+        squareAccessToken: formData.squareAccessToken.trim(),
+        squareLocationId: formData.squareLocationId.trim(),
+        squareEnvironment: formData.squareEnvironment || 'sandbox',
+      });
+      setSquareStatus({
+        success: true,
+        message: res.message,
+        merchantName: res.merchantName,
+        locationName: res.locationName,
+      });
+      onShowToast('Square connection verified successfully!', 'success');
+    } catch (err: any) {
+      setSquareStatus({
+        success: false,
+        message: err.message || 'Square connection test failed.',
+      });
+      onShowToast(err.message || 'Square connection test failed.', 'error');
+    } finally {
+      setTestingSquare(false);
+    }
+  };
+
+  const handleFillSandboxSample = () => {
+    setFormData(prev => ({
+      ...prev,
+      paymentMethod: 'square',
+      squareEnvironment: 'sandbox',
+      squareApplicationId: 'sandbox-sq0idb-demo-app-12345',
+      squareAccessToken: 'sandbox-sq0atp-demo-access-token-98765',
+      squareLocationId: 'L_SANDBOX_DEMO_CAMPUS',
+      squareCurrency: 'USD',
+    }));
+    onShowToast('Loaded sample Square sandbox credentials.', 'info');
+  };
+
+  const handleTestCalendarFeed = async () => {
+    if (!formData.calendarFeedUrl?.trim()) {
+      onShowToast('Please provide a calendar feed URL to test.', 'error');
+      return;
+    }
+    setTestingCalendarFeed(true);
+    setCalendarFeedStatus(null);
+    try {
+      const res = await apiTestCalendarFeed(formData.calendarFeedUrl.trim());
+      setCalendarFeedStatus({
+        success: true,
+        message: res.message || 'Calendar feed verified successfully!',
+        calendarName: res.calendarName,
+        totalCount: res.totalCount,
+      });
+      if (res.calendarName && !formData.calendarName?.trim()) {
+        setFormData(prev => ({ ...prev, calendarName: res.calendarName }));
+      }
+      onShowToast(`Feed verified! Found ${res.totalCount ?? 0} events.`, 'success');
+    } catch (err: any) {
+      setCalendarFeedStatus({
+        success: false,
+        message: err.message || 'Failed to connect to calendar feed.',
+      });
+      onShowToast(err.message || 'Failed to connect to calendar feed.', 'error');
+    } finally {
+      setTestingCalendarFeed(false);
+    }
+  };
+
+  const handleFillSampleCalendarFeed = () => {
+    setFormData(prev => ({
+      ...prev,
+      calendarFeedUrl: 'https://calendar.google.com/calendar/ical/en.usa%23holiday%40group.v.calendar.google.com/public/basic.ics',
+      calendarName: prev.calendarName || 'School & District Calendar',
+    }));
+    onShowToast('Loaded sample public calendar feed URL.', 'info');
+  };
+
+  const handleClearCalendarFeed = () => {
+    setFormData(prev => ({
+      ...prev,
+      calendarFeedUrl: '',
+      calendarName: '',
+    }));
+    setCalendarFeedStatus(null);
+    onShowToast('Cleared calendar feed. Save Settings to remove from sidebar.', 'info');
+  };
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -109,6 +236,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     } catch (err: any) {
       onShowToast(`Failed to remove logo: ${err.message}`, 'error');
     }
+  };
+
+  const handleThemeStyleChange = async (styleId: ThemeStyleId) => {
+    const config = THEME_STYLES[styleId];
+    const newSettings: Partial<SiteSettings> = {
+      themeStyle: styleId,
+    };
+
+    // Apply native signature font & accent when switching preset
+    if (styleId === 'google') {
+      newSettings.colorTheme = 'googleBlue';
+      newSettings.titleFont = "'Roboto', sans-serif";
+    } else if (styleId === 'apple') {
+      newSettings.colorTheme = 'appleBlue';
+      newSettings.titleFont = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif";
+    } else {
+      newSettings.colorTheme = 'blue';
+      newSettings.titleFont = 'Inter';
+    }
+
+    setFormData(prev => ({ ...prev, ...newSettings }));
+    await onSaveSettings(newSettings);
+    onShowToast(`Visual Theme changed to ${config.name}!`, 'success');
   };
 
   const handleThemeChange = async (newTheme: string) => {
@@ -176,11 +326,168 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
         <form onSubmit={handleSubmit} className="space-y-6">
           {/* General Branding */}
-          <div className="space-y-4">
-            <h3 className="font-bold text-sm text-slate-800 border-b border-slate-100 pb-2">
-              Branding & Display
-            </h3>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="space-y-5">
+            <div className="border-b border-slate-100 pb-2">
+              <h3 className="font-bold text-sm text-slate-800 flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-indigo-600" />
+                <span>Visual Theme & Design System</span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Completely transforms the visual styling, card geometry, typography, and navigation aesthetic across the application without breaking any layout or financial features.
+              </p>
+            </div>
+
+            {/* 3 Theme Presets Cards: Classic, Google, Apple */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+              {(Object.keys(THEME_STYLES) as ThemeStyleId[]).map(styleId => {
+                const config = THEME_STYLES[styleId];
+                const isSelected = (formData.themeStyle || 'classic') === styleId;
+
+                return (
+                  <button
+                    type="button"
+                    key={styleId}
+                    onClick={() => handleThemeStyleChange(styleId)}
+                    className={`relative p-4 rounded-2xl border text-left transition-all flex flex-col justify-between group ${
+                      isSelected
+                        ? 'bg-white border-indigo-600 ring-2 ring-indigo-500/20 shadow-md'
+                        : 'bg-slate-50/70 hover:bg-white border-slate-200/80 hover:border-slate-300 hover:shadow-xs'
+                    }`}
+                  >
+                    <div>
+                      {/* Top Header of Card: Title & Badge */}
+                      <div className="flex items-start justify-between gap-2 mb-2.5">
+                        <div>
+                          <div className="text-sm font-bold text-slate-900 group-hover:text-indigo-600 transition-colors flex items-center gap-1.5">
+                            <span>{config.name}</span>
+                          </div>
+                          <span className="text-[10px] font-semibold text-slate-500 block">
+                            {config.badge}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center">
+                          {isSelected ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-white bg-indigo-600 px-2 py-0.5 rounded-full shadow-2xs">
+                              <Check className="w-3 h-3" />
+                              <span>Active</span>
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-slate-400 group-hover:text-indigo-600 font-semibold px-2 py-0.5 rounded-full bg-white border border-slate-200">
+                              Select
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Visual Mockup Box */}
+                      <div className="p-2.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs mb-3 space-y-1.5 overflow-hidden">
+                        {/* Mockup Header Simulation */}
+                        {styleId === 'google' ? (
+                          <div className="flex items-center justify-between pb-1.5 border-b border-slate-100">
+                            <div className="flex items-center gap-1">
+                              <div className="h-1 w-8 rounded-full flex overflow-hidden">
+                                <div className="w-1/4 bg-[#1a73e8]"></div>
+                                <div className="w-1/4 bg-[#ea4335]"></div>
+                                <div className="w-1/4 bg-[#fbbc04]"></div>
+                                <div className="w-1/4 bg-[#34a853]"></div>
+                              </div>
+                              <span className="text-[9px] font-medium text-slate-700">Workspace</span>
+                            </div>
+                            <span className="text-[8px] bg-[#c2e7ff] text-[#001d35] font-bold px-1.5 py-0.2 rounded-full">
+                              M3 Pill
+                            </span>
+                          </div>
+                        ) : styleId === 'apple' ? (
+                          <div className="flex items-center justify-between pb-1.5 border-b border-slate-100">
+                            <div className="flex items-center gap-1">
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#ff5f56]"></span>
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#ffbd2e]"></span>
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#27c93f]"></span>
+                            </div>
+                            <span className="text-[8px] text-slate-600 font-medium">macOS Glass</span>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between pb-1.5 border-b border-slate-100">
+                            <span className="text-[9px] font-bold text-slate-800">Pro Ledger</span>
+                            <span className="text-[8px] bg-slate-900 text-white font-semibold px-1.5 py-0.2 rounded">
+                              Navy
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Miniature layout preview */}
+                        <div className="flex gap-1.5 h-10">
+                          {/* Mini sidebar */}
+                          <div
+                            className={`w-1/3 rounded-lg p-1 flex flex-col justify-between ${
+                              styleId === 'google'
+                                ? 'bg-[#f0f4f9] border border-[#e0e2ec]'
+                                : styleId === 'apple'
+                                ? 'bg-[#f5f5f7] border border-slate-200'
+                                : 'bg-slate-900 text-white'
+                            }`}
+                          >
+                            <div
+                              className={`h-2 rounded-full w-full ${
+                                styleId === 'google'
+                                  ? 'bg-[#c2e7ff]'
+                                  : styleId === 'apple'
+                                  ? 'bg-[#0071e3]'
+                                  : 'bg-blue-600'
+                              }`}
+                            ></div>
+                            <div className="h-1.5 rounded-full bg-slate-200/50 w-2/3"></div>
+                          </div>
+
+                          {/* Mini card */}
+                          <div
+                            className={`flex-1 rounded-lg p-1.5 flex flex-col justify-between ${
+                              styleId === 'google'
+                                ? 'bg-white border border-[#e0e2ec] shadow-2xs rounded-xl'
+                                : styleId === 'apple'
+                                ? 'bg-white border border-slate-100 shadow-2xs rounded-xl'
+                                : 'bg-white border border-slate-200'
+                            }`}
+                          >
+                            <div className="h-2 rounded bg-slate-100 w-1/2"></div>
+                            <div
+                              className={`h-2.5 rounded-full w-3/4 ${
+                                styleId === 'google'
+                                  ? 'bg-[#1a73e8]'
+                                  : styleId === 'apple'
+                                  ? 'bg-[#0071e3]'
+                                  : 'bg-blue-600'
+                              }`}
+                            ></div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <p className="text-[11px] text-slate-600 leading-relaxed mb-3">
+                        {config.description}
+                      </p>
+                    </div>
+
+                    {/* Color Dots */}
+                    <div className="flex items-center gap-1.5 pt-2 border-t border-slate-200/60">
+                      <span className="text-[10px] text-slate-400 font-medium mr-1">Palette:</span>
+                      {config.brandColors.map((hex, i) => (
+                        <span
+                          key={i}
+                          className="w-3 h-3 rounded-full border border-slate-200 shrink-0 shadow-2xs"
+                          style={{ backgroundColor: hex }}
+                          title={hex}
+                        />
+                      ))}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Title, Font & Accent Theme Selectors */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   System Title
@@ -203,8 +510,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onChange={e => handleFontChange(e.target.value)}
                   className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none bg-white cursor-pointer"
                 >
-                  <option value="Inter">Inter (Default Clean)</option>
-                  <option value="'Roboto', sans-serif">Roboto</option>
+                  <option value="Inter">Inter (Clean Modern)</option>
+                  <option value="'Roboto', sans-serif">Roboto (Google Standard)</option>
+                  <option value="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif">
+                    SF Pro / Apple System
+                  </option>
                   <option value="'Playfair Display', serif">Playfair Display (Serif)</option>
                   <option value="'Montserrat', sans-serif">Montserrat</option>
                   <option value="'Merriweather', serif">Merriweather</option>
@@ -220,7 +530,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onChange={e => handleThemeChange(e.target.value)}
                   className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none bg-white cursor-pointer font-medium"
                 >
-                  <option value="blue">Sapphire Blue (Default)</option>
+                  <option value="blue">Sapphire Blue (Classic Default)</option>
+                  <option value="googleBlue">Google Blue (#1a73e8)</option>
+                  <option value="appleBlue">Apple System Blue (#0071e3)</option>
                   <option value="emerald">Emerald Forest</option>
                   <option value="indigo">Royal Indigo</option>
                   <option value="rose">Crimson Rose</option>
@@ -235,7 +547,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <label className="block text-xs font-semibold text-slate-700">
                 Quick Theme Palettes (Click to switch accent instantly):
               </label>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2">
                 {Object.values(THEME_PALETTES).map(palette => {
                   const isSelected = (formData.colorTheme || 'blue') === palette.name;
                   return (
@@ -243,17 +555,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="button"
                       key={palette.name}
                       onClick={() => handleThemeChange(palette.name)}
-                      className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold border transition-all text-left ${
+                      className={`flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold border transition-all text-left ${
                         isSelected
                           ? 'bg-white shadow-xs border-slate-400 ring-2 ring-offset-1 ring-slate-800'
                           : 'bg-white/80 hover:bg-white border-slate-200 text-slate-700'
                       }`}
                     >
                       <span
-                        className="w-4 h-4 rounded-full shrink-0 shadow-xs"
+                        className="w-3.5 h-3.5 rounded-full shrink-0 shadow-xs"
                         style={{ backgroundColor: palette.primary }}
                       />
-                      <span className="truncate text-[11px]">{palette.label}</span>
+                      <span className="truncate text-[10px]">{palette.label}</span>
                     </button>
                   );
                 })}
@@ -318,58 +630,318 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            {/* Online Payment Link & QR Code */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
-                <span className="flex items-center gap-1.5">
-                  <QrCode className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>Online Payment Link URL (QR Code Source)</span>
-                </span>
-                {formData.paymentUrl && (
-                  <span className="text-[10px] text-emerald-600 font-bold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                    QR Generated
-                  </span>
-                )}
-              </label>
-              <input
-                type="url"
-                placeholder="https://paypal.me/... or https://square.link/..."
-                value={formData.paymentUrl || ''}
-                onChange={e => setFormData({ ...formData, paymentUrl: e.target.value })}
-                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-              <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-                A high-resolution QR code is automatically generated for each student account linking directly to this payment portal so parents can scan with their phone camera to pay.
-              </p>
-
-              {/* Live QR Code Preview Card */}
-              {paymentQrPreview && (
-                <div className="mt-2.5 p-3 bg-indigo-50/70 border border-indigo-200 rounded-2xl flex items-center gap-3 animate-in fade-in">
-                  <div className="p-1.5 bg-white rounded-xl shadow-2xs border border-indigo-100 shrink-0">
-                    <img
-                      src={paymentQrPreview}
-                      alt="Payment QR Code Preview"
-                      className="w-14 h-14 object-contain"
-                    />
+            {/* Online Payment Method & Gateway Configuration */}
+            <div className="bg-slate-50/80 rounded-2xl p-5 border border-slate-200 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="p-2 bg-indigo-100 text-indigo-700 rounded-xl">
+                    <CreditCard className="w-5 h-5" />
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
-                      <span>Live Student QR Code Preview</span>
-                    </div>
-                    <p className="text-[11px] text-indigo-800/80 truncate mt-0.5">
-                      {formData.paymentUrl}
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                      <span>Online Payment Options</span>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        formData.paymentMethod === 'square'
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          : 'bg-blue-100 text-blue-800 border border-blue-200'
+                      }`}>
+                        {formData.paymentMethod === 'square' ? 'Square API Active' : 'Payment Link'}
+                      </span>
+                    </h4>
+                    <p className="text-xs text-slate-500">
+                      Configure how parents and students pay online via links, QR codes, or integrated Square checkout.
                     </p>
                   </div>
-                  <a
-                    href={formData.paymentUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-2xs font-semibold shrink-0 flex items-center gap-1 transition-colors"
-                    title="Test URL in new tab"
+                </div>
+
+                {/* Method Selector Tabs */}
+                <div className="inline-flex rounded-xl bg-slate-200/70 p-1 border border-slate-300/50 self-start sm:self-auto">
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, paymentMethod: 'url' })}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 transition-all ${
+                      formData.paymentMethod !== 'square'
+                        ? 'bg-white text-slate-800 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
                   >
-                    <span>Test Link</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Payment Link</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, paymentMethod: 'square' })}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 transition-all ${
+                      formData.paymentMethod === 'square'
+                        ? 'bg-white text-indigo-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    <span>Square Payments API</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* METHOD 1: SQUARE PAYMENTS API */}
+              {formData.paymentMethod === 'square' ? (
+                <div className="space-y-4 pt-1 animate-in fade-in">
+                  <div className="p-3.5 bg-indigo-50/70 border border-indigo-200 rounded-2xl flex items-start gap-3">
+                    <ShieldCheck className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
+                    <div className="text-xs text-indigo-900 space-y-1">
+                      <p className="font-bold">
+                        Square Payments API Integration
+                      </p>
+                      <p className="text-[11px] text-indigo-800/80 leading-relaxed">
+                        Parents pay directly inside the app without leaving for third-party websites. The payment form captures the <strong>Student Name</strong> and <strong>Description of Payment</strong> so you (the treasurer) can automatically and accurately credit transactions to the student's ledger.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Square Credentials Grid */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Square Environment */}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Square Environment
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setFormData({ ...formData, squareEnvironment: 'sandbox' })}
+                          className={`py-2 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                            (formData.squareEnvironment || 'sandbox') === 'sandbox'
+                              ? 'bg-amber-50 border-amber-300 text-amber-800 ring-2 ring-amber-400/20'
+                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span>Sandbox (Testing)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFormData({ ...formData, squareEnvironment: 'production' })}
+                          className={`py-2 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                            formData.squareEnvironment === 'production'
+                              ? 'bg-emerald-50 border-emerald-300 text-emerald-800 ring-2 ring-emerald-400/20'
+                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span>Production (Live)</span>
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        Use Sandbox for testing with test cards before accepting live funds.
+                      </p>
+                    </div>
+
+                    {/* Square Currency */}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Currency
+                      </label>
+                      <select
+                        value={formData.squareCurrency || 'USD'}
+                        onChange={e => setFormData({ ...formData, squareCurrency: e.target.value })}
+                        className="w-full px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-xs font-medium text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="USD">USD ($) - United States Dollar</option>
+                        <option value="CAD">CAD (C$) - Canadian Dollar</option>
+                        <option value="GBP">GBP (£) - British Pound</option>
+                        <option value="AUD">AUD (A$) - Australian Dollar</option>
+                        <option value="EUR">EUR (€) - Euro</option>
+                      </select>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        Must match your Square merchant account deposit currency.
+                      </p>
+                    </div>
+
+                    {/* Square Application ID */}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Square Application ID
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. sandbox-sq0idb-..."
+                        value={formData.squareApplicationId || ''}
+                        onChange={e => setFormData({ ...formData, squareApplicationId: e.target.value.trim() })}
+                        className="w-full px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-xs font-mono text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        Found in Square Developer Portal under your application credentials.
+                      </p>
+                    </div>
+
+                    {/* Square Location ID */}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Square Location ID
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. LXXXXXXXXXXXX"
+                        value={formData.squareLocationId || ''}
+                        onChange={e => setFormData({ ...formData, squareLocationId: e.target.value.trim() })}
+                        className="w-full px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-xs font-mono text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        Location ID of the specific business or booster club account location.
+                      </p>
+                    </div>
+
+                    {/* Square Access Token */}
+                    <div className="md:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
+                        <span>Square Access Token</span>
+                        <button
+                          type="button"
+                          onClick={() => setShowSquareToken(!showSquareToken)}
+                          className="text-[11px] text-indigo-600 hover:text-indigo-700 flex items-center gap-1 font-normal"
+                        >
+                          {showSquareToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          <span>{showSquareToken ? 'Hide Token' : 'Show Token'}</span>
+                        </button>
+                      </label>
+                      <input
+                        type={showSquareToken ? 'text' : 'password'}
+                        placeholder="e.g. sq0atp-... or EAAA..."
+                        value={formData.squareAccessToken || ''}
+                        onChange={e => setFormData({ ...formData, squareAccessToken: e.target.value.trim() })}
+                        className="w-full px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-xs font-mono text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        Your secret Square OAuth or Sandbox Access Token used to securely authorize charges.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Test Connection Button & Status */}
+                  <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleTestSquareConnection}
+                        disabled={testingSquare}
+                        className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs"
+                      >
+                        {testingSquare ? (
+                          <>
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            <span>Verifying Connection...</span>
+                          </>
+                        ) : (
+                          <>
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>Test Square Connection</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleFillSandboxSample}
+                        className="px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold transition-colors"
+                        title="Fill sample sandbox credentials for quick local testing"
+                      >
+                        Sample Credentials
+                      </button>
+                    </div>
+
+                    {squareStatus && (
+                      <div className={`px-3 py-1.5 rounded-xl border text-xs flex items-center gap-2 ${
+                        squareStatus.success
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-rose-50 border-rose-200 text-rose-800'
+                      }`}>
+                        {squareStatus.success ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        ) : (
+                          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                        )}
+                        <span>{squareStatus.message}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Live QR Code Preview for Square Payment Form */}
+                  {paymentQrPreview && (
+                    <div className="mt-2 p-3 bg-white border border-slate-200 rounded-2xl flex items-center gap-3">
+                      <div className="p-1.5 bg-slate-50 rounded-xl shadow-2xs border border-slate-100 shrink-0">
+                        <img
+                          src={paymentQrPreview}
+                          alt="Square Online Payment QR Code"
+                          className="w-14 h-14 object-contain"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                          <QrCode className="w-3.5 h-3.5 text-indigo-600" />
+                          <span>Student Payment QR Code (Square Payments API)</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                          Links directly to in-app payment form: {window.location.origin}/?pay=square
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                /* METHOD 2: PAYMENT LINK (EXTERNAL URL) */
+                <div className="space-y-3 pt-1 animate-in fade-in">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5">
+                        <QrCode className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Online Payment Link URL (QR Code Source)</span>
+                      </span>
+                      {formData.paymentUrl && (
+                        <span className="text-[10px] text-emerald-600 font-bold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                          QR Generated
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="url"
+                      placeholder="https://paypal.me/... or https://square.link/..."
+                      value={formData.paymentUrl || ''}
+                      onChange={e => setFormData({ ...formData, paymentUrl: e.target.value })}
+                      className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                    />
+                    <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                      A high-resolution QR code is automatically generated for each student account linking directly to this payment portal so parents can scan with their phone camera to pay.
+                    </p>
+                  </div>
+
+                  {/* Live QR Code Preview Card */}
+                  {paymentQrPreview && (
+                    <div className="mt-2.5 p-3 bg-indigo-50/70 border border-indigo-200 rounded-2xl flex items-center gap-3 animate-in fade-in">
+                      <div className="p-1.5 bg-white rounded-xl shadow-2xs border border-indigo-100 shrink-0">
+                        <img
+                          src={paymentQrPreview}
+                          alt="Payment QR Code Preview"
+                          className="w-14 h-14 object-contain"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                          <span>Live Student QR Code Preview</span>
+                        </div>
+                        <p className="text-[11px] text-indigo-800/80 truncate mt-0.5">
+                          {formData.paymentUrl}
+                        </p>
+                      </div>
+                      <a
+                        href={formData.paymentUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-2xs font-semibold shrink-0 flex items-center gap-1 transition-colors"
+                        title="Test URL in new tab"
+                      >
+                        <span>Test Link</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -474,6 +1046,194 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </button>
                   )}
                 </div>
+              </div>
+            </div>
+
+            {/* External Calendar Feed Card (Microsoft 365 & Google Calendar) */}
+            <div className="bg-slate-50/80 rounded-2xl p-5 border border-slate-200 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="p-2 bg-indigo-100 text-indigo-700 rounded-xl">
+                    <Calendar className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
+                      <span>External Calendar Feed (Microsoft 365 / Google Calendar)</span>
+                      {formData.calendarFeedUrl?.trim() ? (
+                        <span className="text-[10px] bg-emerald-100 text-emerald-700 font-semibold px-2 py-0.5 rounded-full">
+                          Sidebar Link Active
+                        </span>
+                      ) : (
+                        <span className="text-[10px] bg-slate-200 text-slate-600 font-semibold px-2 py-0.5 rounded-full">
+                          Not Configured
+                        </span>
+                      )}
+                    </h4>
+                    <p className="text-xs text-slate-500">
+                      Sync club or school events from Microsoft 365 or Google Calendar. The Calendar link appears in the sidebar only when a feed is configured.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowCalendarGuide(!showCalendarGuide)}
+                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 self-start sm:self-auto"
+                >
+                  <span>{showCalendarGuide ? 'Hide Instructions' : 'How to get feed URL'}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              </div>
+
+              {/* Instructions Callout */}
+              {showCalendarGuide && (
+                <div className="p-4 bg-white rounded-xl border border-indigo-200/80 shadow-2xs space-y-3 text-xs text-slate-700 animate-in fade-in">
+                  <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-indigo-600" />
+                    <span>How to retrieve your ICS / iCal Feed URL:</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Google Calendar Instructions */}
+                    <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1.5">
+                      <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                        <span className="w-4 h-4 rounded bg-blue-600 text-white text-[10px] flex items-center justify-center font-bold">G</span>
+                        <span>Google Calendar</span>
+                      </div>
+                      <ol className="list-decimal list-inside space-y-1 text-slate-600 text-[11px] leading-relaxed">
+                        <li>Open Google Calendar in your web browser.</li>
+                        <li>Hover over your calendar in the left panel, click <strong>⋮ (Options)</strong> &gt; <strong>Settings and sharing</strong>.</li>
+                        <li>Scroll down to <strong>Integrate calendar</strong>.</li>
+                        <li>Copy the <strong>"Public address in iCal format"</strong> or <strong>"Secret address in iCal format"</strong>.</li>
+                        <li>Paste that URL into the Calendar Feed URL input below.</li>
+                      </ol>
+                    </div>
+
+                    {/* Microsoft 365 Instructions */}
+                    <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1.5">
+                      <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                        <span className="w-4 h-4 rounded bg-sky-600 text-white text-[10px] flex items-center justify-center font-bold">O</span>
+                        <span>Microsoft 365 / Outlook Web</span>
+                      </div>
+                      <ol className="list-decimal list-inside space-y-1 text-slate-600 text-[11px] leading-relaxed">
+                        <li>Open Outlook on the web (outlook.office.com).</li>
+                        <li>Click the <strong>Settings (gear icon)</strong> &gt; <strong>Calendar</strong> &gt; <strong>Shared calendars</strong>.</li>
+                        <li>Under <strong>Publish a calendar</strong>, select the calendar and choose <em>"Can view all details"</em>.</li>
+                        <li>Click <strong>Publish</strong>, then click the <strong>ICS link</strong> and select <em>"Copy link"</em>.</li>
+                        <li>Paste the link into the Calendar Feed URL input below.</li>
+                      </ol>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Feed URL & Display Name inputs */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
+                    <span>Calendar Feed URL (iCal / .ics)</span>
+                    {formData.calendarFeedUrl?.trim() && (
+                      <span className="text-[10px] text-indigo-600 font-bold">
+                        {formData.calendarFeedUrl.startsWith('webcal://') ? 'webcal:// feed' : 'https:// feed'}
+                      </span>
+                    )}
+                  </label>
+                  <input
+                    type="url"
+                    placeholder="https://.../basic.ics or reachcalendar.ics or webcal://..."
+                    value={formData.calendarFeedUrl || ''}
+                    onChange={e => setFormData({ ...formData, calendarFeedUrl: e.target.value.trim() })}
+                    className="w-full px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-xs font-mono text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Accepts standard RFC 5545 iCalendar feeds from Microsoft 365, Outlook, Google Calendar, or Apple iCloud.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Calendar Display Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Band Calendar"
+                    value={formData.calendarName || ''}
+                    onChange={e => setFormData({ ...formData, calendarName: e.target.value })}
+                    className="w-full px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Custom title shown in header and sidebar tooltip.
+                  </p>
+                </div>
+              </div>
+
+              {/* Test Feed Connection & Sample Buttons */}
+              <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleTestCalendarFeed}
+                    disabled={testingCalendarFeed || !formData.calendarFeedUrl?.trim()}
+                    className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs"
+                  >
+                    {testingCalendarFeed ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>Fetching & Validating Feed...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Test & Preview Feed</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleFillSampleCalendarFeed}
+                    className="px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold transition-colors"
+                    title="Load public sample events feed"
+                  >
+                    Sample Feed
+                  </button>
+
+                  {formData.calendarFeedUrl && (
+                    <button
+                      type="button"
+                      onClick={handleClearCalendarFeed}
+                      className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-semibold transition-colors flex items-center gap-1"
+                      title="Clear feed and remove Calendar from sidebar"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Clear</span>
+                    </button>
+                  )}
+                </div>
+
+                {calendarFeedStatus && (
+                  <div
+                    className={`px-3 py-1.5 rounded-xl border text-xs flex items-center gap-2 ${
+                      calendarFeedStatus.success
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-rose-50 border-rose-200 text-rose-800'
+                    }`}
+                  >
+                    {calendarFeedStatus.success ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    )}
+                    <span>
+                      {calendarFeedStatus.message}
+                      {calendarFeedStatus.totalCount !== undefined && (
+                        <span className="font-bold ml-1">
+                          ({calendarFeedStatus.totalCount} events parsed)
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           </div>

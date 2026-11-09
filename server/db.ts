@@ -265,10 +265,19 @@ function initSchema(db: Database) {
     schoolYearStart: '08-01',
     titleFont: 'Inter',
     colorTheme: 'blue',
+    themeStyle: 'classic',
     paymentUrl: '',
+    paymentMethod: 'url',
+    squareApplicationId: '',
+    squareAccessToken: '',
+    squareLocationId: '',
+    squareEnvironment: 'sandbox',
+    squareCurrency: 'USD',
     masterAccountEnabled: '1',
     masterAccountName: 'Master Account',
-    csvExportDetailMode: 'detail'
+    csvExportDetailMode: 'detail',
+    calendarFeedUrl: '',
+    calendarName: ''
   };
 
   for (const [k, v] of Object.entries(defaultSettings)) {

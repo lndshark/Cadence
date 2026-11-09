@@ -62,7 +62,14 @@ export interface SiteSettings {
   logo?: string | null;
   titleFont: string;
   colorTheme: string;
+  themeStyle?: 'classic' | 'google' | 'apple';
   paymentUrl: string;
+  paymentMethod?: 'url' | 'square';
+  squareApplicationId?: string;
+  squareAccessToken?: string;
+  squareLocationId?: string;
+  squareEnvironment?: 'sandbox' | 'production';
+  squareCurrency?: string;
   smtpHost?: string;
   smtpPort?: string;
   smtpUser?: string;
@@ -71,6 +78,22 @@ export interface SiteSettings {
   masterAccountEnabled: boolean;
   masterAccountName: string;
   csvExportDetailMode?: 'detail' | 'summary';
+  calendarFeedUrl?: string;
+  calendarName?: string;
+}
+
+export interface CalendarEvent {
+  id: string;
+  uid: string;
+  title: string;
+  description: string;
+  location: string;
+  start: string; // ISO 8601
+  end: string;   // ISO 8601
+  isAllDay: boolean;
+  status: string;
+  url?: string;
+  isRecurring?: boolean;
 }
 
 export interface AuditLog {

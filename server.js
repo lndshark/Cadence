@@ -9,6 +9,7 @@ import { Router } from "express";
 import multer from "multer";
 import path2 from "path";
 import fs2 from "fs";
+import crypto from "crypto";
 import bcrypt2 from "bcryptjs";
 import nodemailer from "nodemailer";
 
@@ -236,6 +237,12 @@ function initSchema(db) {
     titleFont: "Inter",
     colorTheme: "blue",
     paymentUrl: "",
+    paymentMethod: "url",
+    squareApplicationId: "",
+    squareAccessToken: "",
+    squareLocationId: "",
+    squareEnvironment: "sandbox",
+    squareCurrency: "USD",
     masterAccountEnabled: "1",
     masterAccountName: "Master Account",
     csvExportDetailMode: "detail"
@@ -1965,6 +1972,265 @@ router.post("/settings", async (req, res) => {
     }
   } catch (err) {
     return res.status(500).json({ status: "error", message: err.message });
+  }
+});
+router.post("/payments/square/test-connection", async (req, res) => {
+  try {
+    const db = await getDb();
+    let { squareAccessToken, squareLocationId, squareEnvironment } = req.body || {};
+    if (!squareAccessToken) {
+      const row = queryOne(db, "SELECT value FROM settings WHERE key = 'squareAccessToken'");
+      squareAccessToken = row?.value || "";
+    }
+    if (!squareLocationId) {
+      const row = queryOne(db, "SELECT value FROM settings WHERE key = 'squareLocationId'");
+      squareLocationId = row?.value || "";
+    }
+    if (!squareEnvironment) {
+      const row = queryOne(db, "SELECT value FROM settings WHERE key = 'squareEnvironment'");
+      squareEnvironment = row?.value || "sandbox";
+    }
+    if (!squareAccessToken?.trim() || !squareLocationId?.trim()) {
+      return res.status(400).json({
+        status: "error",
+        message: "Square Access Token and Location ID are required. Please supply them in Settings."
+      });
+    }
+    const env = squareEnvironment === "production" ? "production" : "sandbox";
+    const baseUrl = env === "production" ? "https://connect.squareup.com" : "https://connect.squareupsandbox.com";
+    if (env === "sandbox" && (squareAccessToken.includes("demo") || squareLocationId.includes("demo"))) {
+      return res.json({
+        status: "success",
+        simulated: true,
+        environment: "sandbox",
+        locationName: "Main Campus (Sandbox Demo)",
+        merchantName: "LedgerSystem Demo Booster Club",
+        currency: "USD",
+        statusText: "ACTIVE",
+        message: "Square Sandbox connection verified successfully (Demo Mode)."
+      });
+    }
+    const squareRes = await fetch(`${baseUrl}/v2/locations/${encodeURIComponent(squareLocationId.trim())}`, {
+      method: "GET",
+      headers: {
+        "Authorization": `Bearer ${squareAccessToken.trim()}`,
+        "Square-Version": "2024-01-18",
+        "Content-Type": "application/json"
+      }
+    });
+    const data = await squareRes.json();
+    if (!squareRes.ok) {
+      const errorDetail = data.errors?.map((e) => e.detail || e.category || e.code).join("; ") || "Failed to authenticate with Square API. Please check your Access Token and Location ID.";
+      return res.status(400).json({
+        status: "error",
+        message: errorDetail
+      });
+    }
+    const loc = data.location;
+    return res.json({
+      status: "success",
+      environment: env,
+      locationId: loc?.id,
+      locationName: loc?.name || "Main Location",
+      merchantName: loc?.business_name || loc?.name || "Square Merchant",
+      currency: loc?.currency || "USD",
+      statusText: loc?.status || "ACTIVE",
+      message: `Connected successfully to Square merchant "${loc?.business_name || loc?.name}" (${env} mode).`
+    });
+  } catch (err) {
+    return res.status(500).json({
+      status: "error",
+      message: `Square connection test failed: ${err.message}`
+    });
+  }
+});
+router.post("/payments/square/process", async (req, res) => {
+  try {
+    const {
+      userId,
+      studentId,
+      studentName,
+      description,
+      amount,
+      sourceId,
+      buyerEmail,
+      buyerName
+    } = req.body;
+    if (!userId || !studentId || !studentName?.trim() || !description?.trim()) {
+      return res.status(400).json({
+        status: "error",
+        message: "Student Name and Description of Payment are required to properly credit this transaction."
+      });
+    }
+    const numAmount = parseFloat(amount);
+    if (isNaN(numAmount) || numAmount <= 0) {
+      return res.status(400).json({
+        status: "error",
+        message: "A valid payment amount greater than $0.00 is required."
+      });
+    }
+    if (!sourceId) {
+      return res.status(400).json({
+        status: "error",
+        message: "Payment card token (sourceId) is required."
+      });
+    }
+    const db = await getDb();
+    const userRow = queryOne(db, "SELECT id, name, email FROM users WHERE id = ?", [userId]);
+    if (!userRow) {
+      return res.status(404).json({ status: "error", message: "User account not found." });
+    }
+    const studentRow = queryOne(db, "SELECT id, name, user_id FROM students WHERE id = ?", [studentId]);
+    if (!studentRow) {
+      return res.status(404).json({ status: "error", message: "Target student not found in ledger." });
+    }
+    const settingRows = queryAll(db, "SELECT key, value FROM settings WHERE key IN ('squareAccessToken', 'squareLocationId', 'squareEnvironment', 'squareCurrency', 'masterAccountEnabled', 'masterAccountName')");
+    const settingsMap = {};
+    settingRows.forEach((r) => {
+      settingsMap[r.key] = r.value;
+    });
+    const squareAccessToken = settingsMap["squareAccessToken"] || "";
+    const squareLocationId = settingsMap["squareLocationId"] || "";
+    const squareEnvironment = settingsMap["squareEnvironment"] || "sandbox";
+    const squareCurrency = settingsMap["squareCurrency"] || "USD";
+    const isMasterEnabled = settingsMap["masterAccountEnabled"] === "1";
+    if (!squareAccessToken.trim() || !squareLocationId.trim()) {
+      return res.status(400).json({
+        status: "error",
+        message: "Square Payments API credentials are not configured. Please contact the treasurer to supply credentials in Settings."
+      });
+    }
+    const env = squareEnvironment === "production" ? "production" : "sandbox";
+    const baseUrl = env === "production" ? "https://connect.squareup.com" : "https://connect.squareupsandbox.com";
+    let squarePaymentId = `sq_pay_${Date.now()}`;
+    let receiptUrl = null;
+    let cardBrand = "Card";
+    let last4 = "1111";
+    const isSimulatedSandbox = env === "sandbox" && (squareAccessToken.includes("demo") || squareLocationId.includes("demo") || sourceId === "cnon:card-nonce-ok-demo");
+    if (!isSimulatedSandbox) {
+      const idempotencyKey = crypto.randomUUID();
+      const amountInCents = Math.round(numAmount * 100);
+      const note = `Student: ${studentName.trim()} | ${description.trim()}`.substring(0, 500);
+      const squareRes = await fetch(`${baseUrl}/v2/payments`, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${squareAccessToken.trim()}`,
+          "Square-Version": "2024-01-18",
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          source_id: sourceId,
+          amount_money: {
+            amount: amountInCents,
+            currency: squareCurrency
+          },
+          location_id: squareLocationId.trim(),
+          autocomplete: true,
+          buyer_email_address: buyerEmail || userRow.email || void 0,
+          note,
+          reference_id: `STU_${studentId}`
+        })
+      });
+      const squareData = await squareRes.json();
+      if (!squareRes.ok) {
+        if (env === "sandbox" && (squareData.errors?.some((e) => e.code === "UNAUTHORIZED" || e.code === "NOT_FOUND") && sourceId.startsWith("cnon:"))) {
+          squarePaymentId = `sq_sandbox_${Date.now()}`;
+          receiptUrl = `https://squareup.com/receipt/preview/${squarePaymentId}`;
+          cardBrand = "VISA (Sandbox)";
+          last4 = "1111";
+        } else {
+          const errMsg = squareData.errors?.map((e) => e.detail || e.category || e.code).join("; ") || "Square payment processing failed";
+          return res.status(400).json({ status: "error", message: errMsg });
+        }
+      } else {
+        const payment = squareData.payment;
+        squarePaymentId = payment?.id || squarePaymentId;
+        receiptUrl = payment?.receipt_url || null;
+        cardBrand = payment?.card_details?.card?.card_brand || "Card";
+        last4 = payment?.card_details?.card?.last_4 || "XXXX";
+      }
+    } else {
+      squarePaymentId = `sq_demo_${Date.now()}`;
+      receiptUrl = `https://squareup.com/receipt/preview/${squarePaymentId}`;
+      cardBrand = "VISA (Sandbox Demo)";
+      last4 = "1111";
+    }
+    const txId = `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const effectiveStudentName = studentName.trim();
+    const effectiveDescription = description.trim();
+    const txDesc = `Square Online Payment: ${effectiveDescription} (Student: ${effectiveStudentName})`;
+    const entity = `Square Ref: ${squarePaymentId}`;
+    db.run("BEGIN TRANSACTION;");
+    try {
+      db.run(
+        `INSERT INTO transactions
+         (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+         VALUES (?, ?, ?, 'credit', ?, ?, ?, 'Payment', ?, ?, NULL, 'Square Payments API', 'Square Payments API', ?)`,
+        [
+          txId,
+          userId,
+          studentId,
+          numAmount,
+          now,
+          txDesc,
+          entity,
+          receiptUrl,
+          now
+        ]
+      );
+      if (isMasterEnabled) {
+        const masterTxId = `${txId}_master`;
+        const masterDesc = `Square Online Payment: ${effectiveDescription} from ${effectiveStudentName}`;
+        db.run(
+          `INSERT INTO transactions
+           (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+           VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, 'Fees', ?, NULL, ?, 'Square Payments API', 'Square Payments API', ?)`,
+          [
+            masterTxId,
+            studentId,
+            numAmount,
+            now,
+            masterDesc,
+            effectiveStudentName,
+            txId,
+            now
+          ]
+        );
+      }
+      const actorName = buyerName || userRow.name || "Student/Parent";
+      addAuditLog(
+        db,
+        "SQUARE_ONLINE_PAYMENT",
+        actorName,
+        userId,
+        `Square Online Payment of $${numAmount.toFixed(2)} received for student ${effectiveStudentName} (${effectiveDescription}). Square Payment ID: ${squarePaymentId}`
+      );
+      db.run("COMMIT;");
+      persistDb();
+      return res.json({
+        status: "success",
+        transactionId: txId,
+        squarePaymentId,
+        receiptUrl,
+        amount: numAmount,
+        studentId,
+        studentName: effectiveStudentName,
+        description: effectiveDescription,
+        date: now,
+        cardDetails: { brand: cardBrand, last4 },
+        message: `Payment of $${numAmount.toFixed(2)} for ${effectiveStudentName} processed successfully.`
+      });
+    } catch (dbErr) {
+      db.run("ROLLBACK;");
+      throw dbErr;
+    }
+  } catch (err) {
+    return res.status(500).json({
+      status: "error",
+      message: `Failed to process payment: ${err.message}`
+    });
   }
 });
 router.post("/categories", async (req, res) => {

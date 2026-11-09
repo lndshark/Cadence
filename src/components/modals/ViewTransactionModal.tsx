@@ -171,6 +171,20 @@ export const ViewTransactionModal: React.FC<ViewTransactionModalProps> = ({
             </p>
           </div>
 
+          {(transaction.entity?.startsWith('Square Ref:') || transaction.createdBy === 'Square Payments API') && (
+            <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl flex items-center justify-between text-xs">
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px] uppercase">
+                  Square Online Payment
+                </span>
+                <span className="text-emerald-950 font-mono text-[11px] font-semibold">
+                  {transaction.entity || 'Processed via Square API'}
+                </span>
+              </div>
+              <span className="text-[10px] text-emerald-700 font-medium">Verified Gateway</span>
+            </div>
+          )}
+
           {transaction.receiptFile && (
             <div className="pt-3 border-t border-slate-100">
               <span className="block text-slate-400 font-semibold uppercase tracking-wider text-xs mb-2">

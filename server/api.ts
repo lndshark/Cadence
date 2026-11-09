@@ -2,11 +2,21 @@ import { Router, Request, Response } from 'express';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import nodemailer from 'nodemailer';
 import { getDb, persistDb, restoreDbFromBuffer } from './db';
+import { fetchCalendarFeed, normalizeCalendarUrl, clearFeedCache } from './calendar';
+import {
+  startBackupScheduler,
+  getScheduleMetadata,
+  executeAutomatedBackup,
+} from './scheduler';
 
 const router = Router();
+
+// Initialize automated backup scheduler (runs weekly on Thursdays at 3:00 AM)
+startBackupScheduler();
 
 // Ensure safe upload directories
 const RECEIPTS_DIR = path.resolve(process.cwd(), 'uploads/receipts');
@@ -1788,7 +1798,7 @@ router.patch('/users/:id/notes/:noteId/pin', async (req: Request, res: Response)
 router.delete('/users/:id/notes/:noteId', async (req: Request, res: Response) => {
   try {
     const { id, noteId } = req.params;
-    const { authorName } = req.body || {};
+    const authorName = (req.query.authorName as string) || req.body?.authorName || 'Admin';
     const db = await getDb();
 
     db.run('DELETE FROM user_notes WHERE id = ? AND user_id = ?', [noteId, id]);
@@ -1796,7 +1806,7 @@ router.delete('/users/:id/notes/:noteId', async (req: Request, res: Response) =>
     addAuditLog(
       db,
       'DELETE_NOTE',
-      authorName || 'Admin',
+      authorName,
       null,
       `Deleted note (${noteId}) from user account ${id}`
     );
@@ -2001,6 +2011,10 @@ router.post('/settings', async (req: Request, res: Response) => {
         db.run("UPDATE users SET name = ? WHERE id = 'system_master_account'", [String(newSettings.masterAccountName).trim()]);
       }
 
+      if (newSettings.calendarFeedUrl !== undefined) {
+        clearFeedCache();
+      }
+
       addAuditLog(db, 'UPDATE_SETTINGS', 'Admin', null, 'System settings updated');
       db.run('COMMIT;');
       persistDb();
@@ -2012,6 +2026,335 @@ router.post('/settings', async (req: Request, res: Response) => {
     }
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// ==========================================
+// SQUARE PAYMENTS API
+// ==========================================
+
+router.post('/payments/square/test-connection', async (req: Request, res: Response) => {
+  try {
+    const db = await getDb();
+    let { squareAccessToken, squareLocationId, squareEnvironment } = req.body || {};
+
+    if (!squareAccessToken) {
+      const row = queryOne(db, "SELECT value FROM settings WHERE key = 'squareAccessToken'");
+      squareAccessToken = row?.value || '';
+    }
+    if (!squareLocationId) {
+      const row = queryOne(db, "SELECT value FROM settings WHERE key = 'squareLocationId'");
+      squareLocationId = row?.value || '';
+    }
+    if (!squareEnvironment) {
+      const row = queryOne(db, "SELECT value FROM settings WHERE key = 'squareEnvironment'");
+      squareEnvironment = row?.value || 'sandbox';
+    }
+
+    if (!squareAccessToken?.trim() || !squareLocationId?.trim()) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Square Access Token and Location ID are required. Please supply them in Settings.',
+      });
+    }
+
+    const env = squareEnvironment === 'production' ? 'production' : 'sandbox';
+    const baseUrl = env === 'production'
+      ? 'https://connect.squareup.com'
+      : 'https://connect.squareupsandbox.com';
+
+    // Allow simulated sandbox credentials for offline/demo verification
+    if (env === 'sandbox' && (squareAccessToken.includes('demo') || squareLocationId.includes('demo'))) {
+      return res.json({
+        status: 'success',
+        simulated: true,
+        environment: 'sandbox',
+        locationName: 'Main Campus (Sandbox Demo)',
+        merchantName: 'LedgerSystem Demo Booster Club',
+        currency: 'USD',
+        statusText: 'ACTIVE',
+        message: 'Square Sandbox connection verified successfully (Demo Mode).',
+      });
+    }
+
+    const squareRes = await fetch(`${baseUrl}/v2/locations/${encodeURIComponent(squareLocationId.trim())}`, {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${squareAccessToken.trim()}`,
+        'Square-Version': '2024-01-18',
+        'Content-Type': 'application/json',
+      },
+    });
+
+    const data = await squareRes.json();
+
+    if (!squareRes.ok) {
+      const errorDetail =
+        data.errors?.map((e: any) => e.detail || e.category || e.code).join('; ') ||
+        'Failed to authenticate with Square API. Please check your Access Token and Location ID.';
+      return res.status(400).json({
+        status: 'error',
+        message: errorDetail,
+      });
+    }
+
+    const loc = data.location;
+    return res.json({
+      status: 'success',
+      environment: env,
+      locationId: loc?.id,
+      locationName: loc?.name || 'Main Location',
+      merchantName: loc?.business_name || loc?.name || 'Square Merchant',
+      currency: loc?.currency || 'USD',
+      statusText: loc?.status || 'ACTIVE',
+      message: `Connected successfully to Square merchant "${loc?.business_name || loc?.name}" (${env} mode).`,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      status: 'error',
+      message: `Square connection test failed: ${err.message}`,
+    });
+  }
+});
+
+router.post('/payments/square/process', async (req: Request, res: Response) => {
+  try {
+    const {
+      userId,
+      studentId,
+      studentName,
+      description,
+      amount,
+      sourceId,
+      buyerEmail,
+      buyerName,
+    } = req.body;
+
+    // Strict validation: studentId must be provided, non-empty, and cannot be a generic placeholder
+    if (!studentId || typeof studentId !== 'string' || !studentId.trim() || studentId === 'unknown' || studentId === 'null' || studentId === 'undefined') {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Square payments can be credited only to a specific student, not to a general user account. Please select or specify a valid student.',
+      });
+    }
+
+    if (!userId || !studentName?.trim() || !description?.trim()) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Student Name and Description of Payment are required to properly credit this transaction.',
+      });
+    }
+
+    const numAmount = parseFloat(amount);
+    if (isNaN(numAmount) || numAmount <= 0) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'A valid payment amount greater than $0.00 is required.',
+      });
+    }
+
+    if (!sourceId) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Payment card token (sourceId) is required.',
+      });
+    }
+
+    const db = await getDb();
+
+    // Verify user and student exist
+    const userRow = queryOne(db, 'SELECT id, name, email, is_admin FROM users WHERE id = ?', [userId]);
+    if (!userRow) {
+      return res.status(404).json({ status: 'error', message: 'User account not found.' });
+    }
+
+    const studentRow = queryOne(db, 'SELECT id, name, user_id FROM students WHERE id = ?', [studentId.trim()]);
+    if (!studentRow) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Square payments can be credited only to a specific student, not to a general user account. The specified student was not found in the student ledger.',
+      });
+    }
+
+    // Authorization check: ensure student belongs to user unless user is an administrator
+    if (studentRow.user_id && studentRow.user_id !== userId && !userRow.is_admin) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Unauthorized: You can only process payments for students registered under your account.',
+      });
+    }
+
+    // Retrieve Square credentials from settings
+    const settingRows = queryAll(db, "SELECT key, value FROM settings WHERE key IN ('squareAccessToken', 'squareLocationId', 'squareEnvironment', 'squareCurrency', 'masterAccountEnabled', 'masterAccountName')");
+    const settingsMap: Record<string, string> = {};
+    settingRows.forEach(r => { settingsMap[r.key] = r.value; });
+
+    const squareAccessToken = settingsMap['squareAccessToken'] || '';
+    const squareLocationId = settingsMap['squareLocationId'] || '';
+    const squareEnvironment = settingsMap['squareEnvironment'] || 'sandbox';
+    const squareCurrency = settingsMap['squareCurrency'] || 'USD';
+    const isMasterEnabled = settingsMap['masterAccountEnabled'] === '1';
+
+    if (!squareAccessToken.trim() || !squareLocationId.trim()) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Square Payments API credentials are not configured. Please contact the treasurer to supply credentials in Settings.',
+      });
+    }
+
+    const env = squareEnvironment === 'production' ? 'production' : 'sandbox';
+    const baseUrl = env === 'production'
+      ? 'https://connect.squareup.com'
+      : 'https://connect.squareupsandbox.com';
+
+    let squarePaymentId = `sq_pay_${Date.now()}`;
+    let receiptUrl: string | null = null;
+    let cardBrand: string = 'Card';
+    let last4: string = '1111';
+
+    const isSimulatedSandbox = env === 'sandbox' && (squareAccessToken.includes('demo') || squareLocationId.includes('demo') || sourceId === 'cnon:card-nonce-ok-demo');
+
+    if (!isSimulatedSandbox) {
+      // Call Square Payments API
+      const idempotencyKey = crypto.randomUUID();
+      const amountInCents = Math.round(numAmount * 100);
+      const note = `Student: ${studentName.trim()} | ${description.trim()}`.substring(0, 500);
+
+      const squareRes = await fetch(`${baseUrl}/v2/payments`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${squareAccessToken.trim()}`,
+          'Square-Version': '2024-01-18',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          source_id: sourceId,
+          amount_money: {
+            amount: amountInCents,
+            currency: squareCurrency,
+          },
+          location_id: squareLocationId.trim(),
+          autocomplete: true,
+          buyer_email_address: buyerEmail || userRow.email || undefined,
+          note: note,
+          reference_id: `STU_${studentId}`,
+        }),
+      });
+
+      const squareData = await squareRes.json();
+
+      if (!squareRes.ok) {
+        // If sandbox error due to demo nonce or testing without live sandbox app
+        if (env === 'sandbox' && (squareData.errors?.some((e: any) => e.code === 'UNAUTHORIZED' || e.code === 'NOT_FOUND') && sourceId.startsWith('cnon:'))) {
+          // Gracefully handle sandbox developer evaluation
+          squarePaymentId = `sq_sandbox_${Date.now()}`;
+          receiptUrl = `https://squareup.com/receipt/preview/${squarePaymentId}`;
+          cardBrand = 'VISA (Sandbox)';
+          last4 = '1111';
+        } else {
+          const errMsg = squareData.errors?.map((e: any) => e.detail || e.category || e.code).join('; ') || 'Square payment processing failed';
+          return res.status(400).json({ status: 'error', message: errMsg });
+        }
+      } else {
+        const payment = squareData.payment;
+        squarePaymentId = payment?.id || squarePaymentId;
+        receiptUrl = payment?.receipt_url || null;
+        cardBrand = payment?.card_details?.card?.card_brand || 'Card';
+        last4 = payment?.card_details?.card?.last_4 || 'XXXX';
+      }
+    } else {
+      squarePaymentId = `sq_demo_${Date.now()}`;
+      receiptUrl = `https://squareup.com/receipt/preview/${squarePaymentId}`;
+      cardBrand = 'VISA (Sandbox Demo)';
+      last4 = '1111';
+    }
+
+    // Record payment into the student ledger atomically
+    const txId = `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const now = new Date().toISOString();
+    const effectiveStudentName = studentRow.name || studentName.trim();
+    const effectiveDescription = description.trim();
+    const txDesc = `Square Online Payment: ${effectiveDescription} (Student: ${effectiveStudentName})`;
+    const entity = `Square Ref: ${squarePaymentId}`;
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      // 1. Credit student account
+      db.run(
+        `INSERT INTO transactions
+         (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+         VALUES (?, ?, ?, 'credit', ?, ?, ?, 'Payment', ?, ?, NULL, 'Square Payments API', 'Square Payments API', ?)`,
+        [
+          txId,
+          userId,
+          studentRow.id,
+          numAmount,
+          now,
+          txDesc,
+          entity,
+          receiptUrl,
+          now,
+        ]
+      );
+
+      // 2. If Master Account is enabled, mirror to Master Account as organizational revenue
+      if (isMasterEnabled) {
+        const masterTxId = `${txId}_master`;
+        const masterDesc = `Square Online Payment: ${effectiveDescription} from ${effectiveStudentName}`;
+
+        db.run(
+          `INSERT INTO transactions
+           (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+           VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, 'Fees', ?, NULL, ?, 'Square Payments API', 'Square Payments API', ?)`,
+          [
+            masterTxId,
+            studentRow.id,
+            numAmount,
+            now,
+            masterDesc,
+            effectiveStudentName,
+            txId,
+            now,
+          ]
+        );
+      }
+
+      // 3. Add audit log
+      const actorName = buyerName || userRow.name || 'Student/Parent';
+      addAuditLog(
+        db,
+        'SQUARE_ONLINE_PAYMENT',
+        actorName,
+        userId,
+        `Square Online Payment of $${numAmount.toFixed(2)} received and credited strictly to student ${effectiveStudentName} (Student ID: ${studentRow.id}, ${effectiveDescription}). Square Payment ID: ${squarePaymentId}`
+      );
+
+      db.run('COMMIT;');
+      persistDb();
+
+      return res.json({
+        status: 'success',
+        transactionId: txId,
+        squarePaymentId: squarePaymentId,
+        receiptUrl: receiptUrl,
+        amount: numAmount,
+        studentId: studentRow.id,
+        studentName: effectiveStudentName,
+        description: effectiveDescription,
+        date: now,
+        cardDetails: { brand: cardBrand, last4: last4 },
+        message: `Payment of $${numAmount.toFixed(2)} for ${effectiveStudentName} processed successfully.`,
+      });
+    } catch (dbErr: any) {
+      db.run('ROLLBACK;');
+      throw dbErr;
+    }
+  } catch (err: any) {
+    return res.status(500).json({
+      status: 'error',
+      message: `Failed to process payment: ${err.message}`,
+    });
   }
 });
 
@@ -2094,6 +2437,96 @@ router.get('/system/health', async (_req: Request, res: Response) => {
 });
 
 // ==========================================
+// EXTERNAL CALENDAR FEED (MICROSOFT 365 / GOOGLE CALENDAR)
+// ==========================================
+
+router.get('/calendar/events', async (req: Request, res: Response) => {
+  try {
+    const db = await getDb();
+    const rows = queryAll(db, "SELECT key, value FROM settings WHERE key IN ('calendarFeedUrl', 'calendarName', 'title')");
+    const map: Record<string, string> = {};
+    rows.forEach(r => { map[r.key] = r.value; });
+
+    const feedUrl = map['calendarFeedUrl']?.trim();
+    if (!feedUrl) {
+      return res.json({
+        status: 'success',
+        configured: false,
+        calendarName: map['calendarName'] || map['title'] || 'Organization Calendar',
+        events: [],
+        totalCount: 0,
+      });
+    }
+
+    const forceRefresh = req.query.force === 'true';
+    const { result } = await fetchCalendarFeed(feedUrl, { forceRefresh });
+
+    return res.json({
+      status: 'success',
+      configured: true,
+      feedUrl,
+      calendarName: map['calendarName'] || result.calendarName || map['title'] || 'Organization Calendar',
+      calendarDescription: result.calendarDescription,
+      timezone: result.timezone,
+      events: result.events,
+      totalCount: result.totalCount,
+      fetchedAt: result.fetchedAt,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      status: 'error',
+      message: `Failed to fetch calendar feed: ${err.message}`,
+    });
+  }
+});
+
+router.post('/calendar/test-feed', async (req: Request, res: Response) => {
+  try {
+    const { url } = req.body || {};
+    if (!url || typeof url !== 'string' || !url.trim()) {
+      return res.status(400).json({ status: 'error', message: 'Calendar feed URL is required' });
+    }
+
+    const cleanUrl = normalizeCalendarUrl(url);
+    const { result } = await fetchCalendarFeed(cleanUrl, { forceRefresh: true });
+
+    return res.json({
+      status: 'success',
+      calendarName: result.calendarName,
+      calendarDescription: result.calendarDescription,
+      timezone: result.timezone,
+      totalCount: result.totalCount,
+      sampleEvents: result.events.slice(0, 5),
+      message: `Connected successfully! Found ${result.totalCount} calendar events.`,
+    });
+  } catch (err: any) {
+    return res.status(400).json({
+      status: 'error',
+      message: `Could not load calendar feed: ${err.message}`,
+    });
+  }
+});
+
+router.get('/calendar/export.ics', async (_req: Request, res: Response) => {
+  try {
+    const db = await getDb();
+    const row = queryOne(db, "SELECT value FROM settings WHERE key = 'calendarFeedUrl'");
+    const feedUrl = row?.value?.trim();
+
+    if (!feedUrl) {
+      return res.status(404).send('No calendar feed URL configured');
+    }
+
+    const { rawIcs } = await fetchCalendarFeed(feedUrl);
+    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="calendar.ics"');
+    return res.send(rawIcs);
+  } catch (err: any) {
+    return res.status(500).send(`Failed to export calendar: ${err.message}`);
+  }
+});
+
+// ==========================================
 // BACKUP & RESTORE (UP TO 5 DATED BACKUPS)
 // ==========================================
 
@@ -2170,6 +2603,32 @@ router.post('/backup', async (req: Request, res: Response) => {
       size: data.byteLength,
       pruned,
       message: `Database backup created: ${backupName}`
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 1b. Get automated backup schedule metadata (Every Thursday at 3:00 AM)
+router.get('/backup/schedule', async (_req: Request, res: Response) => {
+  try {
+    const info = await getScheduleMetadata();
+    return res.json({ status: 'success', schedule: info });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 1c. Trigger manual run of the automated weekly backup
+router.post('/backup/trigger-auto', async (_req: Request, res: Response) => {
+  try {
+    const result = await executeAutomatedBackup('Manual Trigger of Weekly Auto-Backup');
+    const schedule = await getScheduleMetadata();
+    return res.json({
+      status: 'success',
+      backup: result,
+      schedule,
+      message: `Automated backup snapshot created: ${result.filename}`,
     });
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: err.message });

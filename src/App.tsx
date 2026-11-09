@@ -33,6 +33,7 @@ import { ReportsView } from './components/ReportsView';
 import { AdminFunctions } from './components/AdminFunctions';
 import { AuditLogView } from './components/AuditLogView';
 import { SettingsView } from './components/SettingsView';
+import { CalendarView } from './components/CalendarView';
 import { LoginView } from './components/LoginView';
 import { TransactionModal } from './components/modals/TransactionModal';
 import { UserModal } from './components/modals/UserModal';
@@ -58,9 +59,18 @@ export default function App() {
     schoolYearStart: '08-01',
     titleFont: 'Inter',
     colorTheme: 'blue',
+    themeStyle: 'classic',
     paymentUrl: '',
+    paymentMethod: 'url',
+    squareApplicationId: '',
+    squareAccessToken: '',
+    squareLocationId: '',
+    squareEnvironment: 'sandbox',
+    squareCurrency: 'USD',
     masterAccountEnabled: true,
     masterAccountName: 'Master Account',
+    calendarFeedUrl: '',
+    calendarName: '',
   });
 
   const [activeUser, setActiveUser] = useState<User | null>(null);
@@ -610,7 +620,11 @@ export default function App() {
 
   return (
     <>
-      <ThemeStyles colorTheme={siteSettings.colorTheme} titleFont={siteSettings.titleFont} />
+      <ThemeStyles
+        colorTheme={siteSettings.colorTheme}
+        titleFont={siteSettings.titleFont}
+        themeStyle={siteSettings.themeStyle}
+      />
       {!activeUser ? (
         <LoginView
           siteSettings={siteSettings}
@@ -854,6 +868,13 @@ export default function App() {
               onShowToast={showToast}
               onReloadData={loadData}
               activeUser={activeUser}
+            />
+          )}
+
+          {currentView === 'calendar' && (
+            <CalendarView
+              siteSettings={siteSettings}
+              onShowToast={showToast}
             />
           )}
         </div>

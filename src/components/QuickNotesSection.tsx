@@ -70,6 +70,10 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({
   const [editStudentId, setEditStudentId] = useState('');
   const [editIsPinned, setEditIsPinned] = useState(false);
 
+  // Deletion confirmation state (inline, avoids window.confirm which is blocked in iframes)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState<boolean>(false);
+
   // Filter state
   const [filterStudent, setFilterStudent] = useState<string>('all');
   const [filterTag, setFilterTag] = useState<string>('all');
@@ -165,15 +169,17 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({
     }
   };
 
-  const handleDelete = async (noteId: string) => {
-    if (!window.confirm('Are you sure you want to delete this internal note?')) return;
-
+  const handleDeleteConfirm = async (noteId: string) => {
     try {
+      setIsDeleting(true);
+      setConfirmDeleteId(null);
       await apiDeleteUserNote(user.id, noteId, activeUser.name);
-      showToast?.('Note deleted', 'success');
+      showToast?.('Internal note deleted successfully', 'success');
       if (onReloadData) await onReloadData();
     } catch (err: any) {
       showToast?.(err.message || 'Failed to delete note', 'error');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -549,37 +555,63 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({
 
                   {/* Right: Actions */}
                   <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      onClick={() => handleTogglePin(note)}
-                      className={`p-1.5 rounded-lg text-xs transition-colors ${
-                        note.isPinned
-                          ? 'text-amber-700 hover:bg-amber-100/80'
-                          : 'text-slate-400 hover:text-amber-600 hover:bg-slate-200/60'
-                      }`}
-                      title={note.isPinned ? 'Unpin this note' : 'Pin note to top of profile'}
-                    >
-                      {note.isPinned ? (
-                        <PinOff className="w-3.5 h-3.5" />
-                      ) : (
-                        <Pin className="w-3.5 h-3.5" />
-                      )}
-                    </button>
+                    {confirmDeleteId === note.id ? (
+                      <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 px-2.5 py-1 rounded-xl text-2xs animate-in fade-in">
+                        <span className="text-rose-800 font-bold">Delete?</span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteConfirm(note.id)}
+                          disabled={isDeleting}
+                          className="px-2 py-0.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold rounded-md shadow-2xs transition-colors"
+                        >
+                          {isDeleting ? 'Deleting...' : 'Yes, Delete'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-1.5 py-0.5 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-md transition-colors"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleTogglePin(note)}
+                          className={`p-1.5 rounded-lg text-xs transition-colors ${
+                            note.isPinned
+                              ? 'text-amber-700 hover:bg-amber-100/80'
+                              : 'text-slate-400 hover:text-amber-600 hover:bg-slate-200/60'
+                          }`}
+                          title={note.isPinned ? 'Unpin this note' : 'Pin note to top of profile'}
+                        >
+                          {note.isPinned ? (
+                            <PinOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Pin className="w-3.5 h-3.5" />
+                          )}
+                        </button>
 
-                    <button
-                      onClick={() => handleStartEdit(note)}
-                      className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-slate-200/60 rounded-lg transition-colors"
-                      title="Edit note"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
+                        <button
+                          type="button"
+                          onClick={() => handleStartEdit(note)}
+                          className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-slate-200/60 rounded-lg transition-colors"
+                          title="Edit note"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
 
-                    <button
-                      onClick={() => handleDelete(note.id)}
-                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-slate-200/60 rounded-lg transition-colors"
-                      title="Delete note"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(note.id)}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                          title="Delete note"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
 

@@ -1,4 +1,4 @@
-import { User, Transaction, SiteSettings, AuditLog, SystemStats } from '../types/ledger';
+import { User, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent } from '../types/ledger';
 
 const API_BASE = '/api';
 
@@ -446,6 +446,44 @@ export async function apiFetchBackups(): Promise<Array<{ filename: string; size:
   return data.backups || [];
 }
 
+export interface BackupScheduleMetadata {
+  enabled: boolean;
+  dayOfWeek: number;
+  dayName: string;
+  hour: number;
+  minute: number;
+  timeString: string;
+  nextRun: string;
+  nextRunFormatted: string;
+  lastRun: string | null;
+  lastFilename: string | null;
+  lastStatus: string | null;
+}
+
+export async function apiFetchBackupSchedule(): Promise<BackupScheduleMetadata> {
+  const res = await fetch(`${API_BASE}/backup/schedule`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to fetch backup schedule');
+  }
+  return data.schedule;
+}
+
+export async function apiTriggerAutoBackup(): Promise<{
+  backup: { filename: string; size: number; pruned?: string[] };
+  schedule: BackupScheduleMetadata;
+  message: string;
+}> {
+  const res = await fetch(`${API_BASE}/backup/trigger-auto`, {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to trigger scheduled backup');
+  }
+  return data;
+}
+
 export function getBackupDownloadUrl(filename: string): string {
   return `${API_BASE}/backups/${encodeURIComponent(filename)}/download`;
 }
@@ -571,7 +609,8 @@ export async function apiDeleteUserNote(
   noteId: string,
   authorName?: string
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/users/${userId}/notes/${noteId}`, {
+  const query = authorName ? `?authorName=${encodeURIComponent(authorName)}` : '';
+  const res = await fetch(`${API_BASE}/users/${userId}/notes/${noteId}${query}`, {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ authorName }),
@@ -606,4 +645,110 @@ export async function apiImportTransactions(
   }
   return data;
 }
+
+export async function apiTestSquareConnection(payload: {
+  squareAccessToken?: string;
+  squareLocationId?: string;
+  squareEnvironment?: 'sandbox' | 'production';
+}): Promise<{
+  status: string;
+  message: string;
+  locationName?: string;
+  merchantName?: string;
+  currency?: string;
+  environment?: string;
+  simulated?: boolean;
+}> {
+  const res = await fetch(`${API_BASE}/payments/square/test-connection`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Square connection test failed');
+  }
+  return data;
+}
+
+export async function apiProcessSquarePayment(payload: {
+  userId: string;
+  studentId: string;
+  studentName: string;
+  description: string;
+  amount: number;
+  sourceId: string;
+  buyerEmail?: string;
+  buyerName?: string;
+}): Promise<{
+  status: string;
+  transactionId: string;
+  squarePaymentId: string;
+  receiptUrl?: string | null;
+  amount: number;
+  studentId: string;
+  studentName: string;
+  description: string;
+  date: string;
+  cardDetails?: { brand?: string; last4?: string };
+  message: string;
+}> {
+  const res = await fetch(`${API_BASE}/payments/square/process`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to process payment');
+  }
+  return data;
+}
+
+export async function apiFetchCalendarEvents(forceRefresh?: boolean): Promise<{
+  status: string;
+  configured: boolean;
+  feedUrl?: string;
+  calendarName: string;
+  calendarDescription?: string;
+  timezone?: string;
+  events: CalendarEvent[];
+  totalCount: number;
+  fetchedAt?: string;
+}> {
+  const query = forceRefresh ? '?force=true' : '';
+  const res = await fetch(`${API_BASE}/calendar/events${query}`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to load calendar events');
+  }
+  return data;
+}
+
+export async function apiTestCalendarFeed(url: string): Promise<{
+  status: string;
+  calendarName: string;
+  calendarDescription?: string;
+  timezone?: string;
+  totalCount: number;
+  sampleEvents: CalendarEvent[];
+  message: string;
+}> {
+  const res = await fetch(`${API_BASE}/calendar/test-feed`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to connect to calendar feed');
+  }
+  return data;
+}
+
+export function getCalendarExportUrl(): string {
+  return `${API_BASE}/calendar/export.ics`;
+}
+
+
 

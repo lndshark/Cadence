@@ -1,5 +1,51 @@
 import React, { useEffect } from 'react';
 
+export type ThemeStyleId = 'classic' | 'google' | 'apple';
+
+export interface ThemeStyleConfig {
+  id: ThemeStyleId;
+  name: string;
+  badge: string;
+  tagline: string;
+  description: string;
+  recommendedFont: string;
+  recommendedPalette: string;
+  brandColors: string[];
+}
+
+export const THEME_STYLES: Record<ThemeStyleId, ThemeStyleConfig> = {
+  classic: {
+    id: 'classic',
+    name: 'Classic Ledger',
+    badge: 'Standard Pro',
+    tagline: 'High-contrast financial workstation with dark slate navigation',
+    description: 'Crisp borders, dark navy-slate navigation sidebar, and solid enterprise data density.',
+    recommendedFont: 'Inter',
+    recommendedPalette: 'blue',
+    brandColors: ['#0f172a', '#1e293b', '#2563eb', '#ffffff'],
+  },
+  google: {
+    id: 'google',
+    name: 'Google Workspace',
+    badge: 'Material Design 3',
+    tagline: 'Airy Material You surfaces, signature Google Blue, and rounded pill navigation',
+    description: 'Clean light drawer navigation, soft tonal container fills, Google blue buttons, and friendly rounded-pill controls.',
+    recommendedFont: "'Roboto', -apple-system, sans-serif",
+    recommendedPalette: 'googleBlue',
+    brandColors: ['#1a73e8', '#ea4335', '#fbbc04', '#34a853'],
+  },
+  apple: {
+    id: 'apple',
+    name: 'Apple Cupertino',
+    badge: 'macOS & iOS HIG',
+    tagline: 'Frosted glass translucency, San Francisco typography, and squircle minimalism',
+    description: 'Ultra-refined hairline borders, frosted translucent sidebar, Apple system blue accents, and squircle card geometry.',
+    recommendedFont: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", sans-serif',
+    recommendedPalette: 'appleBlue',
+    brandColors: ['#0071e3', '#f5f5f7', '#1d1d1f', '#8e8e93'],
+  },
+};
+
 export interface ThemePalette {
   name: string;
   label: string;
@@ -27,6 +73,32 @@ export const THEME_PALETTES: Record<string, ThemePalette> = {
     textDark: '#1e40af',
     ring: 'rgba(37, 99, 235, 0.5)',
     badgeBg: '#eff6ff',
+  },
+  googleBlue: {
+    name: 'googleBlue',
+    label: 'Google Blue',
+    primary: '#1a73e8',
+    primaryHover: '#1557b0',
+    primaryActive: '#174ea6',
+    lightBg: '#e8f0fe',
+    lightHover: '#d2e3fc',
+    border: '#aecbfa',
+    textDark: '#174ea6',
+    ring: 'rgba(26, 115, 232, 0.5)',
+    badgeBg: '#e8f0fe',
+  },
+  appleBlue: {
+    name: 'appleBlue',
+    label: 'Apple Blue',
+    primary: '#0071e3',
+    primaryHover: '#0077ed',
+    primaryActive: '#0058b0',
+    lightBg: '#f2f7ff',
+    lightHover: '#e3efff',
+    border: '#b8d7ff',
+    textDark: '#0058b0',
+    ring: 'rgba(0, 113, 227, 0.5)',
+    badgeBg: '#f2f7ff',
   },
   emerald: {
     name: 'emerald',
@@ -98,85 +170,517 @@ export const THEME_PALETTES: Record<string, ThemePalette> = {
 interface ThemeStylesProps {
   colorTheme?: string;
   titleFont?: string;
+  themeStyle?: 'classic' | 'google' | 'apple';
 }
 
 export const ThemeStyles: React.FC<ThemeStylesProps> = ({
   colorTheme = 'blue',
   titleFont = 'Inter',
+  themeStyle = 'classic',
 }) => {
   const palette = THEME_PALETTES[colorTheme] || THEME_PALETTES.blue;
 
   const css = `
-    :root[data-theme="${colorTheme}"] {
+    /* Root Variables */
+    :root {
       --theme-primary: ${palette.primary};
       --theme-primary-hover: ${palette.primaryHover};
       --theme-light: ${palette.lightBg};
       --theme-border: ${palette.border};
       --theme-text-dark: ${palette.textDark};
+      --theme-font-title: ${titleFont};
     }
 
-    [data-theme="${colorTheme}"] .bg-blue-600,
-    [data-theme="${colorTheme}"] .bg-blue-700 {
+    /* Accent color overrides across colorTheme */
+    .bg-blue-600,
+    .bg-blue-700 {
       background-color: ${palette.primary} !important;
     }
 
-    [data-theme="${colorTheme}"] .hover\\:bg-blue-700:hover,
-    [data-theme="${colorTheme}"] .hover\\:bg-blue-800:hover,
-    [data-theme="${colorTheme}"] .bg-blue-600:hover {
+    .hover\\:bg-blue-700:hover,
+    .hover\\:bg-blue-800:hover,
+    .bg-blue-600:hover {
       background-color: ${palette.primaryHover} !important;
     }
 
-    [data-theme="${colorTheme}"] .text-blue-600,
-    [data-theme="${colorTheme}"] .text-blue-500,
-    [data-theme="${colorTheme}"] .text-blue-700 {
+    .text-blue-600,
+    .text-blue-500,
+    .text-blue-700 {
       color: ${palette.primary} !important;
     }
 
-    [data-theme="${colorTheme}"] .hover\\:text-blue-600:hover,
-    [data-theme="${colorTheme}"] .hover\\:text-blue-700:hover,
-    [data-theme="${colorTheme}"] .hover\\:text-blue-800:hover {
+    .hover\\:text-blue-600:hover,
+    .hover\\:text-blue-700:hover,
+    .hover\\:text-blue-800:hover {
       color: ${palette.primaryHover} !important;
     }
 
-    [data-theme="${colorTheme}"] .bg-blue-50 {
+    .bg-blue-50 {
       background-color: ${palette.lightBg} !important;
     }
 
-    [data-theme="${colorTheme}"] .hover\\:bg-blue-50:hover,
-    [data-theme="${colorTheme}"] .hover\\:bg-blue-100:hover,
-    [data-theme="${colorTheme}"] .bg-blue-100 {
+    .hover\\:bg-blue-50:hover,
+    .hover\\:bg-blue-100:hover,
+    .bg-blue-100 {
       background-color: ${palette.lightHover} !important;
     }
 
-    [data-theme="${colorTheme}"] .text-blue-700,
-    [data-theme="${colorTheme}"] .text-blue-800,
-    [data-theme="${colorTheme}"] .text-blue-900 {
+    .text-blue-700,
+    .text-blue-800,
+    .text-blue-900 {
       color: ${palette.textDark} !important;
     }
 
-    [data-theme="${colorTheme}"] .border-blue-100,
-    [data-theme="${colorTheme}"] .border-blue-200 {
+    .border-blue-100,
+    .border-blue-200 {
       border-color: ${palette.border} !important;
     }
 
-    [data-theme="${colorTheme}"] .focus\\:ring-blue-500:focus,
-    [data-theme="${colorTheme}"] .focus-within\\:ring-blue-500:focus-within {
+    .focus\\:ring-blue-500:focus,
+    .focus-within\\:ring-blue-500:focus-within {
       --tw-ring-color: ${palette.primary} !important;
     }
 
-    [data-theme="${colorTheme}"] .text-blue-400 {
+    .text-blue-400 {
       color: ${palette.border} !important;
     }
 
-    [data-theme="${colorTheme}"] .hover\\:border-blue-300:hover,
-    [data-theme="${colorTheme}"] .hover\\:border-blue-400:hover {
+    .hover\\:border-blue-300:hover,
+    .hover\\:border-blue-400:hover {
       border-color: ${palette.primary} !important;
+    }
+
+    /* =====================================================================
+       THEME PRESET 1: GOOGLE WORKSPACE / MATERIAL DESIGN 3
+       ===================================================================== */
+    [data-theme-style="google"] {
+      font-family: 'Roboto', 'Google Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    [data-theme-style="google"] body {
+      background-color: #f8fafd !important;
+      color: #1f1f1f !important;
+    }
+
+    [data-theme-style="google"] .bg-slate-50 {
+      background-color: #f8fafd !important;
+    }
+
+    /* Google Material Navigation Drawer */
+    [data-theme-style="google"] aside.bg-slate-900 {
+      background-color: #f8fafd !important;
+      border-right: 1px solid #e0e2ec !important;
+      color: #444746 !important;
+      box-shadow: none !important;
+    }
+
+    [data-theme-style="google"] aside .border-b.border-slate-800,
+    [data-theme-style="google"] aside .border-t.border-slate-800 {
+      border-color: #e0e2ec !important;
+    }
+
+    [data-theme-style="google"] aside .text-white {
+      color: #1f1f1f !important;
+    }
+
+    [data-theme-style="google"] aside .text-slate-400,
+    [data-theme-style="google"] aside .text-slate-500 {
+      color: #444746 !important;
+    }
+
+    [data-theme-style="google"] aside .text-slate-300 {
+      color: #1f1f1f !important;
+    }
+
+    [data-theme-style="google"] aside nav button {
+      border-radius: 9999px !important;
+      font-weight: 500 !important;
+      color: #444746 !important;
+      padding-top: 0.625rem !important;
+      padding-bottom: 0.625rem !important;
+      transition: background-color 0.15s cubic-bezier(0.2, 0, 0, 1), color 0.15s cubic-bezier(0.2, 0, 0, 1) !important;
+    }
+
+    [data-theme-style="google"] aside nav button:hover {
+      background-color: #eaeff8 !important;
+      color: #1f1f1f !important;
+    }
+
+    /* Active nav item in Google style */
+    [data-theme-style="google"] aside nav button.bg-blue-600 {
+      background-color: #c2e7ff !important;
+      color: #001d35 !important;
+      font-weight: 600 !important;
+      box-shadow: none !important;
+    }
+
+    [data-theme-style="google"] aside nav button.bg-blue-600 svg {
+      color: #001d35 !important;
+    }
+
+    /* Google Card Styling: Material 3 Surface */
+    [data-theme-style="google"] .bg-white {
+      border-radius: 20px !important;
+      border-color: #e0e2ec !important;
+      box-shadow: 0 1px 3px 0 rgba(60,64,67,0.1), 0 1px 2px 0 rgba(60,64,67,0.15) !important;
+    }
+
+    [data-theme-style="google"] .border-slate-100,
+    [data-theme-style="google"] .border-slate-200 {
+      border-color: #e0e2ec !important;
+    }
+
+    [data-theme-style="google"] .bg-slate-50\/80,
+    [data-theme-style="google"] .bg-slate-50\/60,
+    [data-theme-style="google"] .bg-slate-50\/70 {
+      background-color: #f0f4f9 !important;
+      border-radius: 16px !important;
+      border-color: #e0e2ec !important;
+    }
+
+    /* Google Button Styling: Rounded Material Pill Consistency across Dashboard & Action Bars */
+    [data-theme-style="google"] .admin-action-bar {
+      gap: 0.75rem !important;
+    }
+
+    [data-theme-style="google"] .admin-action-btn,
+    [data-theme-style="google"] .admin-btn-open-ledger,
+    [data-theme-style="google"] .admin-btn-reminders,
+    [data-theme-style="google"] .admin-btn-directory,
+    [data-theme-style="google"] button.bg-blue-600,
+    [data-theme-style="google"] button.bg-emerald-600,
+    [data-theme-style="google"] button.bg-purple-600,
+    [data-theme-style="google"] button.bg-indigo-600,
+    [data-theme-style="google"] button.bg-rose-600,
+    [data-theme-style="google"] button.bg-slate-800,
+    [data-theme-style="google"] button.bg-slate-900 {
+      border-radius: 9999px !important;
+      box-shadow: 0 1px 3px 0 rgba(60,64,67,0.3), 0 1px 2px 0 rgba(60,64,67,0.15) !important;
+      font-weight: 500 !important;
+      letter-spacing: 0.015em !important;
+      font-family: 'Roboto', 'Google Sans', sans-serif !important;
+      transition: background-color 0.15s cubic-bezier(0.2, 0, 0, 1), box-shadow 0.15s cubic-bezier(0.2, 0, 0, 1), transform 0.1s ease !important;
+    }
+
+    [data-theme-style="google"] .admin-action-btn:hover,
+    [data-theme-style="google"] .admin-btn-open-ledger:hover,
+    [data-theme-style="google"] .admin-btn-reminders:hover,
+    [data-theme-style="google"] button.bg-blue-600:hover,
+    [data-theme-style="google"] button.bg-emerald-600:hover,
+    [data-theme-style="google"] button.bg-purple-600:hover,
+    [data-theme-style="google"] button.bg-indigo-600:hover,
+    [data-theme-style="google"] button.bg-rose-600:hover,
+    [data-theme-style="google"] button.bg-slate-800:hover,
+    [data-theme-style="google"] button.bg-slate-900:hover {
+      box-shadow: 0 2px 6px 0 rgba(60,64,67,0.3), 0 4px 8px 3px rgba(60,64,67,0.15) !important;
+      transform: translateY(-0.5px) !important;
+    }
+
+    [data-theme-style="google"] .admin-action-btn:active,
+    [data-theme-style="google"] button.bg-blue-600:active {
+      transform: translateY(0) !important;
+      box-shadow: 0 1px 2px 0 rgba(60,64,67,0.3) !important;
+    }
+
+    /* Google Workspace Palette Overrides for Buttons */
+    [data-theme-style="google"] .admin-btn-post-tx,
+    [data-theme-style="google"] button.bg-blue-600 {
+      background-color: #1a73e8 !important;
+      color: #ffffff !important;
+    }
+    [data-theme-style="google"] .admin-btn-post-tx:hover,
+    [data-theme-style="google"] button.bg-blue-600:hover {
+      background-color: #1557b0 !important;
+    }
+
+    [data-theme-style="google"] .admin-btn-new-account,
+    [data-theme-style="google"] button.bg-emerald-600 {
+      background-color: #1e8e3e !important;
+      color: #ffffff !important;
+    }
+    [data-theme-style="google"] .admin-btn-new-account:hover,
+    [data-theme-style="google"] button.bg-emerald-600:hover {
+      background-color: #137333 !important;
+    }
+
+    [data-theme-style="google"] .admin-btn-assess-fees,
+    [data-theme-style="google"] button.bg-purple-600 {
+      background-color: #8430ce !important;
+      color: #ffffff !important;
+    }
+    [data-theme-style="google"] .admin-btn-assess-fees:hover,
+    [data-theme-style="google"] button.bg-purple-600:hover {
+      background-color: #681da8 !important;
+    }
+
+    [data-theme-style="google"] .admin-btn-batch-tx,
+    [data-theme-style="google"] button.bg-indigo-600 {
+      background-color: #174ea6 !important;
+      color: #ffffff !important;
+    }
+    [data-theme-style="google"] .admin-btn-batch-tx:hover,
+    [data-theme-style="google"] button.bg-indigo-600:hover {
+      background-color: #0d3a82 !important;
+    }
+
+    [data-theme-style="google"] .admin-btn-reminders,
+    [data-theme-style="google"] button.bg-rose-600 {
+      background-color: #d93025 !important;
+      color: #ffffff !important;
+    }
+    [data-theme-style="google"] .admin-btn-reminders:hover,
+    [data-theme-style="google"] button.bg-rose-600:hover {
+      background-color: #b31412 !important;
+    }
+
+    [data-theme-style="google"] .admin-btn-directory {
+      border-radius: 9999px !important;
+      border: 1px solid #e0e2ec !important;
+      background-color: #ffffff !important;
+      color: #b3261e !important;
+      font-weight: 500 !important;
+      box-shadow: none !important;
+    }
+    [data-theme-style="google"] .admin-btn-directory:hover {
+      background-color: #fce8e6 !important;
+      border-color: #f2b8b5 !important;
+    }
+
+    [data-theme-style="google"] .admin-btn-open-ledger,
+    [data-theme-style="google"] button.bg-slate-800,
+    [data-theme-style="google"] button.bg-slate-900 {
+      background-color: #3c4043 !important;
+      color: #ffffff !important;
+    }
+    [data-theme-style="google"] .admin-btn-open-ledger:hover,
+    [data-theme-style="google"] button.bg-slate-800:hover,
+    [data-theme-style="google"] button.bg-slate-900:hover {
+      background-color: #202124 !important;
+    }
+
+    [data-theme-style="google"] input,
+    [data-theme-style="google"] select,
+    [data-theme-style="google"] textarea {
+      border-radius: 12px !important;
+      border-color: #c4c7c5 !important;
+    }
+
+    [data-theme-style="google"] input:focus,
+    [data-theme-style="google"] select:focus,
+    [data-theme-style="google"] textarea:focus {
+      border-color: #1a73e8 !important;
+      box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.25) !important;
+    }
+
+    /* =====================================================================
+       THEME PRESET 2: APPLE CUPERTINO / macOS & iOS HIG
+       ===================================================================== */
+    [data-theme-style="apple"] {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", sans-serif !important;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      letter-spacing: -0.012em;
+    }
+
+    [data-theme-style="apple"] body {
+      background-color: #f5f5f7 !important;
+      color: #1d1d1f !important;
+    }
+
+    [data-theme-style="apple"] .bg-slate-50 {
+      background-color: #f5f5f7 !important;
+    }
+
+    /* macOS Translucent Frosted Sidebar */
+    [data-theme-style="apple"] aside.bg-slate-900 {
+      background: rgba(246, 246, 248, 0.94) !important;
+      backdrop-filter: blur(28px) saturate(190%) !important;
+      -webkit-backdrop-filter: blur(28px) saturate(190%) !important;
+      border-right: 1px solid rgba(0, 0, 0, 0.08) !important;
+      color: #1d1d1f !important;
+    }
+
+    [data-theme-style="apple"] aside .border-b.border-slate-800,
+    [data-theme-style="apple"] aside .border-t.border-slate-800 {
+      border-color: rgba(0, 0, 0, 0.06) !important;
+    }
+
+    [data-theme-style="apple"] aside .text-white {
+      color: #1d1d1f !important;
+    }
+
+    [data-theme-style="apple"] aside .text-slate-400,
+    [data-theme-style="apple"] aside .text-slate-500 {
+      color: #86868b !important;
+    }
+
+    [data-theme-style="apple"] aside .text-slate-300 {
+      color: #1d1d1f !important;
+    }
+
+    [data-theme-style="apple"] aside nav button {
+      border-radius: 10px !important;
+      font-weight: 500 !important;
+      color: #333336 !important;
+      transition: background-color 0.15s ease, color 0.15s ease !important;
+    }
+
+    [data-theme-style="apple"] aside nav button:hover {
+      background-color: rgba(0, 0, 0, 0.05) !important;
+      color: #1d1d1f !important;
+    }
+
+    /* Active nav item in Apple macOS style */
+    [data-theme-style="apple"] aside nav button.bg-blue-600 {
+      background-color: #0071e3 !important;
+      color: #ffffff !important;
+      font-weight: 600 !important;
+      box-shadow: 0 1px 3px rgba(0, 113, 227, 0.28), inset 0 1px 0.5px rgba(255, 255, 255, 0.3) !important;
+    }
+
+    [data-theme-style="apple"] aside nav button.bg-blue-600 svg {
+      color: #ffffff !important;
+    }
+
+    /* Apple Squircle Card Styling */
+    [data-theme-style="apple"] .bg-white {
+      border-radius: 18px !important;
+      border: 1px solid rgba(0, 0, 0, 0.06) !important;
+      box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.04), 0 2px 6px -1px rgba(0, 0, 0, 0.02) !important;
+    }
+
+    [data-theme-style="apple"] .border-slate-100,
+    [data-theme-style="apple"] .border-slate-200 {
+      border-color: rgba(0, 0, 0, 0.07) !important;
+    }
+
+    [data-theme-style="apple"] .bg-slate-50\/80,
+    [data-theme-style="apple"] .bg-slate-50\/60,
+    [data-theme-style="apple"] .bg-slate-50\/70 {
+      background-color: rgba(0, 0, 0, 0.025) !important;
+      border-radius: 14px !important;
+      border-color: rgba(0, 0, 0, 0.06) !important;
+    }
+
+    /* Apple Button Styling: Sleek Rounded Capsule / Squircle Consistency */
+    [data-theme-style="apple"] .admin-action-btn,
+    [data-theme-style="apple"] .admin-btn-open-ledger,
+    [data-theme-style="apple"] .admin-btn-reminders,
+    [data-theme-style="apple"] .admin-btn-directory,
+    [data-theme-style="apple"] button.bg-blue-600,
+    [data-theme-style="apple"] button.bg-emerald-600,
+    [data-theme-style="apple"] button.bg-purple-600,
+    [data-theme-style="apple"] button.bg-indigo-600,
+    [data-theme-style="apple"] button.bg-rose-600,
+    [data-theme-style="apple"] button.bg-slate-800,
+    [data-theme-style="apple"] button.bg-slate-900 {
+      border-radius: 980px !important;
+      font-weight: 500 !important;
+      letter-spacing: -0.01em !important;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 1px 0.5px rgba(255, 255, 255, 0.25) !important;
+      transition: background-color 0.15s ease, opacity 0.15s ease, transform 0.1s ease !important;
+    }
+
+    [data-theme-style="apple"] .admin-btn-post-tx,
+    [data-theme-style="apple"] button.bg-blue-600 {
+      background-color: #0071e3 !important;
+      color: #ffffff !important;
+    }
+    [data-theme-style="apple"] .admin-btn-post-tx:hover,
+    [data-theme-style="apple"] button.bg-blue-600:hover {
+      background-color: #0077ed !important;
+    }
+
+    [data-theme-style="apple"] .admin-btn-new-account,
+    [data-theme-style="apple"] button.bg-emerald-600 {
+      background-color: #34c759 !important;
+      color: #ffffff !important;
+    }
+    [data-theme-style="apple"] .admin-btn-new-account:hover,
+    [data-theme-style="apple"] button.bg-emerald-600:hover {
+      background-color: #2db84d !important;
+    }
+
+    [data-theme-style="apple"] .admin-btn-assess-fees,
+    [data-theme-style="apple"] button.bg-purple-600 {
+      background-color: #af52de !important;
+      color: #ffffff !important;
+    }
+    [data-theme-style="apple"] .admin-btn-assess-fees:hover,
+    [data-theme-style="apple"] button.bg-purple-600:hover {
+      background-color: #9f40ce !important;
+    }
+
+    [data-theme-style="apple"] .admin-btn-batch-tx,
+    [data-theme-style="apple"] button.bg-indigo-600 {
+      background-color: #5856d6 !important;
+      color: #ffffff !important;
+    }
+    [data-theme-style="apple"] .admin-btn-batch-tx:hover,
+    [data-theme-style="apple"] button.bg-indigo-600:hover {
+      background-color: #4745be !important;
+    }
+
+    [data-theme-style="apple"] .admin-btn-reminders,
+    [data-theme-style="apple"] button.bg-rose-600 {
+      background-color: #ff3b30 !important;
+      color: #ffffff !important;
+    }
+    [data-theme-style="apple"] .admin-btn-reminders:hover,
+    [data-theme-style="apple"] button.bg-rose-600:hover {
+      background-color: #e0342a !important;
+    }
+
+    [data-theme-style="apple"] .admin-btn-directory {
+      border-radius: 980px !important;
+      border: 1px solid rgba(255, 59, 48, 0.3) !important;
+      background-color: #ffffff !important;
+      color: #ff3b30 !important;
+    }
+    [data-theme-style="apple"] .admin-btn-directory:hover {
+      background-color: #fff2f2 !important;
+    }
+
+    [data-theme-style="apple"] .admin-btn-open-ledger,
+    [data-theme-style="apple"] button.bg-slate-800,
+    [data-theme-style="apple"] button.bg-slate-900 {
+      background-color: #48484a !important;
+      color: #ffffff !important;
+    }
+    [data-theme-style="apple"] .admin-btn-open-ledger:hover,
+    [data-theme-style="apple"] button.bg-slate-800:hover,
+    [data-theme-style="apple"] button.bg-slate-900:hover {
+      background-color: #3a3a3c !important;
+    }
+
+    [data-theme-style="apple"] input,
+    [data-theme-style="apple"] select,
+    [data-theme-style="apple"] textarea {
+      border-radius: 10px !important;
+      border-color: rgba(0, 0, 0, 0.12) !important;
+      background-color: #ffffff !important;
+    }
+
+    [data-theme-style="apple"] input:focus,
+    [data-theme-style="apple"] select:focus,
+    [data-theme-style="apple"] textarea:focus {
+      border-color: #0071e3 !important;
+      box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.2) !important;
+    }
+
+    /* Modals in Apple theme */
+    [data-theme-style="apple"] .fixed.inset-0 > div.bg-white {
+      border-radius: 20px !important;
+      border: 1px solid rgba(0, 0, 0, 0.08) !important;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.18) !important;
     }
   `;
 
   useEffect(() => {
-    // Apply data-theme attribute on root document
+    // Apply data-theme and data-theme-style attribute on root document
     document.documentElement.setAttribute('data-theme', colorTheme);
+    document.documentElement.setAttribute('data-theme-style', themeStyle);
 
     // Apply root CSS variables
     const root = document.documentElement;
@@ -198,7 +702,7 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
       document.head.appendChild(styleEl);
     }
     styleEl.textContent = css;
-  }, [colorTheme, titleFont, palette, css]);
+  }, [colorTheme, titleFont, themeStyle, palette, css]);
 
   return null;
 };

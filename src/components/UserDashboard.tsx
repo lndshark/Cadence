@@ -19,6 +19,7 @@ import {
   Filter,
   Pin,
   QrCode,
+  MessageSquare,
   Calendar,
   GraduationCap,
   ChevronDown,
@@ -37,8 +38,9 @@ import {
   exportCSV,
   exportPDF,
 } from '../utils/formatters';
-import { QuickNotesSection } from './QuickNotesSection';
+import { QuickNotesModal } from './modals/QuickNotesModal';
 import { PaymentQrCodeModal } from './modals/PaymentQrCodeModal';
+import { SquarePaymentModal } from './modals/SquarePaymentModal';
 import { generateQrCodeDataUrl, resolvePaymentUrl } from '../utils/qrcode';
 import {
   getSchoolYearInfo,
@@ -95,6 +97,24 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   // Student Payment QR Code modal state
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
   const [qrModalStudentId, setQrModalStudentId] = useState<string | null>(null);
+
+  // Square Payment Modal state
+  const [isSquareModalOpen, setIsSquareModalOpen] = useState(false);
+  const [squareStudentId, setSquareStudentId] = useState<string | null>(null);
+
+  // Quick Notes Modal state
+  const [isNotesModalOpen, setIsNotesModalOpen] = useState(false);
+  const notesCount = user.notes?.length || 0;
+
+  // Auto-open Square Payment Modal if ?pay=square is in URL
+  React.useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('pay') === 'square') {
+      const studentIdParam = params.get('studentId');
+      setSquareStudentId(studentIdParam || user.students?.[0]?.id || null);
+      setIsSquareModalOpen(true);
+    }
+  }, [user]);
 
   const userTxs = useMemo(() => {
     return transactions.filter(t => t.userId === user.id && t.userId !== 'system_master_account');
@@ -392,15 +412,42 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             <p className="text-xs text-slate-500 mt-0.5">{user.email}</p>
           </div>
 
-          {(isOwnProfile || isAdmin) && (
-            <button
-              onClick={() => onOpenModal(isAdmin ? 'editUser' : 'editProfile', user.id)}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-colors border border-slate-200"
-            >
-              <Edit className="w-3.5 h-3.5" />
-              <span>{isAdmin ? 'Edit Account' : 'Edit Profile'}</span>
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setIsNotesModalOpen(true)}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl transition-all border ${
+                  notesCount > 0
+                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 shadow-2xs'
+                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+                title="Manage internal account notes"
+              >
+                <MessageSquare className={`w-3.5 h-3.5 ${notesCount > 0 ? 'text-amber-600' : 'text-slate-400'}`} />
+                <span>Quick Notes</span>
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.2 rounded-full border ${
+                    notesCount > 0
+                      ? 'bg-amber-200 text-amber-900 border-amber-300'
+                      : 'bg-slate-100 text-slate-500 border-slate-200'
+                  }`}
+                >
+                  {notesCount}
+                </span>
+              </button>
+            )}
+
+            {(isOwnProfile || isAdmin) && (
+              <button
+                onClick={() => onOpenModal(isAdmin ? 'editUser' : 'editProfile', user.id)}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-colors border border-slate-200"
+              >
+                <Edit className="w-3.5 h-3.5" />
+                <span>{isAdmin ? 'Edit Account' : 'Edit Profile'}</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -427,13 +474,23 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               <Pin className="w-4 h-4 fill-white" />
             </div>
             <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-amber-950 uppercase tracking-wider">
-                  Pinned Internal Account Notes
-                </span>
-                <span className="text-[10px] font-semibold bg-amber-200 text-amber-800 px-2 py-0.5 rounded-full border border-amber-300">
-                  Staff Internal
-                </span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-amber-950 uppercase tracking-wider">
+                    Pinned Internal Account Notes
+                  </span>
+                  <span className="text-[10px] font-semibold bg-amber-200 text-amber-800 px-2 py-0.5 rounded-full border border-amber-300">
+                    Staff Internal
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsNotesModalOpen(true)}
+                  className="text-[11px] font-semibold text-amber-900 hover:text-amber-950 underline flex items-center gap-1 shrink-0"
+                >
+                  <MessageSquare className="w-3 h-3 text-amber-700" />
+                  <span>View All Notes ({notesCount})</span>
+                </button>
               </div>
               <div className="mt-2 space-y-1.5">
                 {user.notes.filter(n => n.isPinned).map(pn => (
@@ -478,7 +535,19 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             </h3>
 
             <div className="space-y-2.5">
-              {siteSettings.paymentUrl ? (
+              {siteSettings.paymentMethod === 'square' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSquareStudentId(user.students?.[0]?.id || null);
+                    setIsSquareModalOpen(true);
+                  }}
+                  className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-sm shadow-sm transition-colors"
+                >
+                  <Wallet className="w-4 h-4" />
+                  <span>Make an Online Payment</span>
+                </button>
+              ) : siteSettings.paymentUrl ? (
                 <a
                   href={siteSettings.paymentUrl}
                   target="_blank"
@@ -548,6 +617,29 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                     className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-blue-50 text-blue-700 hover:bg-blue-100 font-semibold rounded-xl text-xs border border-blue-200 transition-colors"
                   >
                     <Mail className="w-4 h-4" /> Email Balance Statement
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsNotesModalOpen(true)}
+                    className={`w-full flex items-center justify-between py-2.5 px-4 font-semibold rounded-xl text-xs border transition-colors ${
+                      notesCount > 0
+                        ? 'bg-amber-50/70 hover:bg-amber-100 text-amber-900 border-amber-200'
+                        : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <MessageSquare className={`w-4 h-4 ${notesCount > 0 ? 'text-amber-600' : 'text-slate-400'}`} />
+                      <span>Quick Notes</span>
+                    </div>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                        notesCount > 0
+                          ? 'bg-amber-200 text-amber-900 border-amber-300'
+                          : 'bg-slate-200/60 text-slate-500 border-slate-300/60'
+                      }`}
+                    >
+                      {notesCount > 0 ? `${notesCount} Available` : '0 Available'}
+                    </span>
                   </button>
                 </>
               )}
@@ -675,19 +767,32 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                             </div>
                           )}
 
-                          {/* Student actions: Payment QR Code for parents/admins, and quick credit/debit/delete for admins */}
-                          <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-100">
+                          {/* Student actions: Payment QR Code for parents/admins, Pay with Square, and quick credit/debit/delete for admins */}
+                          <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-100 flex-wrap">
                             <button
                               type="button"
                               onClick={() => {
                                 setQrModalStudentId(s.id);
                                 setIsQrModalOpen(true);
                               }}
-                              className="flex-1 py-1 px-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold rounded-lg text-[11px] flex items-center justify-center gap-1 transition-colors border border-indigo-200/60"
+                              className="flex-1 min-w-[90px] py-1 px-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold rounded-lg text-[11px] flex items-center justify-center gap-1 transition-colors border border-indigo-200/60"
                               title={`Generate Payment QR Code for ${s.name}`}
                             >
                               <QrCode className="w-3.5 h-3.5 text-indigo-600" /> Payment QR
                             </button>
+                            {siteSettings.paymentMethod === 'square' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSquareStudentId(s.id);
+                                  setIsSquareModalOpen(true);
+                                }}
+                                className="flex-1 min-w-[90px] py-1 px-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg text-[11px] flex items-center justify-center gap-1 transition-colors shadow-2xs"
+                                title={`Pay online via Square for ${s.name}`}
+                              >
+                                <CreditCard className="w-3.5 h-3.5" /> Pay Square
+                              </button>
+                            )}
                             {isAdmin && (
                               <>
                                 <button
@@ -780,17 +885,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           </div>
         </div>
 
-        {/* Right Column: Quick Notes & Transaction History */}
+        {/* Right Column: Transaction History */}
         <div className="lg:col-span-2 space-y-5">
-          {isAdmin && (
-            <QuickNotesSection
-              user={user}
-              activeUser={activeUser}
-              students={user.students}
-              onReloadData={onReloadData}
-              showToast={showToast}
-            />
-          )}
 
           <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 flex flex-col">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-5 pb-4 border-b border-slate-100">
@@ -1315,6 +1411,42 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           siteSettings={siteSettings}
           isAdmin={isAdmin}
           onNavigateToSettings={onNavigateToSettings}
+          onPaySquare={(stuId) => {
+            setSquareStudentId(stuId || null);
+            setIsSquareModalOpen(true);
+          }}
+        />
+      )}
+
+      {/* Square Online Payment Modal */}
+      {isSquareModalOpen && (
+        <SquarePaymentModal
+          isOpen={isSquareModalOpen}
+          onClose={() => setIsSquareModalOpen(false)}
+          user={user}
+          initialStudentId={squareStudentId}
+          siteSettings={siteSettings}
+          onPaymentSuccess={async () => {
+            if (onReloadData) {
+              await onReloadData();
+            }
+            if (showToast) {
+              showToast('Square online payment processed and credited successfully!', 'success');
+            }
+          }}
+        />
+      )}
+
+      {/* Quick Notes Management Modal */}
+      {isAdmin && isNotesModalOpen && (
+        <QuickNotesModal
+          isOpen={isNotesModalOpen}
+          onClose={() => setIsNotesModalOpen(false)}
+          user={user}
+          activeUser={activeUser}
+          students={user.students}
+          onReloadData={onReloadData}
+          showToast={showToast}
         />
       )}
     </div>

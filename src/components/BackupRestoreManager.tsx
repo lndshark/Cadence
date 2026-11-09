@@ -13,6 +13,9 @@ import {
   X,
   FileSpreadsheet,
   RefreshCw,
+  Calendar,
+  ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import {
   apiCreateBackup,
@@ -21,6 +24,9 @@ import {
   apiDeleteBackup,
   apiRestoreBackupInPlace,
   apiUploadAndRestoreBackup,
+  apiFetchBackupSchedule,
+  apiTriggerAutoBackup,
+  BackupScheduleMetadata,
 } from '../services/api';
 import { formatDateTime } from '../utils/formatters';
 import { User } from '../types/ledger';
@@ -47,8 +53,10 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
   };
 
   const [backups, setBackups] = useState<BackupSnapshot[]>([]);
+  const [scheduleInfo, setScheduleInfo] = useState<BackupScheduleMetadata | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
+  const [isTriggeringAuto, setIsTriggeringAuto] = useState(false);
   const [maxBackups] = useState(5);
 
   // Modal states
@@ -72,10 +80,14 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
   const loadBackupsList = async () => {
     setIsLoading(true);
     try {
-      const list = await apiFetchBackups();
+      const [list, sched] = await Promise.all([
+        apiFetchBackups(),
+        apiFetchBackupSchedule().catch(() => null),
+      ]);
       setBackups(list);
+      if (sched) setScheduleInfo(sched);
     } catch (err: any) {
-      console.error('Failed to load backups:', err);
+      console.error('Failed to load backups or schedule:', err);
     } finally {
       setIsLoading(false);
     }
@@ -84,6 +96,23 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
   useEffect(() => {
     loadBackupsList();
   }, []);
+
+  const handleTestAutoBackup = async () => {
+    setIsTriggeringAuto(true);
+    try {
+      const res = await apiTriggerAutoBackup();
+      await loadBackupsList();
+      setScheduleInfo(res.schedule);
+      showToast(
+        `Automated scheduled backup verified: ${res.backup.filename}${res.backup.pruned && res.backup.pruned.length > 0 ? ` (rotated out: ${res.backup.pruned[0]})` : ''}`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err.message || 'Failed to trigger automated backup test', 'error');
+    } finally {
+      setIsTriggeringAuto(false);
+    }
+  };
 
   const handleCreateSnapshot = async () => {
     setIsCreating(true);
@@ -232,6 +261,84 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
             )}
             <span>{isCreating ? 'Creating Snapshot...' : 'Create Backup Snapshot'}</span>
           </button>
+        </div>
+      </div>
+
+      {/* Automated Weekly Backup Schedule Status Card */}
+      <div className="p-4 bg-gradient-to-r from-emerald-50/70 via-teal-50/50 to-blue-50/60 rounded-2xl border border-emerald-200/90 shadow-2xs space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+              <Clock className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h4 className="text-sm font-bold text-slate-800">
+                  Automated Database Backup Schedule
+                </h4>
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-2xs">
+                  <ShieldCheck className="w-3 h-3 text-emerald-600" />
+                  <span>Every Thursday at 3:00 AM</span>
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Automatically archives full database snapshot point-in-time state weekly with 5-slot rotation.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleTestAutoBackup}
+            disabled={isTriggeringAuto}
+            className="px-3.5 py-2 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-2xs shrink-0 disabled:opacity-50"
+            title="Immediately trigger an automated scheduled backup run to verify execution"
+          >
+            {isTriggeringAuto ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+            )}
+            <span>{isTriggeringAuto ? 'Running Scheduled Job...' : 'Test Auto-Backup Run'}</span>
+          </button>
+        </div>
+
+        {/* Schedule Metadata Details */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 pt-1 text-xs">
+          <div className="p-2.5 bg-white/90 rounded-xl border border-emerald-100 shadow-2xs">
+            <span className="text-[10px] font-semibold text-slate-400 block uppercase tracking-wider">
+              Recurrence Interval
+            </span>
+            <span className="font-bold text-slate-800 mt-0.5 block flex items-center gap-1">
+              <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Weekly on Thursdays</span>
+            </span>
+            <span className="text-[11px] text-slate-500">Fixed time: 03:00 AM</span>
+          </div>
+
+          <div className="p-2.5 bg-white/90 rounded-xl border border-emerald-100 shadow-2xs">
+            <span className="text-[10px] font-semibold text-slate-400 block uppercase tracking-wider">
+              Next Scheduled Backup
+            </span>
+            <span className="font-bold text-emerald-700 mt-0.5 block truncate">
+              {scheduleInfo ? scheduleInfo.nextRunFormatted : 'Calculating...'}
+            </span>
+            <span className="text-[11px] text-slate-500">
+              {scheduleInfo ? `Local time (${scheduleInfo.timeString})` : 'Every Thursday'}
+            </span>
+          </div>
+
+          <div className="p-2.5 bg-white/90 rounded-xl border border-emerald-100 shadow-2xs sm:col-span-2 md:col-span-1">
+            <span className="text-[10px] font-semibold text-slate-400 block uppercase tracking-wider">
+              Last Automated Run
+            </span>
+            <span className="font-bold text-slate-800 mt-0.5 block truncate">
+              {scheduleInfo?.lastRun ? formatDateTime(scheduleInfo.lastRun) : 'Pending initial run'}
+            </span>
+            <span className="text-[11px] text-slate-500 truncate block font-mono">
+              {scheduleInfo?.lastFilename || 'Auto-rotates in 5 slots'}
+            </span>
+          </div>
         </div>
       </div>
 

@@ -13,6 +13,7 @@ import {
   LogOut,
   DollarSign,
   Shield,
+  Calendar as CalendarIcon,
 } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -34,13 +35,31 @@ export const Navigation: React.FC<NavigationProps> = ({
 }) => {
   return (
     <aside className="w-full md:w-64 bg-slate-900 text-slate-300 flex flex-col shrink-0 md:sticky top-0 md:h-screen z-20 select-none">
-      <div className="p-5 flex items-center gap-3 text-white font-bold text-lg border-b border-slate-800">
-        <img
-          src={siteSettings.logo || DEFAULT_LOGO_URL}
-          alt="Logo"
-          onError={handleLogoImageError}
-          className="w-9 h-9 rounded-xl object-cover bg-white shrink-0 shadow-md"
-        />
+      <div className="p-5 border-b border-slate-800">
+        {/* Apple macOS Window Control Dots Indicator */}
+        <div className="apple-traffic-lights hidden items-center gap-1.5 mb-2.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-[#ff5f56] inline-block shadow-2xs"></span>
+          <span className="w-2.5 h-2.5 rounded-full bg-[#ffbd2e] inline-block shadow-2xs"></span>
+          <span className="w-2.5 h-2.5 rounded-full bg-[#27c93f] inline-block shadow-2xs"></span>
+        </div>
+
+        {/* Google Material 4-Color Accent Bar */}
+        <div className="google-brand-bar hidden h-1 w-16 rounded-full overflow-hidden mb-2.5 shadow-2xs">
+          <div className="flex h-full w-full">
+            <div className="w-1/4 bg-[#1a73e8]"></div>
+            <div className="w-1/4 bg-[#ea4335]"></div>
+            <div className="w-1/4 bg-[#fbbc04]"></div>
+            <div className="w-1/4 bg-[#34a853]"></div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3 text-white font-bold text-lg">
+          <img
+            src={siteSettings.logo || DEFAULT_LOGO_URL}
+            alt="Logo"
+            onError={handleLogoImageError}
+            className="w-9 h-9 rounded-xl object-cover bg-white shrink-0 shadow-md"
+          />
         <div className="truncate">
           <div
             className="truncate text-base"
@@ -59,6 +78,7 @@ export const Navigation: React.FC<NavigationProps> = ({
           </div>
         </div>
       </div>
+    </div>
 
       <nav className="p-3 flex-1 space-y-1.5 overflow-y-auto">
         {activeUser.isAdmin && (
@@ -100,6 +120,20 @@ export const Navigation: React.FC<NavigationProps> = ({
           <UserIcon className="w-4 h-4 shrink-0" />
           <span>My Account</span>
         </button>
+
+        {Boolean(siteSettings.calendarFeedUrl && siteSettings.calendarFeedUrl.trim()) && (
+          <button
+            onClick={() => setCurrentView('calendar')}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+              currentView === 'calendar'
+                ? 'bg-blue-600 text-white shadow-md'
+                : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <CalendarIcon className="w-4 h-4 shrink-0 text-amber-400" />
+            <span className="truncate">{siteSettings.calendarName?.trim() || 'Calendar'}</span>
+          </button>
+        )}
 
         {activeUser.isAdmin && (
           <>

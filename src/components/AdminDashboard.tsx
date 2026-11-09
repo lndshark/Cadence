@@ -204,31 +204,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       />
 
       {/* Action Bar */}
-      <div className="flex flex-wrap gap-3">
+      <div className="admin-action-bar flex flex-wrap gap-3">
         <button
           onClick={() => onOpenModal('newUser')}
-          className="px-4 py-2.5 bg-emerald-600 text-white rounded-xl shadow-sm hover:bg-emerald-700 flex items-center gap-2 text-sm font-semibold transition-colors"
+          className="admin-action-btn admin-btn-new-account px-4 py-2.5 bg-emerald-600 text-white rounded-xl shadow-sm hover:bg-emerald-700 flex items-center gap-2 text-sm font-semibold transition-all"
         >
           <UserPlus className="w-4 h-4" />
           <span>New Account</span>
         </button>
         <button
           onClick={() => onOpenModal('globalTransaction')}
-          className="px-4 py-2.5 bg-blue-600 text-white rounded-xl shadow-sm hover:bg-blue-700 flex items-center gap-2 text-sm font-semibold transition-colors"
+          className="admin-action-btn admin-btn-post-tx px-4 py-2.5 bg-blue-600 text-white rounded-xl shadow-sm hover:bg-blue-700 flex items-center gap-2 text-sm font-semibold transition-all"
         >
           <Plus className="w-4 h-4" />
           <span>Post Transaction</span>
         </button>
         <button
           onClick={() => onOpenModal('assessFees')}
-          className="px-4 py-2.5 bg-purple-600 text-white rounded-xl shadow-sm hover:bg-purple-700 flex items-center gap-2 text-sm font-semibold transition-colors"
+          className="admin-action-btn admin-btn-assess-fees px-4 py-2.5 bg-purple-600 text-white rounded-xl shadow-sm hover:bg-purple-700 flex items-center gap-2 text-sm font-semibold transition-all"
         >
           <Layers className="w-4 h-4" />
           <span>Assess Fees</span>
         </button>
         <button
           onClick={() => onOpenModal('batchTransaction')}
-          className="px-4 py-2.5 bg-indigo-600 text-white rounded-xl shadow-sm hover:bg-indigo-700 flex items-center gap-2 text-sm font-semibold transition-colors"
+          className="admin-action-btn admin-btn-batch-tx px-4 py-2.5 bg-indigo-600 text-white rounded-xl shadow-sm hover:bg-indigo-700 flex items-center gap-2 text-sm font-semibold transition-all"
         >
           <Users className="w-4 h-4" />
           <span>Batch Credit / Debit</span>
@@ -254,13 +254,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   onFilterDirectory(true);
                   onNavigateToView('directory');
                 }}
-                className="px-3.5 py-1.5 bg-white text-rose-800 hover:bg-rose-50 text-xs font-semibold rounded-lg shadow-sm border border-rose-200 transition-colors"
+                className="admin-btn-directory px-3.5 py-1.5 bg-white text-rose-800 hover:bg-rose-50 text-xs font-semibold rounded-lg shadow-sm border border-rose-200 transition-all"
               >
                 View in Directory
               </button>
               <button
                 onClick={onSendRemindersAll}
-                className="px-3.5 py-1.5 bg-rose-600 text-white hover:bg-rose-700 text-xs font-semibold rounded-lg shadow-sm transition-colors flex items-center gap-1.5"
+                className="admin-action-btn admin-btn-reminders px-3.5 py-1.5 bg-rose-600 text-white hover:bg-rose-700 text-xs font-semibold rounded-lg shadow-sm transition-all flex items-center gap-1.5"
               >
                 <Mail className="w-3.5 h-3.5" />
                 <span>Email All Reminders</span>
@@ -309,7 +309,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
           <button
             onClick={() => onNavigateToView('ledger')}
-            className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-colors shadow-sm"
+            className="admin-btn-open-ledger px-3.5 py-1.5 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-all shadow-sm"
           >
             <BookOpen className="w-3.5 h-3.5" />
             <span>Open Ledger</span>
