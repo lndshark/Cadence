@@ -35,6 +35,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [calendarTimezone, setCalendarTimezone] = useState<string>('');
+  const [isFreeBusy, setIsFreeBusy] = useState<boolean>(false);
+
   // View mode: 'month' or 'agenda'
   const [viewMode, setViewMode] = useState<'month' | 'agenda'>('month');
 
@@ -72,6 +75,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       const data = await apiFetchCalendarEvents(forceRefresh);
       setEvents(data.events || []);
       setCalendarTitle(data.calendarName || configuredName);
+      if (data.timezone) {
+        setCalendarTimezone(data.timezone);
+      }
+      const freeBusyDetected =
+        data.isFreeBusy ||
+        (data.events &&
+          data.events.length > 0 &&
+          data.events.every(e => e.title.trim().toLowerCase() === 'busy'));
+      setIsFreeBusy(Boolean(freeBusyDetected));
+
       if (forceRefresh) {
         onShowToast('Calendar refreshed with latest events', 'success');
       }
@@ -119,8 +132,43 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setCurrentDate(new Date());
   };
 
-  // Build calendar matrix (35 or 42 cells)
+  // Helper: Get local YYYY-MM-DD date key for an event in calendar's timezone
+  const getEventDateKey = (ev: CalendarEvent): string => {
+    if (ev.isAllDay && ev.startDateStr) {
+      return ev.startDateStr;
+    }
+    if (ev.isAllDay) {
+      return ev.start.slice(0, 10);
+    }
+    const d = new Date(ev.start);
+    if (calendarTimezone) {
+      try {
+        const formatter = new Intl.DateTimeFormat('en-US', {
+          timeZone: calendarTimezone,
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        });
+        const parts = formatter.formatToParts(d).reduce((acc, p) => {
+          acc[p.type] = p.value;
+          return acc;
+        }, {} as Record<string, string>);
+        return `${parts.year}-${parts.month}-${parts.day}`;
+      } catch {
+        // fallback
+      }
+    }
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  // Build calendar matrix (35 or 42 cells) with consistent local date keys
   const calendarCells = useMemo(() => {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const toDateKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
     const firstDayOfMonth = new Date(year, month, 1);
     const startingDayOfWeek = firstDayOfMonth.getDay(); // 0 = Sun
     const daysInMonth = new Date(year, month + 1, 0).getDate();
@@ -134,12 +182,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       dayNumber: number;
     }[] = [];
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const today = new Date();
+    const todayStr = toDateKey(today);
 
     // Prev month overflow
     for (let i = startingDayOfWeek - 1; i >= 0; i--) {
       const d = new Date(year, month - 1, daysInPrevMonth - i);
-      const dateKey = d.toISOString().slice(0, 10);
+      const dateKey = toDateKey(d);
       cells.push({
         date: d,
         dateKey,
@@ -152,7 +201,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     // Current month days
     for (let day = 1; day <= daysInMonth; day++) {
       const d = new Date(year, month, day);
-      const dateKey = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const dateKey = toDateKey(d);
       cells.push({
         date: d,
         dateKey,
@@ -166,7 +215,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     const remaining = (cells.length > 35 ? 42 : 35) - cells.length;
     for (let day = 1; day <= remaining; day++) {
       const d = new Date(year, month + 1, day);
-      const dateKey = d.toISOString().slice(0, 10);
+      const dateKey = toDateKey(d);
       cells.push({
         date: d,
         dateKey,
@@ -179,18 +228,47 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     return cells;
   }, [year, month]);
 
-  // Index events by ISO date (YYYY-MM-DD)
+  // Index events by local ISO date (YYYY-MM-DD), with full multi-day span support
   const eventsByDate = useMemo(() => {
     const map = new Map<string, CalendarEvent[]>();
+    const pad = (n: number) => String(n).padStart(2, '0');
+
     for (const ev of filteredEvents) {
       if (!ev.start) continue;
-      const dateKey = ev.start.slice(0, 10);
-      if (!map.has(dateKey)) {
-        map.set(dateKey, []);
+
+      const startKey = getEventDateKey(ev);
+
+      if (ev.isAllDay) {
+        // Multi-day all-day event expansion across every covered calendar day
+        const endKey = ev.endDateStr || (ev.end ? ev.end.slice(0, 10) : startKey);
+        const [sy, sm, sd] = startKey.split('-').map(Number);
+        const [ey, em, ed] = endKey.split('-').map(Number);
+
+        const curr = new Date(sy, sm - 1, sd, 12, 0, 0);
+        const targetEnd = new Date(ey, em - 1, ed, 12, 0, 0);
+
+        // In RFC 5545, DTEND is exclusive for all-day events when end > start
+        const isMultiDay = targetEnd.getTime() > curr.getTime();
+        const limitMs = isMultiDay ? targetEnd.getTime() : curr.getTime() + 24 * 3600 * 1000;
+
+        let safety = 0;
+        while (curr.getTime() < limitMs && safety < 60) {
+          const k = `${curr.getFullYear()}-${pad(curr.getMonth() + 1)}-${pad(curr.getDate())}`;
+          if (!map.has(k)) map.set(k, []);
+          map.get(k)!.push(ev);
+          curr.setDate(curr.getDate() + 1);
+          safety++;
+        }
+      } else {
+        // Timed event: indexed precisely to its local start date
+        if (!map.has(startKey)) {
+          map.set(startKey, []);
+        }
+        map.get(startKey)!.push(ev);
       }
-      map.get(dateKey)!.push(ev);
     }
-    // Sort each day's events by start time
+
+    // Sort each day's events: all-day first, then by start time
     map.forEach(list => {
       list.sort((a, b) => {
         if (a.isAllDay && !b.isAllDay) return -1;
@@ -198,57 +276,53 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         return a.start.localeCompare(b.start);
       });
     });
+
     return map;
   }, [filteredEvents]);
 
   // Agenda view: Upcoming events from today onward (or filtered by month if requested)
   const upcomingEvents = useMemo(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const today = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const todayStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
     const sorted = [...filteredEvents].sort((a, b) => a.start.localeCompare(b.start));
-    const upcoming = sorted.filter(e => e.start.slice(0, 10) >= todayStr);
+
+    const upcoming = sorted.filter(e => {
+      const endKey = e.isAllDay
+        ? e.endDateStr || (e.end ? e.end.slice(0, 10) : getEventDateKey(e))
+        : getEventDateKey(e);
+      return endKey >= todayStr;
+    });
+
     return upcoming.length > 0 ? upcoming : sorted;
   }, [filteredEvents]);
 
-  // Group upcoming events by date
+  // Group upcoming events by local date
   const groupedUpcomingEvents = useMemo(() => {
     const groups: { dateKey: string; dateLabel: string; events: CalendarEvent[] }[] = [];
-    let currentKey = '';
-    let currentList: CalendarEvent[] = [];
+    const dateMap = new Map<string, CalendarEvent[]>();
 
     for (const ev of upcomingEvents) {
-      const key = ev.start.slice(0, 10);
-      if (key !== currentKey) {
-        if (currentList.length > 0) {
-          const d = new Date(currentKey + 'T12:00:00');
-          groups.push({
-            dateKey: currentKey,
-            dateLabel: d.toLocaleDateString('default', {
-              weekday: 'short',
-              month: 'short',
-              day: 'numeric',
-              year: 'numeric',
-            }),
-            events: currentList,
-          });
-        }
-        currentKey = key;
-        currentList = [ev];
-      } else {
-        currentList.push(ev);
+      const key = getEventDateKey(ev);
+      if (!dateMap.has(key)) {
+        dateMap.set(key, []);
       }
+      dateMap.get(key)!.push(ev);
     }
 
-    if (currentList.length > 0) {
-      const d = new Date(currentKey + 'T12:00:00');
+    const sortedKeys = Array.from(dateMap.keys()).sort();
+    for (const key of sortedKeys) {
+      const [y, m, d] = key.split('-').map(Number);
+      const dateObj = new Date(y, m - 1, d, 12, 0, 0); // Noon avoids daylight saving shifts
       groups.push({
-        dateKey: currentKey,
-        dateLabel: d.toLocaleDateString('default', {
+        dateKey: key,
+        dateLabel: dateObj.toLocaleDateString(undefined, {
           weekday: 'short',
           month: 'short',
           day: 'numeric',
           year: 'numeric',
         }),
-        events: currentList,
+        events: dateMap.get(key)!,
       });
     }
 
@@ -260,10 +334,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     if (ev.isAllDay) return 'All Day';
     try {
       const s = new Date(ev.start);
-      const startStr = s.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      const startStr = s.toLocaleTimeString([], {
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone: calendarTimezone || undefined,
+      });
       if (ev.end) {
         const e = new Date(ev.end);
-        const endStr = e.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        const endStr = e.toLocaleTimeString([], {
+          hour: 'numeric',
+          minute: '2-digit',
+          timeZone: calendarTimezone || undefined,
+        });
         return `${startStr} - ${endStr}`;
       }
       return startStr;
@@ -272,13 +354,56 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     }
   };
 
-  // Helper: Format date for Google Calendar link (YYYYMMDDTHHMMSSZ or YYYYMMDD)
-  const formatGoogleDate = (isoStr: string, isAllDay?: boolean) => {
-    try {
-      const d = new Date(isoStr);
-      if (isAllDay) {
-        return d.toISOString().slice(0, 10).replace(/-/g, '');
+  // Helper: Format event date for display in modals and cards (supports multi-day all-day spans)
+  const formatDisplayDate = (ev: CalendarEvent): string => {
+    const [y, m, d] = getEventDateKey(ev).split('-').map(Number);
+    const dateObj = new Date(y, m - 1, d, 12, 0, 0);
+
+    if (!ev.isAllDay) {
+      return new Date(ev.start).toLocaleDateString(undefined, {
+        weekday: 'long',
+        month: 'long',
+        day: 'numeric',
+        year: 'numeric',
+        timeZone: calendarTimezone || undefined,
+      });
+    }
+
+    const startStr = dateObj.toLocaleDateString(undefined, {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    });
+
+    const endKey = ev.endDateStr || (ev.end ? ev.end.slice(0, 10) : '');
+    if (endKey && endKey > getEventDateKey(ev)) {
+      const [ey, em, ed] = endKey.split('-').map(Number);
+      // In RFC 5545, DTEND is exclusive for all-day events: subtract 1 day for inclusive human display
+      const endDateObj = new Date(ey, em - 1, ed, 12, 0, 0);
+      endDateObj.setDate(endDateObj.getDate() - 1);
+      if (endDateObj.getTime() > dateObj.getTime()) {
+        const endStr = endDateObj.toLocaleDateString(undefined, {
+          weekday: 'long',
+          month: 'long',
+          day: 'numeric',
+          year: 'numeric',
+        });
+        return `${startStr} – ${endStr}`;
       }
+    }
+
+    return startStr;
+  };
+
+  // Helper: Format date for Google Calendar link (YYYYMMDDTHHMMSSZ or YYYYMMDD)
+  const formatGoogleDate = (isoStr: string, isAllDay?: boolean, dateStr?: string) => {
+    try {
+      if (isAllDay) {
+        if (dateStr) return dateStr.replace(/-/g, '');
+        return isoStr.slice(0, 10).replace(/-/g, '');
+      }
+      const d = new Date(isoStr);
       return d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
     } catch {
       return isoStr.replace(/[-:]/g, '');
@@ -287,13 +412,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
   // Helper: Generate Google Calendar Link for individual event
   const getGoogleCalendarEventUrl = (ev: CalendarEvent) => {
-    const start = formatGoogleDate(ev.start, ev.isAllDay);
-    let end = ev.end ? formatGoogleDate(ev.end, ev.isAllDay) : start;
-    if (ev.isAllDay && (!ev.end || ev.end === ev.start)) {
+    const start = formatGoogleDate(ev.start, ev.isAllDay, ev.startDateStr);
+    let end = ev.end ? formatGoogleDate(ev.end, ev.isAllDay, ev.endDateStr) : start;
+    if (ev.isAllDay && (!ev.end || end === start)) {
       try {
-        const d = new Date(ev.start);
-        d.setDate(d.getDate() + 1);
-        end = d.toISOString().slice(0, 10).replace(/-/g, '');
+        const [y, m, d] = (ev.startDateStr || ev.start.slice(0, 10)).split('-').map(Number);
+        const nextDay = new Date(y, m - 1, d + 1, 12, 0, 0);
+        const pad = (n: number) => String(n).padStart(2, '0');
+        end = `${nextDay.getFullYear()}${pad(nextDay.getMonth() + 1)}${pad(nextDay.getDate())}`;
       } catch {
         // fallback
       }
@@ -314,8 +440,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       path: '/calendar/action/compose',
       rru: 'addevent',
       subject: ev.title,
-      startdt: ev.start,
-      enddt: ev.end || ev.start,
+      startdt: ev.isAllDay ? (ev.startDateStr || ev.start.slice(0, 10)) : ev.start,
+      enddt: ev.isAllDay ? (ev.endDateStr || ev.end?.slice(0, 10) || ev.start.slice(0, 10)) : (ev.end || ev.start),
       body: ev.description || '',
       location: ev.location || '',
       allday: ev.isAllDay ? 'true' : 'false',
@@ -325,23 +451,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
   // Helper: Download single event .ics
   const handleDownloadSingleIcs = (ev: CalendarEvent) => {
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const toIcsDate = (isoStr: string, isAllDay?: boolean) => {
-      const d = new Date(isoStr);
-      if (isAllDay) {
-        return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
-      }
-      return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
-    };
-
     const dtStart = ev.isAllDay
-      ? `DTSTART;VALUE=DATE:${toIcsDate(ev.start, true)}`
-      : `DTSTART:${toIcsDate(ev.start)}`;
-    const dtEnd = ev.end
-      ? ev.isAllDay
-        ? `DTEND;VALUE=DATE:${toIcsDate(ev.end, true)}`
-        : `DTEND:${toIcsDate(ev.end)}`
-      : dtStart.replace('DTSTART', 'DTEND');
+      ? `DTSTART;VALUE=DATE:${(ev.startDateStr || ev.start.slice(0, 10)).replace(/-/g, '')}`
+      : `DTSTART:${new Date(ev.start).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')}`;
+
+    let dtEnd = dtStart.replace('DTSTART', 'DTEND');
+    if (ev.end) {
+      dtEnd = ev.isAllDay
+        ? `DTEND;VALUE=DATE:${(ev.endDateStr || ev.end.slice(0, 10)).replace(/-/g, '')}`
+        : `DTEND:${new Date(ev.end).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')}`;
+    }
 
     const clean = (s: string) => s.replace(/\r?\n/g, '\\n').replace(/,/g, '\\,').replace(/;/g, '\\;');
 
@@ -352,7 +471,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       'CALSCALE:GREGORIAN',
       'BEGIN:VEVENT',
       `UID:${ev.id}@ledgersystem`,
-      `DTSTAMP:${toIcsDate(new Date().toISOString())}`,
+      `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')}`,
       `SUMMARY:${clean(ev.title)}`,
       dtStart,
       dtEnd,
@@ -361,7 +480,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       'STATUS:CONFIRMED',
       'END:VEVENT',
       'END:VCALENDAR',
-    ].filter(Boolean).join('\r\n');
+    ]
+      .filter(Boolean)
+      .join('\r\n');
 
     const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -446,9 +567,20 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                 Live Feed
               </span>
+              {calendarTimezone && (
+                <span
+                  className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 hidden sm:inline"
+                  title="Calendar Timezone"
+                >
+                  {calendarTimezone}
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
               Synced with external calendar • {events.length} event{events.length === 1 ? '' : 's'} loaded
+              {calendarTimezone && (
+                <span className="sm:hidden ml-1">• {calendarTimezone}</span>
+              )}
             </p>
           </div>
         </div>
@@ -476,6 +608,57 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Google Calendar Free/Busy Privacy Mode Warning Banner */}
+      {isFreeBusy && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 text-amber-900 shadow-xs animate-in fade-in duration-200 space-y-3">
+          <div className="flex items-start gap-3">
+            <div className="p-2 bg-amber-100 text-amber-700 rounded-xl shrink-0 mt-0.5">
+              <AlertCircle className="w-5 h-5" />
+            </div>
+            <div className="flex-1 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-amber-950">
+                  Google Calendar Privacy Mode Detected (&ldquo;See only free/busy&rdquo;)
+                </h4>
+                <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-amber-200/70 text-amber-900 border border-amber-300">
+                  Privacy Setting Active
+                </span>
+              </div>
+              <p className="text-xs text-amber-800 leading-relaxed">
+                All events in this feed are displaying as <strong>&ldquo;Busy&rdquo;</strong> because your Google Calendar sharing permission is set to <em>&ldquo;See only free/busy (hide details)&rdquo;</em>. In this mode, Google Calendar also completely omits all-day events (such as Nov 20) and any event marked as &ldquo;Free&rdquo; (such as Nov 23).
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-white/90 rounded-xl p-4 border border-amber-200/90 text-xs text-amber-950 space-y-2.5 shadow-2xs">
+            <div className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+              <span>How to display real event titles and all-day events:</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-2xs leading-relaxed">
+              <div className="p-3 bg-white rounded-lg border border-amber-200 shadow-2xs space-y-1">
+                <div className="font-bold text-indigo-700 flex items-center gap-1.5">
+                  <span className="w-4 h-4 rounded-full bg-indigo-100 text-indigo-700 inline-flex items-center justify-center text-[10px] font-bold">1</span>
+                  Option A: Use Secret iCal Address (Recommended)
+                </div>
+                <p className="text-slate-600">
+                  In Google Calendar, open <strong>Settings</strong> &gt; click your calendar on the left &gt; scroll down to <strong>Integrate calendar</strong> &gt; copy the <strong>Secret address in iCal format</strong>. Paste that URL into Settings here. Your calendar remains private while showing all rehearsal names and all-day schedules.
+                </p>
+              </div>
+
+              <div className="p-3 bg-white rounded-lg border border-amber-200 shadow-2xs space-y-1">
+                <div className="font-bold text-emerald-700 flex items-center gap-1.5">
+                  <span className="w-4 h-4 rounded-full bg-emerald-100 text-emerald-700 inline-flex items-center justify-center text-[10px] font-bold">2</span>
+                  Option B: Allow Public Event Details
+                </div>
+                <p className="text-slate-600">
+                  In Google Calendar, open <strong>Settings</strong> &gt; click your calendar on the left &gt; under <strong>Access permissions for events</strong>, switch the dropdown next to &ldquo;Make available to public&rdquo; from <em>&ldquo;See only free/busy&rdquo;</em> to <strong>&ldquo;See all event details&rdquo;</strong>.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Error Banner */}
       {error && (
@@ -657,6 +840,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                               : new Date(ev.start).toLocaleTimeString([], {
                                   hour: 'numeric',
                                   minute: '2-digit',
+                                  timeZone: calendarTimezone || undefined,
                                 })}
                           </span>
                           <span>{ev.title}</span>
@@ -809,13 +993,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 <Clock className="w-4 h-4 text-indigo-600 mt-0.5 shrink-0" />
                 <div>
                   <div className="font-bold text-slate-800">Date & Time</div>
-                  <div className="mt-0.5 text-slate-600">
-                    {new Date(selectedEvent.start).toLocaleDateString('default', {
-                      weekday: 'long',
-                      month: 'long',
-                      day: 'numeric',
-                      year: 'numeric',
-                    })}
+                  <div className="mt-0.5 text-slate-600 font-medium">
+                    {formatDisplayDate(selectedEvent)}
                   </div>
                   <div className="text-indigo-600 font-semibold mt-0.5">
                     {formatEventTime(selectedEvent)}

@@ -2002,6 +2002,13 @@ router.post('/settings', async (req: Request, res: Response) => {
 
     db.run('BEGIN TRANSACTION;');
     try {
+      if (newSettings.calendarFeedUrl !== undefined) {
+        if (typeof newSettings.calendarFeedUrl === 'string' && newSettings.calendarFeedUrl.trim()) {
+          newSettings.calendarFeedUrl = normalizeCalendarUrl(newSettings.calendarFeedUrl);
+        }
+        clearFeedCache();
+      }
+
       for (const [key, value] of Object.entries(newSettings)) {
         const valStr = typeof value === 'boolean' ? (value ? '1' : '0') : String(value ?? '');
         db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, valStr]);
@@ -2009,10 +2016,6 @@ router.post('/settings', async (req: Request, res: Response) => {
 
       if (newSettings.masterAccountName) {
         db.run("UPDATE users SET name = ? WHERE id = 'system_master_account'", [String(newSettings.masterAccountName).trim()]);
-      }
-
-      if (newSettings.calendarFeedUrl !== undefined) {
-        clearFeedCache();
       }
 
       addAuditLog(db, 'UPDATE_SETTINGS', 'Admin', null, 'System settings updated');
@@ -2468,6 +2471,7 @@ router.get('/calendar/events', async (req: Request, res: Response) => {
       calendarName: map['calendarName'] || result.calendarName || map['title'] || 'Organization Calendar',
       calendarDescription: result.calendarDescription,
       timezone: result.timezone,
+      isFreeBusy: result.isFreeBusy,
       events: result.events,
       totalCount: result.totalCount,
       fetchedAt: result.fetchedAt,
@@ -2495,6 +2499,7 @@ router.post('/calendar/test-feed', async (req: Request, res: Response) => {
       calendarName: result.calendarName,
       calendarDescription: result.calendarDescription,
       timezone: result.timezone,
+      isFreeBusy: result.isFreeBusy,
       totalCount: result.totalCount,
       sampleEvents: result.events.slice(0, 5),
       message: `Connected successfully! Found ${result.totalCount} calendar events.`,

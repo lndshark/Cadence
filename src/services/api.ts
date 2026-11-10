@@ -712,6 +712,7 @@ export async function apiFetchCalendarEvents(forceRefresh?: boolean): Promise<{
   calendarName: string;
   calendarDescription?: string;
   timezone?: string;
+  isFreeBusy?: boolean;
   events: CalendarEvent[];
   totalCount: number;
   fetchedAt?: string;
@@ -730,6 +731,7 @@ export async function apiTestCalendarFeed(url: string): Promise<{
   calendarName: string;
   calendarDescription?: string;
   timezone?: string;
+  isFreeBusy?: boolean;
   totalCount: number;
   sampleEvents: CalendarEvent[];
   message: string;

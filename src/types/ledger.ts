@@ -94,6 +94,8 @@ export interface CalendarEvent {
   status: string;
   url?: string;
   isRecurring?: boolean;
+  startDateStr?: string; // Literal YYYY-MM-DD
+  endDateStr?: string;   // Literal YYYY-MM-DD
 }
 
 export interface AuditLog {

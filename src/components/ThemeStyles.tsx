@@ -340,14 +340,22 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
     }
 
     /* Google Button Styling: Rounded Material Pill Consistency across Dashboard & Action Bars */
-    [data-theme-style="google"] .admin-action-bar {
-      gap: 0.75rem !important;
+    [data-theme-style="google"] .admin-action-bar,
+    [data-theme-style="google"] .user-action-bar {
+      gap: 0.65rem !important;
+    }
+
+    [data-theme-style="google"] .student-action-bar {
+      gap: 0.45rem !important;
     }
 
     [data-theme-style="google"] .admin-action-btn,
     [data-theme-style="google"] .admin-btn-open-ledger,
     [data-theme-style="google"] .admin-btn-reminders,
     [data-theme-style="google"] .admin-btn-directory,
+    [data-theme-style="google"] .user-action-btn,
+    [data-theme-style="google"] a.user-action-btn,
+    [data-theme-style="google"] .student-action-btn,
     [data-theme-style="google"] button.bg-blue-600,
     [data-theme-style="google"] button.bg-emerald-600,
     [data-theme-style="google"] button.bg-purple-600,
@@ -356,7 +364,6 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
     [data-theme-style="google"] button.bg-slate-800,
     [data-theme-style="google"] button.bg-slate-900 {
       border-radius: 9999px !important;
-      box-shadow: 0 1px 3px 0 rgba(60,64,67,0.3), 0 1px 2px 0 rgba(60,64,67,0.15) !important;
       font-weight: 500 !important;
       letter-spacing: 0.015em !important;
       font-family: 'Roboto', 'Google Sans', sans-serif !important;
@@ -457,6 +464,186 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
     [data-theme-style="google"] button.bg-slate-800:hover,
     [data-theme-style="google"] button.bg-slate-900:hover {
       background-color: #202124 !important;
+    }
+
+    /* Google Workspace User Dashboard Action Bar & Student Actions */
+    [data-theme-style="google"] .user-action-bar .user-action-btn {
+      padding-top: 0.65rem !important;
+      padding-bottom: 0.65rem !important;
+      min-height: 42px !important;
+      font-size: 0.8125rem !important;
+    }
+
+    /* Primary Pay Button: Google Blue Filled Pill */
+    [data-theme-style="google"] .user-btn-pay,
+    [data-theme-style="google"] a.user-btn-pay,
+    [data-theme-style="google"] .student-btn-square {
+      background-color: #1a73e8 !important;
+      color: #ffffff !important;
+      border: 1px solid #1a73e8 !important;
+      box-shadow: 0 1px 3px 0 rgba(60,64,67,0.3), 0 1px 2px 0 rgba(60,64,67,0.15) !important;
+    }
+    [data-theme-style="google"] .user-btn-pay:hover,
+    [data-theme-style="google"] a.user-btn-pay:hover,
+    [data-theme-style="google"] .student-btn-square:hover {
+      background-color: #1557b0 !important;
+      border-color: #1557b0 !important;
+      box-shadow: 0 2px 6px 0 rgba(60,64,67,0.3), 0 4px 8px 3px rgba(60,64,67,0.15) !important;
+      transform: translateY(-0.5px) !important;
+    }
+
+    /* QR Code Scan Button: Material Charcoal Neutral Pill */
+    [data-theme-style="google"] .user-btn-qr {
+      background-color: #3c4043 !important;
+      color: #ffffff !important;
+      border: 1px solid #3c4043 !important;
+      box-shadow: 0 1px 3px 0 rgba(60,64,67,0.3) !important;
+    }
+    [data-theme-style="google"] .user-btn-qr:hover {
+      background-color: #202124 !important;
+      border-color: #202124 !important;
+      box-shadow: 0 2px 6px 0 rgba(60,64,67,0.3) !important;
+      transform: translateY(-0.5px) !important;
+    }
+
+    /* Student QR Code: Material Blue Tonal Pill */
+    [data-theme-style="google"] .student-btn-qr {
+      background-color: #e8f0fe !important;
+      color: #174ea6 !important;
+      border: 1px solid #d2e3fc !important;
+      box-shadow: none !important;
+    }
+    [data-theme-style="google"] .student-btn-qr:hover {
+      background-color: #d2e3fc !important;
+      border-color: #aecbfa !important;
+      color: #1557b0 !important;
+    }
+
+    /* Credit (Payment): Material Green Tonal Pill */
+    [data-theme-style="google"] .user-btn-credit,
+    [data-theme-style="google"] .student-btn-credit {
+      background-color: #e6f4ea !important;
+      color: #137333 !important;
+      border: 1px solid #ceead6 !important;
+      box-shadow: none !important;
+    }
+    [data-theme-style="google"] .user-btn-credit:hover,
+    [data-theme-style="google"] .student-btn-credit:hover {
+      background-color: #ceead6 !important;
+      border-color: #a8dab5 !important;
+      color: #0d652d !important;
+    }
+
+    /* Debit (Charge) & Student Delete: Material Red Tonal Pill */
+    [data-theme-style="google"] .user-btn-debit,
+    [data-theme-style="google"] .student-btn-debit,
+    [data-theme-style="google"] .student-btn-delete {
+      background-color: #fce8e6 !important;
+      color: #c5221f !important;
+      border: 1px solid #fad2cf !important;
+      box-shadow: none !important;
+    }
+    [data-theme-style="google"] .user-btn-debit:hover,
+    [data-theme-style="google"] .student-btn-debit:hover,
+    [data-theme-style="google"] .student-btn-delete:hover {
+      background-color: #fad2cf !important;
+      border-color: #f6aea9 !important;
+      color: #a50e0e !important;
+    }
+
+    /* Email Statement: Material Blue Tonal Pill */
+    [data-theme-style="google"] .user-btn-email {
+      background-color: #e8f0fe !important;
+      color: #174ea6 !important;
+      border: 1px solid #d2e3fc !important;
+      box-shadow: none !important;
+    }
+    [data-theme-style="google"] .user-btn-email:hover {
+      background-color: #d2e3fc !important;
+      border-color: #aecbfa !important;
+      color: #1557b0 !important;
+    }
+
+    /* Quick Notes (Header & Card): Material Amber Tonal Pill */
+    [data-theme-style="google"] .user-btn-notes,
+    [data-theme-style="google"] .user-btn-notes-card {
+      background-color: #fef7e0 !important;
+      color: #b06000 !important;
+      border: 1px solid #feefc3 !important;
+      box-shadow: none !important;
+    }
+    [data-theme-style="google"] .user-btn-notes:hover,
+    [data-theme-style="google"] .user-btn-notes-card:hover {
+      background-color: #feefc3 !important;
+      border-color: #fdd663 !important;
+      color: #8c4c00 !important;
+    }
+
+    /* Edit Profile / Account: Material Outlined Surface Pill */
+    [data-theme-style="google"] .user-btn-edit {
+      background-color: #ffffff !important;
+      color: #1f1f1f !important;
+      border: 1px solid #dadce0 !important;
+      box-shadow: none !important;
+    }
+    [data-theme-style="google"] .user-btn-edit:hover {
+      background-color: #f1f3f4 !important;
+      border-color: #c4c7c5 !important;
+      color: #1a73e8 !important;
+    }
+
+    /* Student Action Bar Buttons Unified Dimensions */
+    [data-theme-style="google"] .student-action-btn {
+      padding: 0.35rem 0.65rem !important;
+      font-size: 0.72rem !important;
+      border-radius: 9999px !important;
+    }
+
+    /* School Year Toggle & Statement Icon Buttons */
+    [data-theme-style="google"] .user-btn-sy-toggle {
+      border-radius: 9999px !important;
+      font-weight: 500 !important;
+      font-family: 'Roboto', 'Google Sans', sans-serif !important;
+      background-color: #f1f3f4 !important;
+      border: 1px solid #dadce0 !important;
+      color: #444746 !important;
+      box-shadow: none !important;
+    }
+    [data-theme-style="google"] .user-btn-sy-toggle:hover {
+      background-color: #e8f0fe !important;
+      color: #174ea6 !important;
+      border-color: #aecbfa !important;
+    }
+
+    [data-theme-style="google"] .user-icon-btn {
+      border-radius: 9999px !important;
+      background-color: #ffffff !important;
+      border: 1px solid #dadce0 !important;
+      color: #444746 !important;
+      transition: all 0.15s ease !important;
+    }
+    [data-theme-style="google"] .user-icon-btn:hover {
+      background-color: #eaeff8 !important;
+      color: #1a73e8 !important;
+      border-color: #aecbfa !important;
+    }
+
+    /* Auxiliary Account Actions (Delete Account, Link Student, Add Student) */
+    [data-theme-style="google"] .user-btn-delete-account {
+      background-color: #fce8e6 !important;
+      color: #c5221f !important;
+      border: 1px solid #fad2cf !important;
+      border-radius: 9999px !important;
+    }
+    [data-theme-style="google"] .user-btn-delete-account:hover {
+      background-color: #fad2cf !important;
+      color: #a50e0e !important;
+    }
+
+    [data-theme-style="google"] .user-btn-link-student,
+    [data-theme-style="google"] .user-btn-add-student {
+      border-radius: 9999px !important;
+      border-color: #dadce0 !important;
     }
 
     [data-theme-style="google"] input,
@@ -652,6 +839,172 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
     [data-theme-style="apple"] button.bg-slate-800:hover,
     [data-theme-style="apple"] button.bg-slate-900:hover {
       background-color: #3a3a3c !important;
+    }
+
+    /* Apple Cupertino User Dashboard Action Bar & Student Actions */
+    [data-theme-style="apple"] .user-action-bar {
+      gap: 0.65rem !important;
+    }
+
+    [data-theme-style="apple"] .student-action-bar {
+      gap: 0.45rem !important;
+    }
+
+    [data-theme-style="apple"] .user-action-btn,
+    [data-theme-style="apple"] a.user-action-btn,
+    [data-theme-style="apple"] .student-action-btn {
+      border-radius: 980px !important;
+      font-weight: 500 !important;
+      letter-spacing: -0.01em !important;
+      transition: background-color 0.15s ease, opacity 0.15s ease, transform 0.1s ease !important;
+    }
+
+    [data-theme-style="apple"] .user-action-bar .user-action-btn {
+      padding-top: 0.65rem !important;
+      padding-bottom: 0.65rem !important;
+      min-height: 42px !important;
+      font-size: 0.8125rem !important;
+    }
+
+    /* Primary Pay Button: Apple System Blue */
+    [data-theme-style="apple"] .user-btn-pay,
+    [data-theme-style="apple"] a.user-btn-pay,
+    [data-theme-style="apple"] .student-btn-square {
+      background-color: #0071e3 !important;
+      color: #ffffff !important;
+      border: none !important;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 1px 0.5px rgba(255, 255, 255, 0.25) !important;
+    }
+    [data-theme-style="apple"] .user-btn-pay:hover,
+    [data-theme-style="apple"] a.user-btn-pay:hover,
+    [data-theme-style="apple"] .student-btn-square:hover {
+      background-color: #0077ed !important;
+    }
+
+    /* QR Code Button: Apple Dark / Charcoal Capsule */
+    [data-theme-style="apple"] .user-btn-qr {
+      background-color: #48484a !important;
+      color: #ffffff !important;
+      border: none !important;
+    }
+    [data-theme-style="apple"] .user-btn-qr:hover {
+      background-color: #3a3a3c !important;
+    }
+
+    /* Student QR Code: Apple Translucent Blue Capsule */
+    [data-theme-style="apple"] .student-btn-qr {
+      background-color: rgba(0, 113, 227, 0.08) !important;
+      color: #0071e3 !important;
+      border: 1px solid rgba(0, 113, 227, 0.18) !important;
+    }
+    [data-theme-style="apple"] .student-btn-qr:hover {
+      background-color: rgba(0, 113, 227, 0.16) !important;
+    }
+
+    /* Credit (Payment): Apple System Green Capsule */
+    [data-theme-style="apple"] .user-btn-credit,
+    [data-theme-style="apple"] .student-btn-credit {
+      background-color: rgba(52, 199, 89, 0.12) !important;
+      color: #248a3d !important;
+      border: 1px solid rgba(52, 199, 89, 0.25) !important;
+    }
+    [data-theme-style="apple"] .user-btn-credit:hover,
+    [data-theme-style="apple"] .student-btn-credit:hover {
+      background-color: rgba(52, 199, 89, 0.2) !important;
+    }
+
+    /* Debit (Charge) & Student Delete: Apple System Red Capsule */
+    [data-theme-style="apple"] .user-btn-debit,
+    [data-theme-style="apple"] .student-btn-debit,
+    [data-theme-style="apple"] .student-btn-delete {
+      background-color: rgba(255, 59, 48, 0.1) !important;
+      color: #d70015 !important;
+      border: 1px solid rgba(255, 59, 48, 0.22) !important;
+    }
+    [data-theme-style="apple"] .user-btn-debit:hover,
+    [data-theme-style="apple"] .student-btn-debit:hover,
+    [data-theme-style="apple"] .student-btn-delete:hover {
+      background-color: rgba(255, 59, 48, 0.18) !important;
+    }
+
+    /* Email Statement: Apple System Blue Capsule */
+    [data-theme-style="apple"] .user-btn-email {
+      background-color: rgba(0, 113, 227, 0.08) !important;
+      color: #0071e3 !important;
+      border: 1px solid rgba(0, 113, 227, 0.2) !important;
+    }
+    [data-theme-style="apple"] .user-btn-email:hover {
+      background-color: rgba(0, 113, 227, 0.16) !important;
+    }
+
+    /* Quick Notes: Apple System Amber Capsule */
+    [data-theme-style="apple"] .user-btn-notes,
+    [data-theme-style="apple"] .user-btn-notes-card {
+      background-color: rgba(255, 149, 0, 0.12) !important;
+      color: #b25000 !important;
+      border: 1px solid rgba(255, 149, 0, 0.25) !important;
+    }
+    [data-theme-style="apple"] .user-btn-notes:hover,
+    [data-theme-style="apple"] .user-btn-notes-card:hover {
+      background-color: rgba(255, 149, 0, 0.2) !important;
+    }
+
+    /* Edit Profile / Account: Apple Hairline White Capsule */
+    [data-theme-style="apple"] .user-btn-edit {
+      background-color: #ffffff !important;
+      color: #1d1d1f !important;
+      border: 1px solid rgba(0, 0, 0, 0.12) !important;
+    }
+    [data-theme-style="apple"] .user-btn-edit:hover {
+      background-color: rgba(0, 0, 0, 0.04) !important;
+      color: #0071e3 !important;
+    }
+
+    /* Student Action Bar Buttons Unified Dimensions */
+    [data-theme-style="apple"] .student-action-btn {
+      padding: 0.35rem 0.65rem !important;
+      font-size: 0.72rem !important;
+      border-radius: 980px !important;
+    }
+
+    /* School Year Toggle & Statement Icon Buttons */
+    [data-theme-style="apple"] .user-btn-sy-toggle {
+      border-radius: 980px !important;
+      background-color: rgba(0, 0, 0, 0.04) !important;
+      border: 1px solid rgba(0, 0, 0, 0.08) !important;
+      color: #1d1d1f !important;
+    }
+    [data-theme-style="apple"] .user-btn-sy-toggle:hover {
+      background-color: rgba(0, 113, 227, 0.08) !important;
+      color: #0071e3 !important;
+    }
+
+    [data-theme-style="apple"] .user-icon-btn {
+      border-radius: 980px !important;
+      background-color: rgba(0, 0, 0, 0.03) !important;
+      border: 1px solid rgba(0, 0, 0, 0.08) !important;
+      color: #1d1d1f !important;
+    }
+    [data-theme-style="apple"] .user-icon-btn:hover {
+      background-color: rgba(0, 113, 227, 0.08) !important;
+      color: #0071e3 !important;
+    }
+
+    /* Auxiliary Account Actions (Delete Account, Link Student, Add Student) */
+    [data-theme-style="apple"] .user-btn-delete-account {
+      background-color: rgba(255, 59, 48, 0.08) !important;
+      color: #d70015 !important;
+      border: 1px solid rgba(255, 59, 48, 0.2) !important;
+      border-radius: 980px !important;
+    }
+    [data-theme-style="apple"] .user-btn-delete-account:hover {
+      background-color: rgba(255, 59, 48, 0.16) !important;
+    }
+
+    [data-theme-style="apple"] .user-btn-link-student,
+    [data-theme-style="apple"] .user-btn-add-student {
+      border-radius: 980px !important;
+      border-color: rgba(0, 0, 0, 0.12) !important;
     }
 
     [data-theme-style="apple"] input,

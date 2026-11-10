@@ -79,6 +79,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     message: string;
     calendarName?: string;
     totalCount?: number;
+    isFreeBusy?: boolean;
   } | null>(null);
   const [showCalendarGuide, setShowCalendarGuide] = useState(false);
 
@@ -164,16 +165,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setCalendarFeedStatus(null);
     try {
       const res = await apiTestCalendarFeed(formData.calendarFeedUrl.trim());
+      const isFreeBusyDetected =
+        res.isFreeBusy ||
+        (res.sampleEvents &&
+          res.sampleEvents.length > 0 &&
+          res.sampleEvents.every(e => e.title.trim().toLowerCase() === 'busy'));
+
       setCalendarFeedStatus({
         success: true,
         message: res.message || 'Calendar feed verified successfully!',
         calendarName: res.calendarName,
         totalCount: res.totalCount,
+        isFreeBusy: Boolean(isFreeBusyDetected),
       });
       if (res.calendarName && !formData.calendarName?.trim()) {
         setFormData(prev => ({ ...prev, calendarName: res.calendarName }));
       }
-      onShowToast(`Feed verified! Found ${res.totalCount ?? 0} events.`, 'success');
+      if (isFreeBusyDetected) {
+        onShowToast(`Feed verified (${res.totalCount ?? 0} events), but Google Calendar is in Free/Busy mode.`, 'info');
+      } else {
+        onShowToast(`Feed verified! Found ${res.totalCount ?? 0} events.`, 'success');
+      }
     } catch (err: any) {
       setCalendarFeedStatus({
         success: false,
@@ -1212,26 +1224,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 {calendarFeedStatus && (
-                  <div
-                    className={`px-3 py-1.5 rounded-xl border text-xs flex items-center gap-2 ${
-                      calendarFeedStatus.success
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : 'bg-rose-50 border-rose-200 text-rose-800'
-                    }`}
-                  >
-                    {calendarFeedStatus.success ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    ) : (
-                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                    )}
-                    <span>
-                      {calendarFeedStatus.message}
-                      {calendarFeedStatus.totalCount !== undefined && (
-                        <span className="font-bold ml-1">
-                          ({calendarFeedStatus.totalCount} events parsed)
-                        </span>
+                  <div className="w-full space-y-2 mt-1">
+                    <div
+                      className={`px-3 py-1.5 rounded-xl border text-xs flex items-center gap-2 ${
+                        calendarFeedStatus.success
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-rose-50 border-rose-200 text-rose-800'
+                      }`}
+                    >
+                      {calendarFeedStatus.success ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
                       )}
-                    </span>
+                      <span>
+                        {calendarFeedStatus.message}
+                        {calendarFeedStatus.totalCount !== undefined && (
+                          <span className="font-bold ml-1">
+                            ({calendarFeedStatus.totalCount} events parsed)
+                          </span>
+                        )}
+                      </span>
+                    </div>
+
+                    {calendarFeedStatus.isFreeBusy && (
+                      <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-2xs space-y-1.5 leading-relaxed">
+                        <div className="font-bold text-amber-950 flex items-center gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          <span>Google Calendar &ldquo;Free/Busy&rdquo; Privacy Mode Detected</span>
+                        </div>
+                        <p className="text-amber-800">
+                          Google Calendar is currently exporting events as <strong>&ldquo;Busy&rdquo;</strong> and hiding all-day &amp; transparent events.
+                          To display real event titles and all-day rehearsals:
+                        </p>
+                        <ul className="list-disc list-inside space-y-0.5 text-slate-700 pl-1">
+                          <li>
+                            <strong>Recommended:</strong> In Google Calendar Settings &gt; [Your Calendar] &gt; <em>Integrate calendar</em>, copy the <strong>Secret address in iCal format</strong> and paste it above.
+                          </li>
+                          <li>
+                            <strong>Or:</strong> Under <em>Access permissions for events</em>, switch from &ldquo;See only free/busy&rdquo; to <strong>&ldquo;See all event details&rdquo;</strong>.
+                          </li>
+                        </ul>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
