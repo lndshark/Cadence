@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import { UserPlus, Edit, Plus, X, Shield, Users, Info } from 'lucide-react';
 import { User } from '../../types/ledger';
+import { getStudentSchoolLevel } from '../../utils/schoolYear';
 
 interface UserModalProps {
   isOpen: boolean;
   type: 'newUser' | 'editUser' | 'editProfile';
   user?: User | null;
+  schoolYearStart?: string;
   onClose: () => void;
   onSubmit: (data: any) => Promise<void>;
 }
@@ -14,6 +16,7 @@ export const UserModal: React.FC<UserModalProps> = ({
   isOpen,
   type,
   user,
+  schoolYearStart,
   onClose,
   onSubmit,
 }) => {
@@ -124,13 +127,18 @@ export const UserModal: React.FC<UserModalProps> = ({
 
     setSubmitting(true);
     try {
+      const enrichedStudents = validStudents.map(s => ({
+        ...s,
+        schoolLevel: getStudentSchoolLevel(s.graduationYear, undefined, schoolYearStart),
+      }));
+
       await onSubmit({
         name: name.trim(),
         email: email.trim(),
         phoneNumber: phoneNumber.trim() || undefined,
         isAdmin,
         newPassword: password.trim() ? password.trim() : undefined,
-        students: validStudents,
+        students: enrichedStudents,
       });
       onClose();
     } catch (err: any) {
@@ -410,19 +418,17 @@ export const UserModal: React.FC<UserModalProps> = ({
                           <label className="block text-[10px] font-semibold text-slate-500 mb-1">
                             School Level
                           </label>
-                          <select
-                            value={student.schoolLevel}
-                            onChange={e => {
-                              const lvl = e.target.value;
-                              setStudents(prev =>
-                                prev.map((s, idx) => (idx === i ? { ...s, schoolLevel: lvl } : s))
-                              );
-                            }}
-                            className="w-full px-2 py-1.5 rounded-lg border border-slate-200 text-xs outline-none bg-white focus:ring-2 focus:ring-blue-500"
+                          <div
+                            className="h-[34px] px-2.5 rounded-lg border border-slate-200 bg-slate-100/70 flex items-center justify-between"
+                            title="Determined dynamically from Graduation Year and School Year"
                           >
-                            <option value="High School">High School</option>
-                            <option value="Middle School">Middle School</option>
-                          </select>
+                            <span className="text-xs font-semibold text-slate-700">
+                              {getStudentSchoolLevel(student.graduationYear, undefined, schoolYearStart)}
+                            </span>
+                            <span className="text-[10px] font-medium text-slate-400 bg-white px-1.5 py-0.5 rounded border border-slate-200/60">
+                              Auto
+                            </span>
+                          </div>
                         </div>
                       </div>
                     </div>

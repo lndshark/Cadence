@@ -117,6 +117,49 @@ function addAuditLog(db: any, action: string, actorName: string, actorId: string
   );
 }
 
+function computeStudentSchoolLevel(
+  graduationYear: number | string | null | undefined,
+  refDate?: string | Date,
+  schoolYearStartStr: string = '08-01'
+): 'High School' | 'Middle School' {
+  if (!graduationYear) return 'High School';
+  const gradYearNum = typeof graduationYear === 'number' ? graduationYear : parseInt(String(graduationYear).trim(), 10);
+  if (isNaN(gradYearNum)) return 'High School';
+
+  let date: Date;
+  if (!refDate) {
+    date = new Date();
+  } else if (typeof refDate === 'string') {
+    const parts = refDate.split('-');
+    if (parts.length >= 3) {
+      date = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+    } else {
+      date = new Date(refDate);
+    }
+  } else {
+    date = refDate;
+  }
+
+  let [monthStr, dayStr] = (schoolYearStartStr || '08-01').split('-');
+  let startMonth = parseInt(monthStr, 10);
+  let startDay = parseInt(dayStr, 10);
+  if (isNaN(startMonth) || startMonth < 1 || startMonth > 12) startMonth = 8;
+  if (isNaN(startDay) || startDay < 1 || startDay > 31) startDay = 1;
+
+  const currentCalYear = date.getFullYear();
+  const currentMonth = date.getMonth() + 1;
+  const currentDay = date.getDate();
+
+  const isAfterOrOnCutoff =
+    currentMonth > startMonth || (currentMonth === startMonth && currentDay >= startDay);
+
+  const academicStartYear = isAfterOrOnCutoff ? currentCalYear : currentCalYear - 1;
+  const seniorGradYear = academicStartYear + 1;
+
+  // Grade 6-8 (gradYearNum >= seniorGradYear + 4) is Middle School; Grade 9-12 (<= seniorGradYear + 3) is High School
+  return gradYearNum >= seniorGradYear + 4 ? 'Middle School' : 'High School';
+}
+
 // ==========================================
 // AUTHENTICATION ENDPOINTS
 // ==========================================
@@ -358,7 +401,10 @@ router.get('/data', async (_req: Request, res: Response) => {
     `);
 
     // 2. Fetch all students mapped to user with individual calculated balance
-    const studentRows = queryAll(db, `
+    const schoolYearStartSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'schoolYearStart'");
+    const currentSchoolYearStart = (schoolYearStartSetting?.value as string) || '08-01';
+
+    const rawStudentRows = queryAll(db, `
       SELECT 
         s.id, 
         s.user_id as userId, 
@@ -376,6 +422,11 @@ router.get('/data', async (_req: Request, res: Response) => {
       FROM students s
       ORDER BY s.name ASC
     `);
+
+    const studentRows = rawStudentRows.map(s => ({
+      ...s,
+      schoolLevel: computeStudentSchoolLevel(s.graduationYear, undefined, currentSchoolYearStart),
+    }));
 
     // Ensure system_master_account is always present with its calculated balance
     const masterAccountNameSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'masterAccountName'");
@@ -1115,13 +1166,11 @@ router.post('/transactions/assess-fees', async (req: Request, res: Response) => 
         studentIds
       );
     } else {
+      const schoolYearStartSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'schoolYearStart'");
+      const currentSchoolYearStart = (schoolYearStartSetting?.value as string) || '08-01';
+
       let sql = 'SELECT id, user_id, name, graduation_year, section, school_level FROM students WHERE 1=1';
       const params: any[] = [];
-
-      if (targetLevel && targetLevel !== 'Both' && targetLevel !== 'all') {
-        sql += ' AND school_level = ?';
-        params.push(targetLevel);
-      }
 
       if (targetCohort && targetCohort !== 'all') {
         sql += ' AND CAST(graduation_year AS TEXT) = ?';
@@ -1137,7 +1186,14 @@ router.post('/transactions/assess-fees', async (req: Request, res: Response) => 
         }
       }
 
-      students = queryAll(db, sql, params);
+      let allCandidates = queryAll(db, sql, params);
+      if (targetLevel && targetLevel !== 'Both' && targetLevel !== 'all') {
+        allCandidates = allCandidates.filter(s => {
+          const studentLevel = computeStudentSchoolLevel(s.graduation_year, date, currentSchoolYearStart);
+          return studentLevel === targetLevel;
+        });
+      }
+      students = allCandidates;
     }
 
     if (students.length === 0) {
@@ -1479,10 +1535,14 @@ router.post('/users', async (req: Request, res: Response) => {
         [userId, name.trim(), email.trim(), phoneNumber || null, hash, isAdmin ? 1 : 0, mustChange, now]
       );
 
+      const schoolYearStartSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'schoolYearStart'");
+      const currentSchoolYearStart = (schoolYearStartSetting?.value as string) || '08-01';
+
       if (Array.isArray(students)) {
         for (const s of students) {
           if (s.name && s.name.trim()) {
             const studentId = `st_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+            const derivedLevel = computeStudentSchoolLevel(s.graduationYear, undefined, currentSchoolYearStart);
             db.run(
               `INSERT INTO students (id, user_id, name, graduation_year, section, school_level, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -1492,7 +1552,7 @@ router.post('/users', async (req: Request, res: Response) => {
                 s.name.trim(),
                 parseInt(s.graduationYear) || null,
                 s.section || null,
-                s.schoolLevel || 'High School',
+                derivedLevel,
                 now
               ]
             );
@@ -1569,9 +1629,13 @@ router.put('/users/:id', async (req: Request, res: Response) => {
       if (Array.isArray(students)) {
         db.run('DELETE FROM students WHERE user_id = ?', [id]);
         const now = new Date().toISOString();
+        const schoolYearStartSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'schoolYearStart'");
+        const currentSchoolYearStart = (schoolYearStartSetting?.value as string) || '08-01';
+
         for (const s of students) {
           if (s.name && s.name.trim()) {
             const stId = s.id || `st_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+            const derivedLevel = computeStudentSchoolLevel(s.graduationYear, undefined, currentSchoolYearStart);
             db.run(
               `INSERT INTO students (id, user_id, name, graduation_year, section, school_level, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -1581,7 +1645,7 @@ router.put('/users/:id', async (req: Request, res: Response) => {
                 s.name.trim(),
                 parseInt(s.graduationYear) || null,
                 s.section || null,
-                s.schoolLevel || 'High School',
+                derivedLevel,
                 now
               ]
             );

@@ -67,6 +67,43 @@ export function getCohortGradYears(seniorGradYear: string, pastYears = 3, future
   return years;
 }
 
+/**
+ * Determines a student's School Level ('High School' | 'Middle School')
+ * from their graduation year and an optional reference date (or school year start).
+ * 
+ * In any academic year (ending in endYear / seniorGradYear):
+ * - High School (Grades 9–12):
+ *   Grade 12 (Seniors): endYear
+ *   Grade 11 (Juniors): endYear + 1
+ *   Grade 10 (Sophomores): endYear + 2
+ *   Grade 9 (Freshmen): endYear + 3
+ * - Middle School (Grades 6–8):
+ *   Grade 8: endYear + 4
+ *   Grade 7: endYear + 5
+ *   Grade 6: endYear + 6 (and beyond)
+ * 
+ * Therefore, a student is in Middle School if gradYear >= endYear + 4.
+ * Otherwise, the student is in High School.
+ */
+export function getStudentSchoolLevel(
+  graduationYear: number | string | undefined | null,
+  refDate: Date | string = new Date(),
+  schoolYearStartStr: string = '08-01'
+): 'High School' | 'Middle School' {
+  if (!graduationYear) return 'High School';
+  const yr = typeof graduationYear === 'number' ? graduationYear : parseInt(String(graduationYear).trim(), 10);
+  if (isNaN(yr)) return 'High School';
+
+  const dateObj = typeof refDate === 'string' ? new Date(refDate) : refDate;
+  const safeDate = isNaN(dateObj.getTime()) ? new Date() : dateObj;
+  const syInfo = getSchoolYearInfo(schoolYearStartStr, safeDate);
+
+  if (yr >= syInfo.endYear + 4) {
+    return 'Middle School';
+  }
+  return 'High School';
+}
+
 export interface SchoolYearDateRange {
   startYear: number;
   endYear: number;

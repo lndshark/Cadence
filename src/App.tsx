@@ -18,7 +18,6 @@ import {
   apiUpdateSettings,
   apiCreateCategory,
   apiDeleteCategory,
-  apiGraduateMiddleSchool,
   apiWriteOffSenior,
   apiBatchWriteOffSeniors,
   apiImportTransactions,
@@ -481,20 +480,6 @@ export default function App() {
     });
   };
 
-  // Graduate Middle School to High School
-  const handleGraduateMiddleSchool = async (studentIds: string[]) => {
-    if (studentIds.length === 0) return;
-    try {
-      const author = activeUser?.name || 'Admin';
-      const res = await apiGraduateMiddleSchool(studentIds, author);
-      await loadData();
-      showToast(`Successfully promoted ${res.updatedCount || studentIds.length} Middle School student(s) to High School.`);
-    } catch (err: any) {
-      showToast(err.message, 'error');
-      throw err;
-    }
-  };
-
   // Senior Write-Off (single & batch)
   const handleWriteOffSenior = async (payload: {
     userId: string;
@@ -842,7 +827,6 @@ export default function App() {
               onAddCategory={handleAddCategory}
               onDeleteCategory={handleDeleteCategory}
               onCloseoutSeniorClass={handleSeniorCloseout}
-              onGraduateMiddleSchool={handleGraduateMiddleSchool}
               onNavigateToUser={uid => {
                 setSelectedUserId(uid);
                 setCurrentView('user');
@@ -902,6 +886,7 @@ export default function App() {
           isOpen={userModal.isOpen}
           type={userModal.type}
           user={userModal.user}
+          schoolYearStart={siteSettings.schoolYearStart}
           onClose={() => setUserModal(prev => ({ ...prev, isOpen: false }))}
           onSubmit={handleSaveUser}
         />

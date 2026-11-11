@@ -41,7 +41,7 @@ import { MultiSearchableSelect } from './SearchableSelect';
 import { apiCreateUser, apiUpdateUser, apiDeleteUser } from '../services/api';
 import { BackupRestoreManager } from './BackupRestoreManager';
 import { TransactionCsvImportModal } from './modals/TransactionCsvImportModal';
-import { getSchoolYearInfo, getCohortGradYears } from '../utils/schoolYear';
+import { getSchoolYearInfo, getCohortGradYears, getStudentSchoolLevel } from '../utils/schoolYear';
 
 export interface SeniorRecord {
   id: string;
@@ -73,7 +73,6 @@ interface AdminFunctionsProps {
   onAddCategory: (name: string, type: 'credit' | 'debit') => Promise<void>;
   onDeleteCategory: (name: string) => Promise<void>;
   onCloseoutSeniorClass: (onlyPaid: boolean, targetGradYear?: string) => Promise<void>;
-  onGraduateMiddleSchool: (studentIds: string[]) => Promise<void>;
   onNavigateToUser?: (userId: string) => void;
   onWriteOffSenior?: (payload: { userId: string; studentId?: string | null; amount: number; description: string }) => Promise<void>;
   onBatchWriteOffSeniors?: (items: Array<{ userId: string; studentId?: string | null; amount: number; description?: string }>) => Promise<void>;
@@ -96,7 +95,6 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   onAddCategory,
   onDeleteCategory,
   onCloseoutSeniorClass,
-  onGraduateMiddleSchool,
   onNavigateToUser,
   onWriteOffSenior,
   onBatchWriteOffSeniors,
@@ -134,26 +132,17 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   const [selectedSeniorGradYear, setSelectedSeniorGradYear] = useState<string>(
     schoolYearInfo.seniorGradYear
   );
-  const [selectedMsTargetGradYear, setSelectedMsTargetGradYear] = useState<string>(
-    schoolYearInfo.msTargetGradYear
-  );
 
   // Sync cohort graduation years if schoolYearStart changes in siteSettings
   useEffect(() => {
     setSelectedSeniorGradYear(schoolYearInfo.seniorGradYear);
-    setSelectedMsTargetGradYear(schoolYearInfo.msTargetGradYear);
-  }, [schoolYearInfo.seniorGradYear, schoolYearInfo.msTargetGradYear]);
+  }, [schoolYearInfo.seniorGradYear]);
 
   const currentYear = selectedSeniorGradYear;
-  const targetMsGradYear = selectedMsTargetGradYear;
 
   const seniorCohortOptions = useMemo(
     () => getCohortGradYears(schoolYearInfo.seniorGradYear, 3, 5),
     [schoolYearInfo.seniorGradYear]
-  );
-  const msCohortOptions = useMemo(
-    () => getCohortGradYears(schoolYearInfo.msTargetGradYear, 3, 5),
-    [schoolYearInfo.msTargetGradYear]
   );
 
   const graduatingUsers = useMemo(() => {
@@ -185,7 +174,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
             email: u.email,
             phone: u.phoneNumber,
             graduationYear: s.graduationYear,
-            schoolLevel: s.schoolLevel || 'High School',
+            schoolLevel: getStudentSchoolLevel(s.graduationYear, undefined, siteSettings?.schoolYearStart),
             studentBalance: sBal,
             userBalance: u.balance,
             isUnpaid: hasDebt && debtAmount > 0,
@@ -633,95 +622,6 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     );
   };
 
-  // Graduate Middle School Students (Middle School with graduation year = currentYear + 4)
-  const eligibleMsStudents = useMemo(() => {
-    const list: Array<{
-      studentId: string;
-      studentName: string;
-      parentName: string;
-      userId: string;
-      graduationYear: string | number;
-      schoolLevel: string;
-      balance: number;
-    }> = [];
-
-    users
-      .filter(u => u.id !== 'system_master_account')
-      .forEach(u => {
-        (u.students || []).forEach(s => {
-          const isMs = (s.schoolLevel || '').toLowerCase() === 'middle school';
-          const isTargetGradYear = String(s.graduationYear).trim() === targetMsGradYear;
-          if (isMs && isTargetGradYear) {
-            list.push({
-              studentId: s.id,
-              studentName: s.name,
-              parentName: u.name,
-              userId: u.id,
-              graduationYear: s.graduationYear,
-              schoolLevel: s.schoolLevel,
-              balance: s.balance ?? 0,
-            });
-          }
-        });
-      });
-
-    return list.sort((a, b) => a.studentName.localeCompare(b.studentName));
-  }, [users, targetMsGradYear]);
-
-  // Selected MS students for batch move (default: all selected)
-  const [selectedMsStudentIds, setSelectedMsStudentIds] = useState<string[]>([]);
-  const [isGraduatingMs, setIsGraduatingMs] = useState(false);
-  const [msSearchQuery, setMsSearchQuery] = useState('');
-
-  // Whenever eligible list changes, default to selecting all
-  useEffect(() => {
-    setSelectedMsStudentIds(eligibleMsStudents.map(s => s.studentId));
-  }, [eligibleMsStudents]);
-
-  const filteredEligibleMsStudents = useMemo(() => {
-    if (!msSearchQuery.trim()) return eligibleMsStudents;
-    const q = msSearchQuery.toLowerCase();
-    return eligibleMsStudents.filter(
-      s =>
-        s.studentName.toLowerCase().includes(q) ||
-        s.parentName.toLowerCase().includes(q)
-    );
-  }, [eligibleMsStudents, msSearchQuery]);
-
-  const handleSelectAllMs = () => {
-    setSelectedMsStudentIds(eligibleMsStudents.map(s => s.studentId));
-  };
-
-  const handleDeselectAllMs = () => {
-    setSelectedMsStudentIds([]);
-  };
-
-  const handleToggleMsStudent = (id: string) => {
-    setSelectedMsStudentIds(prev =>
-      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
-    );
-  };
-
-  const handleBatchGraduateMs = async () => {
-    if (selectedMsStudentIds.length === 0) return;
-    setIsGraduatingMs(true);
-    setStatusNotice(null);
-    try {
-      await onGraduateMiddleSchool(selectedMsStudentIds);
-      setStatusNotice({
-        type: 'success',
-        text: `Successfully graduated and moved ${selectedMsStudentIds.length} student(s) to High School.`,
-      });
-    } catch (err: any) {
-      setStatusNotice({
-        type: 'error',
-        text: err.message || 'Failed to graduate Middle School students.',
-      });
-    } finally {
-      setIsGraduatingMs(false);
-    }
-  };
-
   const handleSendEmailBatch = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatusNotice(null);
@@ -944,7 +844,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 name: rawStudent.trim(),
                 graduationYear: parseInt(rawGrad) || null,
                 section: rawSection || '',
-                schoolLevel: rawLevel || 'High School',
+                schoolLevel: getStudentSchoolLevel(rawGrad, undefined, siteSettings?.schoolYearStart),
               });
             }
           }
@@ -1639,175 +1539,6 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                   <Trash2 className="w-3.5 h-3.5" /> Archive Settled Accounts ({settledSeniorRecords.length})
                 </button>
               </div>
-            </div>
-          </div>
-
-          {/* Graduate Middle School to High School */}
-          <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 flex flex-col justify-between lg:col-span-3">
-            <div>
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
-                <div className="flex items-center gap-2">
-                  <div className="p-2 rounded-xl bg-purple-50 text-purple-700 border border-purple-100">
-                    <GraduationCap className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="text-base font-bold text-slate-800">Graduate Middle School</h3>
-                      <span className="text-[11px] font-semibold px-2.5 py-0.5 bg-purple-100 text-purple-800 rounded-full border border-purple-200">
-                        {schoolYearInfo.schoolYearLabel} School Year
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-500">
-                      Promote Middle School 8th graders in Class of {targetMsGradYear} (academic cohort for {schoolYearInfo.schoolYearLabel}) to High School in batch.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 flex-wrap">
-                  <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 text-xs">
-                    <span className="font-semibold text-slate-600">Cohort:</span>
-                    <select
-                      value={selectedMsTargetGradYear}
-                      onChange={e => setSelectedMsTargetGradYear(e.target.value)}
-                      className="bg-transparent font-bold text-purple-700 outline-none cursor-pointer"
-                    >
-                      {msCohortOptions.map(yr => (
-                        <option key={yr} value={yr}>
-                          Class of {yr} {yr === schoolYearInfo.msTargetGradYear ? `(Active ${schoolYearInfo.schoolYearLabel})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <span className="text-xs font-semibold px-2.5 py-1 bg-purple-50 text-purple-700 rounded-lg border border-purple-100">
-                    Target Grad Year: Class of {targetMsGradYear}
-                  </span>
-                  <span className="text-xs font-semibold px-2.5 py-1 bg-slate-100 text-slate-600 rounded-lg">
-                    {eligibleMsStudents.length} eligible
-                  </span>
-                </div>
-              </div>
-
-              {eligibleMsStudents.length > 0 && (
-                <div className="mt-3 mb-3 flex flex-wrap items-center justify-between gap-2.5 bg-slate-50/70 p-3 rounded-xl border border-slate-200/70">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleSelectAllMs}
-                      className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold transition-colors shadow-2xs flex items-center gap-1"
-                    >
-                      <CheckSquare className="w-3.5 h-3.5 text-blue-600" /> Select All ({eligibleMsStudents.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleDeselectAllMs}
-                      className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold transition-colors shadow-2xs flex items-center gap-1"
-                    >
-                      <Square className="w-3.5 h-3.5 text-slate-400" /> Deselect All
-                    </button>
-                    <span className="text-xs font-medium text-slate-500 ml-1">
-                      {selectedMsStudentIds.length} of {eligibleMsStudents.length} selected
-                    </span>
-                  </div>
-
-                  <div className="w-full sm:w-64">
-                    <input
-                      type="text"
-                      placeholder="Filter by student or parent..."
-                      value={msSearchQuery}
-                      onChange={e => setMsSearchQuery(e.target.value)}
-                      className="w-full text-xs px-3 py-1.5 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-purple-500"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {eligibleMsStudents.length === 0 ? (
-                <div className="p-8 text-center bg-slate-50 border border-dashed border-slate-200 rounded-xl my-3">
-                  <GraduationCap className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                  <p className="text-sm font-semibold text-slate-700">No Eligible Middle School Students Found</p>
-                  <p className="text-xs text-slate-400 max-w-md mx-auto mt-1">
-                    There are currently no students set to "Middle School" with graduation year {targetMsGradYear} ({schoolYearInfo.schoolYearLabel} school year + 4). 
-                    When rising 8th graders are registered with graduation year {targetMsGradYear}, they will appear here.
-                  </p>
-                </div>
-              ) : filteredEligibleMsStudents.length === 0 ? (
-                <div className="p-6 text-center bg-slate-50 border border-slate-200 rounded-xl my-3 text-xs text-slate-500">
-                  No students match your filter query.
-                </div>
-              ) : (
-                <div className="max-h-64 overflow-y-auto border border-slate-200 rounded-xl bg-white shadow-inner divide-y divide-slate-100 mb-4">
-                  <div className="bg-slate-50/80 px-4 py-2 sticky top-0 z-10 flex items-center justify-between text-2xs font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200">
-                    <div className="flex items-center gap-3">
-                      <span className="w-5 text-center">✓</span>
-                      <span>Student Name</span>
-                    </div>
-                    <div className="flex items-center gap-6">
-                      <span className="hidden sm:inline">Parent / Account</span>
-                      <span>Current Level</span>
-                      <span>Class</span>
-                    </div>
-                  </div>
-                  {filteredEligibleMsStudents.map(student => {
-                    const isChecked = selectedMsStudentIds.includes(student.studentId);
-                    return (
-                      <label
-                        key={student.studentId}
-                        className={`flex items-center justify-between px-4 py-2.5 text-xs cursor-pointer transition-colors ${
-                          isChecked ? 'bg-purple-50/40 hover:bg-purple-50/70' : 'hover:bg-slate-50'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3 min-w-0 pr-3">
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => handleToggleMsStudent(student.studentId)}
-                            className="w-4 h-4 text-purple-600 rounded border-slate-300 focus:ring-purple-500 cursor-pointer"
-                          />
-                          <div>
-                            <span className="font-semibold text-slate-800 block truncate">
-                              {student.studentName}
-                            </span>
-                            <span className="text-2xs text-slate-400 sm:hidden">
-                              Parent: {student.parentName}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-4 shrink-0 text-right">
-                          <span className="hidden sm:inline text-slate-600 font-medium">
-                            {student.parentName}
-                          </span>
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-2xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
-                            {student.schoolLevel}
-                          </span>
-                          <span className="text-slate-500 font-mono text-2xs">
-                            {student.graduationYear}
-                          </span>
-                        </div>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs text-slate-500">
-                Moving selected students changes their school level from <span className="font-semibold text-amber-700">Middle School</span> to <span className="font-semibold text-blue-700">High School</span>. All student balances and transaction histories are fully preserved.
-              </div>
-              <button
-                type="button"
-                disabled={selectedMsStudentIds.length === 0 || isGraduatingMs}
-                onClick={handleBatchGraduateMs}
-                className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
-              >
-                <GraduationCap className="w-4 h-4" />
-                <span>
-                  {isGraduatingMs
-                    ? 'Graduating to High School...'
-                    : `Graduate & Move to High School (${selectedMsStudentIds.length})`}
-                </span>
-              </button>
             </div>
           </div>
 
