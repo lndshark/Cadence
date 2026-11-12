@@ -30,6 +30,10 @@ export interface User {
   requiresPasswordChange: boolean;
   createdAt?: string;
   lastEmailed?: string;
+  needsReview?: boolean;
+  reviewReason?: string | null;
+  reviewTaggedAt?: string | null;
+  reviewTaggedBy?: string | null;
   balance: number;
   students: Student[];
   notes?: UserNote[];

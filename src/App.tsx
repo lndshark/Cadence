@@ -705,6 +705,9 @@ export default function App() {
               onBatchCredit={uids => setBatchModal({ isOpen: true, initialType: 'credit', initialUserIds: uids })}
               onBatchDebit={uids => setBatchModal({ isOpen: true, initialType: 'debit', initialUserIds: uids })}
               onBatchDelete={handleBatchDeleteUsers}
+              currentUser={activeUser}
+              onReloadData={loadData}
+              onShowToast={showToast}
             />
           )}
 

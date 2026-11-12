@@ -242,6 +242,49 @@ export async function apiDeleteUser(id: string): Promise<void> {
   }
 }
 
+export async function apiToggleUserReview(
+  id: string,
+  payload?: {
+    needsReview?: boolean;
+    reason?: string;
+    authorName?: string;
+  }
+): Promise<{
+  needsReview: boolean;
+  reviewReason?: string | null;
+  reviewTaggedAt?: string | null;
+  reviewTaggedBy?: string | null;
+}> {
+  const res = await fetch(`${API_BASE}/users/${id}/toggle-review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update review status');
+  }
+  return data;
+}
+
+export async function apiBatchUserReview(payload: {
+  userIds: string[];
+  needsReview: boolean;
+  reason?: string;
+  authorName?: string;
+}): Promise<{ updatedCount: number; needsReview: boolean }> {
+  const res = await fetch(`${API_BASE}/users/batch-review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to batch update review status');
+  }
+  return data;
+}
+
 export async function apiDeleteStudent(
   studentId: string,
   deleteTransactions = true,

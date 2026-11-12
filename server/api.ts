@@ -390,6 +390,10 @@ router.get('/data', async (_req: Request, res: Response) => {
         u.requires_password_change as requiresPasswordChange,
         u.created_at as createdAt,
         u.last_emailed as lastEmailed,
+        COALESCE(u.needs_review, 0) as needsReview,
+        u.review_reason as reviewReason,
+        u.review_tagged_at as reviewTaggedAt,
+        u.review_tagged_by as reviewTaggedBy,
         COALESCE(
           (SELECT SUM(CASE WHEN t.type = 'credit' THEN t.amount ELSE -t.amount END) 
            FROM transactions t 
@@ -497,6 +501,7 @@ router.get('/data', async (_req: Request, res: Response) => {
       ...u,
       isAdmin: Boolean(u.isAdmin),
       requiresPasswordChange: Boolean(u.requiresPasswordChange),
+      needsReview: Boolean(u.needsReview),
       students: studentsByUser[u.id] || [],
       notes: notesByUser[u.id] || []
     }));
@@ -1877,6 +1882,127 @@ router.delete('/users/:id/notes/:noteId', async (req: Request, res: Response) =>
 
     persistDb();
     return res.json({ status: 'success' });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// ==========================================
+// ACCOUNT REVIEW TAGGING ENDPOINTS
+// ==========================================
+
+router.post('/users/:id/toggle-review', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { needsReview, reason, authorName } = req.body;
+    const db = await getDb();
+
+    const user = queryOne(db, 'SELECT id, name, needs_review, review_reason FROM users WHERE id = ?', [id]);
+    if (!user) {
+      return res.status(404).json({ status: 'error', message: 'User not found' });
+    }
+
+    const currentNeedsReview = Boolean(user.needs_review);
+    const targetNeedsReview = needsReview !== undefined ? Boolean(needsReview) : !currentNeedsReview;
+    const actor = authorName || 'Admin';
+    const now = new Date().toISOString();
+    const effectiveReason = targetNeedsReview
+      ? (reason !== undefined ? reason : (user.review_reason || 'Flagged for review'))
+      : null;
+
+    db.run(
+      `UPDATE users SET 
+        needs_review = ?, 
+        review_reason = ?, 
+        review_tagged_at = ?, 
+        review_tagged_by = ? 
+       WHERE id = ?`,
+      [
+        targetNeedsReview ? 1 : 0,
+        effectiveReason,
+        targetNeedsReview ? now : null,
+        targetNeedsReview ? actor : null,
+        id
+      ]
+    );
+
+    addAuditLog(
+      db,
+      targetNeedsReview ? 'TAG_ACCOUNT_REVIEW' : 'CLEAR_ACCOUNT_REVIEW',
+      actor,
+      id,
+      targetNeedsReview
+        ? `Tagged account ${user.name} for further review${effectiveReason ? `: "${effectiveReason}"` : ''}`
+        : `Cleared review tag from account ${user.name}`
+    );
+
+    persistDb();
+    return res.json({
+      status: 'success',
+      needsReview: targetNeedsReview,
+      reviewReason: effectiveReason,
+      reviewTaggedAt: targetNeedsReview ? now : null,
+      reviewTaggedBy: targetNeedsReview ? actor : null
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.post('/users/batch-review', async (req: Request, res: Response) => {
+  try {
+    const { userIds, needsReview, reason, authorName } = req.body;
+    if (!Array.isArray(userIds) || userIds.length === 0) {
+      return res.status(400).json({ status: 'error', message: 'No accounts specified' });
+    }
+
+    const db = await getDb();
+    const actor = authorName || 'Admin';
+    const now = new Date().toISOString();
+    const targetVal = Boolean(needsReview) ? 1 : 0;
+    const reviewReason = targetVal ? (reason || 'Flagged for review') : null;
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      let updatedCount = 0;
+      for (const uid of userIds) {
+        if (uid === 'system_master_account') continue;
+        db.run(
+          `UPDATE users SET 
+            needs_review = ?, 
+            review_reason = ?, 
+            review_tagged_at = ?, 
+            review_tagged_by = ? 
+           WHERE id = ?`,
+          [
+            targetVal,
+            reviewReason,
+            targetVal ? now : null,
+            targetVal ? actor : null,
+            uid
+          ]
+        );
+        updatedCount++;
+      }
+
+      addAuditLog(
+        db,
+        targetVal ? 'BATCH_TAG_ACCOUNT_REVIEW' : 'BATCH_CLEAR_ACCOUNT_REVIEW',
+        actor,
+        null,
+        targetVal
+          ? `Tagged ${updatedCount} account(s) for further review${reason ? ` ("${reason}")` : ''}`
+          : `Cleared review tag on ${updatedCount} account(s)`
+      );
+
+      db.run('COMMIT;');
+      persistDb();
+
+      return res.json({ status: 'success', updatedCount, needsReview: Boolean(targetVal) });
+    } catch (innerErr: any) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: err.message });
   }

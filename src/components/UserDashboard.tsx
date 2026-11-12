@@ -28,7 +28,9 @@ import {
   CheckCircle2,
   TrendingUp,
   TrendingDown,
+  Flag,
 } from 'lucide-react';
+import { apiToggleUserReview } from '../services/api';
 import { User, Student, Transaction, SiteSettings } from '../types/ledger';
 import {
   formatCurrency,
@@ -386,6 +388,24 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     }
   };
 
+  const handleToggleReview = async () => {
+    try {
+      const nextStatus = !user.needsReview;
+      await apiToggleUserReview(user.id, {
+        needsReview: nextStatus,
+        reason: nextStatus ? 'Flagged for further review' : undefined,
+        authorName: activeUser?.name || 'Admin',
+      });
+      await onReloadData?.();
+      showToast?.(
+        nextStatus ? `Tagged ${user.name} for review` : `Cleared review tag from ${user.name}`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast?.(err.message || 'Failed to update review status', 'error');
+    }
+  };
+
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-300">
       {/* Header bar */}
@@ -401,11 +421,20 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         )}
         <div className="flex-1 flex justify-between items-start">
           <div>
-            <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
+            <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2 flex-wrap">
               <span>{isOwnProfile ? 'My Account Dashboard' : `${user.name}'s Account`}</span>
               {user.isAdmin && (
                 <span className="text-[11px] font-semibold px-2 py-0.5 bg-amber-100 text-amber-800 rounded-md border border-amber-200 flex items-center gap-1">
                   <Shield className="w-3 h-3" /> Admin
+                </span>
+              )}
+              {user.needsReview && (
+                <span
+                  className="text-[11px] font-bold px-2.5 py-0.5 bg-amber-100 text-amber-900 rounded-full border border-amber-300 flex items-center gap-1 shadow-2xs"
+                  title={user.reviewReason || 'Account flagged for further review'}
+                >
+                  <Flag className="w-3 h-3 fill-amber-500 text-amber-700" />
+                  <span>Under Review</span>
                 </span>
               )}
             </h2>
@@ -413,6 +442,22 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={handleToggleReview}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl transition-all border cursor-pointer ${
+                  user.needsReview
+                    ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border-amber-300 shadow-2xs'
+                    : 'bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-800 border-slate-200'
+                }`}
+                title={user.needsReview ? (user.reviewReason || 'Account flagged for review. Click to clear.') : 'Flag account for review'}
+              >
+                <Flag className={`w-3.5 h-3.5 ${user.needsReview ? 'fill-amber-500 text-amber-700' : 'text-slate-400'}`} />
+                <span>{user.needsReview ? 'Under Review' : 'Flag Review'}</span>
+              </button>
+            )}
+
             {isAdmin && (
               <button
                 type="button"
@@ -450,6 +495,36 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Review Alert Banner */}
+      {user.needsReview && (
+        <div className="p-3.5 rounded-2xl bg-amber-50/90 border border-amber-200 text-xs text-amber-900 flex items-start justify-between gap-3 shadow-2xs animate-in fade-in">
+          <div className="flex items-start gap-2.5">
+            <Flag className="w-4 h-4 fill-amber-500 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold text-slate-900 block">Account Flagged for Staff Review</span>
+              <p className="text-2xs text-amber-800 mt-0.5 font-medium">
+                {user.reviewReason || 'This account has been flagged for further review.'}
+              </p>
+              {user.reviewTaggedAt && (
+                <span className="text-[10px] text-amber-700/70 block mt-1">
+                  Tagged on {new Date(user.reviewTaggedAt).toLocaleDateString()}
+                  {user.reviewTaggedBy ? ` by ${user.reviewTaggedBy}` : ''}
+                </span>
+              )}
+            </div>
+          </div>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={handleToggleReview}
+              className="px-2.5 py-1 text-2xs font-bold bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg transition-colors cursor-pointer shrink-0"
+            >
+              Clear Review Tag
+            </button>
+          )}
+        </div>
+      )}
 
       {notice && (
         <div className="p-3 bg-amber-50 text-amber-800 rounded-xl border border-amber-200 text-xs flex items-center justify-between animate-in fade-in">

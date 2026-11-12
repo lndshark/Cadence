@@ -86,9 +86,27 @@ function initSchema(db: Database) {
       is_admin INTEGER NOT NULL DEFAULT 0,
       requires_password_change INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
-      last_emailed TEXT
+      last_emailed TEXT,
+      needs_review INTEGER NOT NULL DEFAULT 0,
+      review_reason TEXT,
+      review_tagged_at TEXT,
+      review_tagged_by TEXT
     );
   `);
+
+  // Safe migrations for review columns
+  try {
+    db.run("ALTER TABLE users ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0;");
+  } catch (e) {}
+  try {
+    db.run("ALTER TABLE users ADD COLUMN review_reason TEXT;");
+  } catch (e) {}
+  try {
+    db.run("ALTER TABLE users ADD COLUMN review_tagged_at TEXT;");
+  } catch (e) {}
+  try {
+    db.run("ALTER TABLE users ADD COLUMN review_tagged_by TEXT;");
+  } catch (e) {}
 
   // 2. Students table (relational schema linked to user/parent)
   db.run(`
