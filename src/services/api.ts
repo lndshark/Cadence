@@ -190,13 +190,13 @@ export async function apiAssessFees(payload: {
 
 export async function apiCreateUser(payload: {
   name: string;
-  email: string;
+  email?: string | null;
   phoneNumber?: string;
   students?: any[];
   isAdmin: boolean;
   initialPassword?: string;
   requiresPasswordChange?: boolean;
-}): Promise<{ userId: string; tempPassword: string }> {
+}): Promise<{ userId: string; tempPassword?: string }> {
   const res = await fetch(`${API_BASE}/users`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -213,7 +213,7 @@ export async function apiUpdateUser(
   id: string,
   payload: {
     name: string;
-    email: string;
+    email?: string | null;
     phoneNumber?: string;
     students?: any[];
     isAdmin?: boolean;
@@ -301,6 +301,23 @@ export async function apiDeleteStudent(
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to delete student');
   }
+}
+
+export async function apiToggleStudentInactive(
+  studentId: string,
+  isInactive?: boolean,
+  authorName?: string
+): Promise<{ isInactive: boolean; studentId: string }> {
+  const res = await fetch(`${API_BASE}/students/${studentId}/toggle-inactive`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isInactive, authorName }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update student active status');
+  }
+  return data;
 }
 
 export async function apiUploadReceipt(file: File): Promise<string> {

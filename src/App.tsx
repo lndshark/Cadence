@@ -192,7 +192,7 @@ export default function App() {
     if (admins.length > 1) return true;
     if (admins.length === 1) {
       const admin = admins[0];
-      if (admin.id !== 'admin_default_1' && admin.email.toLowerCase() !== 'admin@example.com') {
+      if (admin.id !== 'admin_default_1' && admin.email && admin.email.toLowerCase() !== 'admin@example.com') {
         return true;
       }
       return !admin.requiresPasswordChange;
@@ -526,6 +526,11 @@ export default function App() {
         .replace(/{balance}/g, `$${user.balance.toFixed(2)}`)
         .replace(/{treasurerName}/g, siteSettings.treasurerName);
 
+      if (!user.email) {
+        showToast(`Cannot email statement: ${user.name} does not have an email address associated.`, 'error');
+        return;
+      }
+
       const res = await apiSendEmail({
         to: user.email,
         toName: user.name,
@@ -791,9 +796,17 @@ export default function App() {
                 let count = 0;
                 for (const u of imported) {
                   try {
-                    const existing = users.find(
-                      ex => ex.email.toLowerCase().trim() === (u.email || '').toLowerCase().trim()
-                    );
+                    const uEmail = (u.email || '').toLowerCase().trim();
+                    const existing = users.find(ex => {
+                      if (uEmail && ex.email) {
+                        return ex.email.toLowerCase().trim() === uEmail;
+                      }
+                      if (!uEmail && (!ex.email || !ex.email.trim())) {
+                        return ex.name.toLowerCase().trim() === (u.name || '').toLowerCase().trim();
+                      }
+                      return false;
+                    });
+
                     if (existing) {
                       const existingStudentNames = new Set(
                         (existing.students || []).map(s => s.name.toLowerCase().trim())
@@ -805,7 +818,7 @@ export default function App() {
                         const mergedStudents = [...(existing.students || []), ...newStudents];
                         await apiUpdateUser(existing.id, {
                           name: existing.name || u.name,
-                          email: existing.email,
+                          email: existing.email || u.email || undefined,
                           phoneNumber: existing.phoneNumber || u.phoneNumber,
                           students: mergedStudents,
                         });

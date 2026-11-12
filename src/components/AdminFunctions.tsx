@@ -34,11 +34,12 @@ import {
   UserPlus,
   FileSpreadsheet,
   Calendar,
+  UserX,
 } from 'lucide-react';
 import { User, Student, Transaction, SiteSettings } from '../types/ledger';
 import { formatCurrency, exportCSV, parseCSV } from '../utils/formatters';
 import { MultiSearchableSelect } from './SearchableSelect';
-import { apiCreateUser, apiUpdateUser, apiDeleteUser } from '../services/api';
+import { apiCreateUser, apiUpdateUser, apiDeleteUser, apiToggleStudentInactive } from '../services/api';
 import { BackupRestoreManager } from './BackupRestoreManager';
 import { TransactionCsvImportModal } from './modals/TransactionCsvImportModal';
 import { getSchoolYearInfo, getCohortGradYears, getStudentSchoolLevel } from '../utils/schoolYear';
@@ -103,7 +104,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   onReloadData,
   onShowToast,
 }) => {
-  const [activeTab, setActiveTab] = useState<'email' | 'data' | 'categories' | 'admins'>('email');
+  const [activeTab, setActiveTab] = useState<'email' | 'data' | 'categories' | 'admins' | 'inactiveStudents'>('email');
   const [showTxImportModal, setShowTxImportModal] = useState(false);
   const [txImportInitialFile, setTxImportInitialFile] = useState<File | null>(null);
 
@@ -147,7 +148,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
 
   const graduatingUsers = useMemo(() => {
     return users
-      .filter(u => u.id !== 'system_master_account' && u.students?.some(s => String(s.graduationYear) === currentYear))
+      .filter(u => u.id !== 'system_master_account' && u.students?.some(s => !s.isInactive && String(s.graduationYear) === currentYear))
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [users, currentYear]);
 
@@ -157,7 +158,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     users
       .filter(u => u.id !== 'system_master_account')
       .forEach(u => {
-        const seniors = (u.students || []).filter(s => String(s.graduationYear).trim() === currentYear);
+        const seniors = (u.students || []).filter(s => !s.isInactive && String(s.graduationYear).trim() === currentYear);
         seniors.forEach(s => {
           const sBal = s.balance !== undefined ? s.balance : u.balance;
           // An account has unpaid senior debt if either individual student balance is negative or family balance is negative
@@ -171,7 +172,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
             parentName: u.name,
             userId: u.id,
             user: u,
-            email: u.email,
+            email: u.email || '',
             phone: u.phoneNumber,
             graduationYear: s.graduationYear,
             schoolLevel: getStudentSchoolLevel(s.graduationYear, undefined, siteSettings?.schoolYearStart),
@@ -233,7 +234,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       r =>
         r.studentName.toLowerCase().includes(q) ||
         r.parentName.toLowerCase().includes(q) ||
-        r.email.toLowerCase().includes(q) ||
+        (r.email ? r.email.toLowerCase().includes(q) : false) ||
         (r.phone && r.phone.toLowerCase().includes(q))
     );
   }, [seniorViewFilter, unpaidSeniorRecords, seniorRecords, seniorSearchQuery]);
@@ -320,6 +321,183 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   };
 
   // ==========================================
+  // INACTIVE / ARCHIVED STUDENTS MANAGEMENT
+  // ==========================================
+
+  const inactiveStudents = useMemo(() => {
+    const list: Array<{
+      id: string;
+      studentId: string;
+      studentName: string;
+      graduationYear: string | number;
+      section: string;
+      schoolLevel: string;
+      isInactive: boolean;
+      userId: string;
+      parentName: string;
+      email: string;
+      phone?: string;
+      studentBalance: number;
+      userBalance: number;
+    }> = [];
+
+    users
+      .filter(u => u.id !== 'system_master_account')
+      .forEach(u => {
+        const inactives = (u.students || []).filter(s => Boolean(s.isInactive));
+        inactives.forEach(s => {
+          const studentTxs = transactions.filter(
+            t => t.studentId === s.id || ((u.students || []).length === 1 && t.userId === u.id)
+          );
+          const calculatedBalance = studentTxs.length > 0
+            ? studentTxs.reduce((sum, t) => sum + (t.type === 'credit' ? t.amount : -t.amount), 0)
+            : (s.balance !== undefined ? s.balance : u.balance);
+
+          list.push({
+            id: s.id,
+            studentId: s.id,
+            studentName: s.name,
+            graduationYear: s.graduationYear,
+            section: s.section || '',
+            schoolLevel: getStudentSchoolLevel(s.graduationYear, undefined, siteSettings?.schoolYearStart),
+            isInactive: true,
+            userId: u.id,
+            parentName: u.name,
+            email: u.email || '',
+            phone: u.phoneNumber,
+            studentBalance: calculatedBalance,
+            userBalance: u.balance,
+          });
+        });
+      });
+
+    return list.sort((a, b) => a.studentName.localeCompare(b.studentName));
+  }, [users, transactions, siteSettings?.schoolYearStart]);
+
+  const allActiveStudents = useMemo(() => {
+    const list: Array<{
+      student: Student;
+      user: User;
+      schoolLevel: string;
+      balance: number;
+    }> = [];
+    users
+      .filter(u => u.id !== 'system_master_account')
+      .forEach(u => {
+        (u.students || [])
+          .filter(s => !s.isInactive)
+          .forEach(s => {
+            const studentTxs = transactions.filter(
+              t => t.studentId === s.id || ((u.students || []).length === 1 && t.userId === u.id)
+            );
+            const calculatedBalance = studentTxs.length > 0
+              ? studentTxs.reduce((sum, t) => sum + (t.type === 'credit' ? t.amount : -t.amount), 0)
+              : (s.balance !== undefined ? s.balance : u.balance);
+
+            list.push({
+              student: s,
+              user: u,
+              schoolLevel: getStudentSchoolLevel(s.graduationYear, undefined, siteSettings?.schoolYearStart),
+              balance: calculatedBalance,
+            });
+          });
+      });
+    return list.sort((a, b) => a.student.name.localeCompare(b.student.name));
+  }, [users, transactions, siteSettings?.schoolYearStart]);
+
+  const totalInactiveUnpaidDebt = useMemo(() => {
+    return inactiveStudents
+      .filter(r => r.studentBalance < 0)
+      .reduce((sum, r) => sum + Math.abs(r.studentBalance), 0);
+  }, [inactiveStudents]);
+
+  const totalInactiveCredit = useMemo(() => {
+    return inactiveStudents
+      .filter(r => r.studentBalance > 0)
+      .reduce((sum, r) => sum + r.studentBalance, 0);
+  }, [inactiveStudents]);
+
+  const [inactiveSearchQuery, setInactiveSearchQuery] = useState('');
+  const [inactiveBalanceFilter, setInactiveBalanceFilter] = useState<'all' | 'unpaid' | 'zero' | 'credit'>('all');
+  const [markInactiveModalOpen, setMarkInactiveModalOpen] = useState(false);
+  const [selectedStudentToInactivate, setSelectedStudentToInactivate] = useState<string>('');
+  const [isProcessingInactiveToggle, setIsProcessingInactiveToggle] = useState(false);
+
+  const displayedInactiveStudents = useMemo(() => {
+    return inactiveStudents.filter(r => {
+      if (inactiveBalanceFilter === 'unpaid' && r.studentBalance >= 0) return false;
+      if (inactiveBalanceFilter === 'zero' && r.studentBalance !== 0) return false;
+      if (inactiveBalanceFilter === 'credit' && r.studentBalance <= 0) return false;
+
+      if (!inactiveSearchQuery.trim()) return true;
+      const q = inactiveSearchQuery.toLowerCase();
+      return (
+        r.studentName.toLowerCase().includes(q) ||
+        r.parentName.toLowerCase().includes(q) ||
+        r.email.toLowerCase().includes(q) ||
+        (r.phone && r.phone.toLowerCase().includes(q)) ||
+        r.section.toLowerCase().includes(q) ||
+        String(r.graduationYear).toLowerCase().includes(q) ||
+        r.schoolLevel.toLowerCase().includes(q)
+      );
+    });
+  }, [inactiveStudents, inactiveBalanceFilter, inactiveSearchQuery]);
+
+  const handleToggleStudentActiveStatus = async (studentId: string, reactivate: boolean, studentName?: string) => {
+    const actionName = reactivate ? 'reactivate' : 'mark inactive';
+    const confirmMsg = reactivate
+      ? `Reactivate ${studentName || 'this student'}? They will resume participating in active fee assessments and student directory.`
+      : `Mark ${studentName || 'this student'} as Inactive? They will be excluded from all global fee assessments, batch transactions, and batch emails, and will be archived from the active student directory.`;
+
+    if (!window.confirm(confirmMsg)) return;
+
+    setIsProcessingInactiveToggle(true);
+    setStatusNotice(null);
+    try {
+      await apiToggleStudentInactive(studentId, !reactivate, activeUser?.name);
+      onShowToast?.(
+        `${studentName || 'Student'} has been ${reactivate ? 'reactivated in the active program' : 'marked inactive (archived)'}.`,
+        'success'
+      );
+      if (onReloadData) {
+        await onReloadData();
+      }
+    } catch (err: any) {
+      onShowToast?.(err.message || `Failed to ${actionName} student.`, 'error');
+    } finally {
+      setIsProcessingInactiveToggle(false);
+    }
+  };
+
+  const handleMarkStudentInactiveSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedStudentToInactivate) return;
+    const targetStudent = allActiveStudents.find(s => s.student.id === selectedStudentToInactivate);
+    if (!targetStudent) return;
+
+    await handleToggleStudentActiveStatus(targetStudent.student.id, false, targetStudent.student.name);
+    setSelectedStudentToInactivate('');
+    setMarkInactiveModalOpen(false);
+  };
+
+  const handleExportInactiveStudentsCSV = () => {
+    exportCSV(
+      `inactive_students_${new Date().toISOString().split('T')[0]}`,
+      ['Student Name', 'Parent Name', 'Email', 'Phone', 'Grad Year', 'School Level', 'Section', 'Ledger Balance'],
+      displayedInactiveStudents.map(r => [
+        r.studentName,
+        r.parentName,
+        r.email || 'N/A',
+        r.phone || 'N/A',
+        String(r.graduationYear),
+        r.schoolLevel,
+        r.section || 'N/A',
+        r.studentBalance.toFixed(2),
+      ])
+    );
+  };
+
+  // ==========================================
   // MANAGE ADMIN ACCOUNTS (ACCOUNTS WITH NO LINKED STUDENTS)
   // ==========================================
 
@@ -381,7 +559,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       if (adminSearchQuery.trim()) {
         const q = adminSearchQuery.toLowerCase();
         const matchesName = u.name.toLowerCase().includes(q);
-        const matchesEmail = u.email.toLowerCase().includes(q);
+        const matchesEmail = u.email ? u.email.toLowerCase().includes(q) : false;
         const matchesPhone = u.phoneNumber ? u.phoneNumber.toLowerCase().includes(q) : false;
         if (!matchesName && !matchesEmail && !matchesPhone) return false;
       }
@@ -443,7 +621,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   const handleOpenEditAdmin = (u: User) => {
     setEditAdminModal(u);
     setEditName(u.name);
-    setEditEmail(u.email);
+    setEditEmail(u.email || '');
     setEditPhone(u.phoneNumber || '');
     setEditIsAdmin(u.isAdmin);
   };
@@ -553,7 +731,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       setResetPasswordModal(null);
       setCredentialsNotice({
         name: resetPasswordModal.name,
-        email: resetPasswordModal.email,
+        email: resetPasswordModal.email || '',
         tempPassword: resetPassValue.trim(),
         message: 'Password successfully updated.',
       });
@@ -611,7 +789,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       ['Name', 'Email', 'Phone', 'Role', 'Linked Students', 'Requires Password Change', 'Account Balance', 'Created Date'],
       list.map(u => [
         u.name,
-        u.email,
+        u.email || 'N/A',
         u.phoneNumber || 'N/A',
         u.isAdmin ? 'System Administrator' : 'Standard User (No Students)',
         String(u.students?.length || 0),
@@ -629,35 +807,46 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
 
     let targets: User[] = [];
     if (emailTarget === 'negative') {
-      targets = users.filter(u => u.balance < 0 && u.id !== 'system_master_account');
+      targets = users.filter(u => u.balance < 0 && u.id !== 'system_master_account' && (u.students || []).some(s => !s.isInactive));
     } else if (emailTarget === 'gradYear') {
-      targets = users.filter(u => u.students?.some(s => String(s.graduationYear) === emailGradYear));
+      targets = users.filter(u => (u.students || []).some(s => !s.isInactive && String(s.graduationYear) === emailGradYear));
     } else if (emailTarget === 'custom') {
       targets = users.filter(u => selectedCustomUserIds.includes(u.id));
     } else {
-      targets = users.filter(u => u.id !== 'system_master_account');
+      targets = users.filter(u => u.id !== 'system_master_account' && (u.isAdmin || (u.students || []).some(s => !s.isInactive)));
     }
 
-    if (targets.length === 0) {
-      setStatusNotice({ type: 'error', text: 'No recipients match the selected criteria.' });
+    const emailableTargets = targets.filter(u => u.email && u.email.trim());
+
+    if (emailableTargets.length === 0) {
+      setStatusNotice({ type: 'error', text: 'No recipients with a valid email address match the selected criteria.' });
       return;
     }
 
     setIsSending(true);
     try {
-      for (const u of targets) {
+      for (const u of emailableTargets) {
         const personalized = emailBody
           .replace(/{name}/g, u.name)
           .replace(/{balance}/g, formatCurrency(u.balance))
           .replace(/{treasurerName}/g, siteSettings.treasurerName || 'Treasurer');
 
         await onSendEmail({
-          to: u.email,
+          to: u.email!,
           toName: u.name,
           subject: emailSubject,
           message: personalized,
         });
       }
+
+      const skippedCount = targets.length - emailableTargets.length;
+      if (skippedCount > 0) {
+        setStatusNotice({
+          type: 'success',
+          text: `Dispatched statements to ${emailableTargets.length} account(s). Skipped ${skippedCount} account(s) without an email address.`,
+        });
+      }
+
       setEmailSubject('');
       setEmailBody('');
       setSelectedCustomUserIds([]);
@@ -775,11 +964,12 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     const sampleRows = [
       ['John Smith', 'john.smith@example.com', '(555) 234-5678', 'Emily Smith', String(new Date().getFullYear() + 2), 'High School'],
       ['Sarah Jenkins', 'sarah.j@example.com', '(555) 876-5432', 'Marcus Jenkins', String(new Date().getFullYear() + 1), 'High School'],
+      ['Carlos Rodriguez', '', '(555) 345-6789', 'Sofia Rodriguez', String(new Date().getFullYear() + 3), 'High School'],
     ];
     exportCSV('sample_accounts_template', headers, sampleRows);
     setStatusNotice({
       type: 'success',
-      text: 'Sample accounts CSV template downloaded successfully.',
+      text: 'Sample accounts CSV template downloaded successfully (email is optional).',
     });
     if (onShowToast) {
       onShowToast('Downloaded sample accounts CSV template', 'success');
@@ -829,18 +1019,20 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
           const email = (rawEmail || '').toLowerCase().trim();
           const name = (rawName || (rawStudent ? `${rawStudent} Family` : '')).trim();
 
-          if (email && name) {
-            if (!usersMap[email]) {
-              usersMap[email] = {
+          if (name) {
+            // Group by email if present; if no email, group by family name or unique key
+            const groupKey = email ? `email_${email}` : `name_${name.toLowerCase()}`;
+            if (!usersMap[groupKey]) {
+              usersMap[groupKey] = {
                 name,
-                email,
+                email: email || undefined,
                 phoneNumber: rawPhone || '',
                 isAdmin: false,
                 students: [],
               };
             }
             if (rawStudent && rawStudent.trim()) {
-              usersMap[email].students.push({
+              usersMap[groupKey].students.push({
                 name: rawStudent.trim(),
                 graduationYear: parseInt(rawGrad) || null,
                 section: rawSection || '',
@@ -852,7 +1044,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
 
         const accounts = Object.values(usersMap);
         if (accounts.length === 0) {
-          throw new Error('No valid accounts found in CSV. Please ensure columns include name, email, and student.');
+          throw new Error('No valid accounts found in CSV. Please ensure columns include account name or student name.');
         }
 
         await onImportUsers(accounts);
@@ -944,6 +1136,24 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
               {noStudentAccounts.length}
             </span>
           </button>
+          <button
+            onClick={() => setActiveTab('inactiveStudents')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'inactiveStudents'
+                ? 'bg-white text-slate-800 shadow-sm'
+                : 'text-slate-600 hover:text-slate-800'
+            }`}
+          >
+            <UserX className="w-3.5 h-3.5 text-rose-600" />
+            <span>Inactive Students</span>
+            <span
+              className={`px-1.5 py-0.2 rounded-full text-2xs font-bold ${
+                activeTab === 'inactiveStudents' ? 'bg-rose-100 text-rose-800' : 'bg-slate-200 text-slate-700'
+              }`}
+            >
+              {inactiveStudents.length}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -994,7 +1204,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                         .map(u => ({
                           value: u.id,
                           label: u.name,
-                          dropdownLabel: `${u.name} (${u.email})`,
+                          dropdownLabel: u.email ? `${u.name} (${u.email})` : `${u.name} (No email)`,
                         }))}
                       values={selectedCustomUserIds}
                       onChange={setSelectedCustomUserIds}
@@ -1083,7 +1293,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       {activeTab === 'data' && (
         <div className="space-y-6 animate-in fade-in">
           {/* Top Cards: Exports, Imports & Management */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
             {/* 1. Import Transactions CSV Card */}
             <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 flex flex-col justify-between">
               <div>
@@ -1183,6 +1393,27 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
               >
                 <Shield className="w-4 h-4" />
                 <span>Manage Admins ({noStudentAccounts.length})</span>
+              </button>
+            </div>
+
+            {/* 5. Inactive Students Quick Access Card */}
+            <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 flex flex-col justify-between">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <UserX className="w-5 h-5 text-rose-600" />
+                  <h3 className="text-base font-bold text-slate-800">Inactive Students</h3>
+                </div>
+                <p className="text-xs text-slate-500 mb-4">
+                  Archive of students who have left the program ({inactiveStudents.length} student{inactiveStudents.length === 1 ? '' : 's'}). Excluded from dues & batch tools.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('inactiveStudents')}
+                className="w-full py-2.5 px-4 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <UserX className="w-4 h-4" />
+                <span>View Inactive Students ({inactiveStudents.length})</span>
               </button>
             </div>
           </div>
@@ -1977,6 +2208,323 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
         </div>
       )}
 
+      {/* Tab: Inactive Students Management */}
+      {activeTab === 'inactiveStudents' && (
+        <div className="space-y-6 animate-in fade-in">
+          {/* Header Card with Metrics and Actions */}
+          <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
+              <div className="flex items-center gap-3">
+                <div className="p-3 bg-rose-50 text-rose-600 rounded-xl border border-rose-100 shadow-2xs">
+                  <UserX className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-xl font-bold text-slate-800 flex items-center gap-2">
+                    <span>Inactive & Archived Students</span>
+                    <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-700">
+                      {inactiveStudents.length} Archived
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Students no longer in the program. Excluded from all global fee assessments, batch transactions, batch emails, and active directory views.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleExportInactiveStudentsCSV}
+                  disabled={inactiveStudents.length === 0}
+                  className="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shadow-2xs"
+                  title="Export inactive students roster to CSV"
+                >
+                  <Download className="w-4 h-4 text-slate-500" />
+                  <span>Export Roster (CSV)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMarkInactiveModalOpen(true)}
+                  disabled={allActiveStudents.length === 0}
+                  className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Mark Student Inactive</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Metrics Grid */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
+              <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/60">
+                <span className="text-2xs font-semibold text-slate-500 block uppercase tracking-wider">
+                  Total Inactive
+                </span>
+                <span className="text-xl font-extrabold text-slate-800">{inactiveStudents.length}</span>
+                <span className="text-2xs text-slate-400 block mt-0.5">Archived students</span>
+              </div>
+              <div className="bg-rose-50/70 p-3 rounded-xl border border-rose-200/60">
+                <span className="text-2xs font-semibold text-rose-700 block uppercase tracking-wider">
+                  Unpaid Dues / Debt
+                </span>
+                <span className="text-xl font-extrabold text-rose-700">
+                  {formatCurrency(totalInactiveUnpaidDebt)}
+                </span>
+                <span className="text-2xs text-rose-600/80 block mt-0.5">
+                  {inactiveStudents.filter(r => r.studentBalance < 0).length} student(s) with debt
+                </span>
+              </div>
+              <div className="bg-emerald-50/70 p-3 rounded-xl border border-emerald-200/60">
+                <span className="text-2xs font-semibold text-emerald-700 block uppercase tracking-wider">
+                  Carried Credit
+                </span>
+                <span className="text-xl font-extrabold text-emerald-700">
+                  {formatCurrency(totalInactiveCredit)}
+                </span>
+                <span className="text-2xs text-emerald-600/80 block mt-0.5">
+                  {inactiveStudents.filter(r => r.studentBalance > 0).length} student(s) with credit
+                </span>
+              </div>
+              <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/60">
+                <span className="text-2xs font-semibold text-slate-500 block uppercase tracking-wider">
+                  Parent Accounts
+                </span>
+                <span className="text-xl font-extrabold text-slate-800">
+                  {new Set(inactiveStudents.map(r => r.userId)).size}
+                </span>
+                <span className="text-2xs text-slate-400 block mt-0.5">Affected families</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Search, Filter and Table Card */}
+          <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
+            {/* Filter controls */}
+            <div className="p-4 border-b border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Search inactive students by name, parent, email, section, grad year..."
+                  value={inactiveSearchQuery}
+                  onChange={e => setInactiveSearchQuery(e.target.value)}
+                  className="w-full pl-9 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500"
+                />
+                {inactiveSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setInactiveSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Balance Filter Pills */}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-2xs font-semibold text-slate-400 uppercase tracking-wider mr-1">
+                  Balance:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setInactiveBalanceFilter('all')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    inactiveBalanceFilter === 'all'
+                      ? 'bg-slate-800 text-white shadow-2xs'
+                      : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                  }`}
+                >
+                  All ({inactiveStudents.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInactiveBalanceFilter('unpaid')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    inactiveBalanceFilter === 'unpaid'
+                      ? 'bg-rose-600 text-white shadow-2xs'
+                      : 'bg-white text-rose-700 hover:bg-rose-50 border border-rose-200'
+                  }`}
+                >
+                  Unpaid ({inactiveStudents.filter(r => r.studentBalance < 0).length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInactiveBalanceFilter('zero')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    inactiveBalanceFilter === 'zero'
+                      ? 'bg-slate-600 text-white shadow-2xs'
+                      : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                  }`}
+                >
+                  Settled $0 ({inactiveStudents.filter(r => r.studentBalance === 0).length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInactiveBalanceFilter('credit')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    inactiveBalanceFilter === 'credit'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'bg-white text-emerald-700 hover:bg-emerald-50 border border-emerald-200'
+                  }`}
+                >
+                  Credit ({inactiveStudents.filter(r => r.studentBalance > 0).length})
+                </button>
+              </div>
+            </div>
+
+            {/* Inactive Students Table */}
+            {displayedInactiveStudents.length === 0 ? (
+              <div className="p-12 text-center">
+                <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
+                  <UserX className="w-6 h-6" />
+                </div>
+                <h4 className="text-sm font-bold text-slate-700">No Inactive Students Found</h4>
+                <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
+                  {inactiveSearchQuery || inactiveBalanceFilter !== 'all'
+                    ? 'No inactive students match the active search criteria or filters.'
+                    : 'There are currently no students marked as inactive. All enrolled students are active in the program.'}
+                </p>
+                {(inactiveSearchQuery || inactiveBalanceFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInactiveSearchQuery('');
+                      setInactiveBalanceFilter('all');
+                    }}
+                    className="mt-3 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    Clear Filters
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-100 bg-slate-50/75 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                      <th className="py-3 px-4">Student</th>
+                      <th className="py-3 px-4">Parent / Family Account</th>
+                      <th className="py-3 px-4">Section</th>
+                      <th className="py-3 px-4">Grad Year / Level</th>
+                      <th className="py-3 px-4 text-right">Carried Ledger Balance</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {displayedInactiveStudents.map(record => {
+                      return (
+                        <tr key={record.studentId} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="py-3.5 px-4 font-semibold text-slate-800">
+                            <div className="flex items-center gap-2">
+                              <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                              <span className="text-slate-900 font-bold">{record.studentName}</span>
+                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200">
+                                Inactive
+                              </span>
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 px-4 text-slate-600">
+                            <div className="space-y-0.5">
+                              <div className="font-semibold text-slate-800 flex items-center gap-1.5">
+                                <span>{record.parentName}</span>
+                              </div>
+                              <div className="text-slate-400 text-2xs flex items-center gap-2">
+                                {record.email ? (
+                                  <span className="flex items-center gap-1">
+                                    <Mail className="w-3 h-3 text-slate-400" />
+                                    <span>{record.email}</span>
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400 italic">No email</span>
+                                )}
+                                {record.phone && (
+                                  <span className="flex items-center gap-1">
+                                    <Phone className="w-3 h-3 text-slate-400" />
+                                    <span>{record.phone}</span>
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 px-4 text-slate-600">
+                            <span className="px-2 py-0.5 bg-slate-100 rounded text-2xs font-medium text-slate-700">
+                              {record.section || 'General'}
+                            </span>
+                          </td>
+
+                          <td className="py-3.5 px-4 text-slate-600">
+                            <div className="space-y-0.5">
+                              <span className="font-semibold text-slate-800">Class of {record.graduationYear || '—'}</span>
+                              <span className="block text-2xs text-slate-400">{record.schoolLevel}</span>
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 px-4 text-right">
+                            <div
+                              className={`font-bold ${
+                                record.studentBalance < 0
+                                  ? 'text-rose-600'
+                                  : record.studentBalance > 0
+                                  ? 'text-emerald-600'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              {formatCurrency(record.studentBalance)}
+                            </div>
+                            <span className="text-2xs text-slate-400 block">
+                              {record.studentBalance < 0
+                                ? 'Unpaid balance'
+                                : record.studentBalance > 0
+                                ? 'Credit balance'
+                                : 'Settled'}
+                            </span>
+                          </td>
+
+                          <td className="py-3.5 px-4 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              {/* Reactivate Button */}
+                              <button
+                                type="button"
+                                disabled={isProcessingInactiveToggle}
+                                onClick={() =>
+                                  handleToggleStudentActiveStatus(record.studentId, true, record.studentName)
+                                }
+                                className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                                title={`Reactivate ${record.studentName} in active program roster`}
+                              >
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                <span>Reactivate</span>
+                              </button>
+
+                              {/* View Account */}
+                              {onNavigateToUser && (
+                                <button
+                                  type="button"
+                                  onClick={() => onNavigateToUser(record.userId)}
+                                  className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                                  title={`View parent account ${record.parentName}`}
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5 text-slate-500" />
+                                  <span>Account</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Individual Write-Off Modal */}
       {writeOffModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in">
@@ -2525,7 +3073,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed">
-              Are you sure you want to permanently delete the account for <strong className="text-slate-800">{deleteConfirmUser.name}</strong> ({deleteConfirmUser.email})?
+              Are you sure you want to permanently delete the account for <strong className="text-slate-800">{deleteConfirmUser.name}</strong> {deleteConfirmUser.email ? `(${deleteConfirmUser.email})` : '(No email)'}?
               Mirrored transactions in the Master Account will remain intact as organizational revenue.
             </p>
 
@@ -2584,7 +3132,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Email:</span>
-                <span className="font-mono text-slate-800 text-2xs">{credentialsNotice.email}</span>
+                <span className="font-mono text-slate-800 text-2xs">{credentialsNotice.email || 'None (Login inactive)'}</span>
               </div>
               {credentialsNotice.tempPassword && (
                 <div className="flex justify-between items-center border-t border-slate-200 pt-2">
@@ -2601,7 +3149,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const text = `Account Name: ${credentialsNotice.name}\nEmail: ${credentialsNotice.email}\nTemporary Password: ${credentialsNotice.tempPassword}`;
+                    const text = `Account Name: ${credentialsNotice.name}\nEmail: ${credentialsNotice.email || 'None'}\nTemporary Password: ${credentialsNotice.tempPassword}`;
                     navigator.clipboard.writeText(text);
                     setCopiedCredentials(true);
                     setTimeout(() => setCopiedCredentials(false), 2500);
@@ -2623,6 +3171,126 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 Done
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mark Student Inactive Modal */}
+      {markInactiveModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-2 bg-rose-50 text-rose-700 rounded-xl border border-rose-100">
+                  <UserX className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-800">Mark Student Inactive</h3>
+                  <p className="text-2xs text-slate-400">Archive a student who is no longer in the program</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMarkInactiveModalOpen(false);
+                  setSelectedStudentToInactivate('');
+                }}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleMarkStudentInactiveSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Select Active Student <span className="text-rose-500">*</span>
+                </label>
+                <select
+                  required
+                  value={selectedStudentToInactivate}
+                  onChange={e => setSelectedStudentToInactivate(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800 outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 cursor-pointer"
+                >
+                  <option value="">-- Choose an active student ({allActiveStudents.length} enrolled) --</option>
+                  {allActiveStudents.map(item => (
+                    <option key={item.student.id} value={item.student.id}>
+                      {item.student.name} — Parent: {item.user.name} (Class of {item.student.graduationYear || '—'}, {item.schoolLevel})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {selectedStudentToInactivate && (() => {
+                const sel = allActiveStudents.find(s => s.student.id === selectedStudentToInactivate);
+                if (!sel) return null;
+                return (
+                  <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-slate-500 font-medium">Student:</span>
+                      <span className="font-bold text-slate-800">{sel.student.name}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500 font-medium">Parent / Family Account:</span>
+                      <span className="font-semibold text-slate-700">{sel.user.name}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500 font-medium">School Level & Section:</span>
+                      <span className="text-slate-700">{sel.schoolLevel} {sel.student.section ? `• ${sel.student.section}` : ''}</span>
+                    </div>
+                    <div className="flex justify-between items-center border-t border-slate-200/60 pt-1.5">
+                      <span className="text-slate-500 font-medium">Current Ledger Balance:</span>
+                      <span
+                        className={`font-extrabold ${
+                          sel.balance < 0
+                            ? 'text-rose-600'
+                            : sel.balance > 0
+                            ? 'text-emerald-600'
+                            : 'text-slate-700'
+                        }`}
+                      >
+                        {formatCurrency(sel.balance)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-2xs text-rose-900 space-y-1">
+                <div className="font-bold flex items-center gap-1 text-rose-800">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>Important Effects of Marking Inactive:</span>
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5 text-rose-700/90 leading-relaxed">
+                  <li>Student will be excluded from all future automated or global Fee Assessments.</li>
+                  <li>Student will be skipped in batch transactions and mass email statements.</li>
+                  <li>Student will not appear by default in the active Student Directory.</li>
+                  <li>Past ledger records, receipts, and historical transactions remain completely safe and viewable in Admin Tools.</li>
+                  <li>You can reactivate this student at any time with one click from this screen.</li>
+                </ul>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMarkInactiveModalOpen(false);
+                    setSelectedStudentToInactivate('');
+                  }}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!selectedStudentToInactivate || isProcessingInactiveToggle}
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1.5"
+                >
+                  <UserX className="w-4 h-4" />
+                  <span>{isProcessingInactiveToggle ? 'Archiving...' : 'Confirm Mark Inactive'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

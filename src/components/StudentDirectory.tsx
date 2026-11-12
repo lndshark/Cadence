@@ -16,6 +16,7 @@ import {
   Shield,
   Flag,
   AlertCircle,
+  MailX,
 } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
 import { formatCurrency } from '../utils/formatters';
@@ -83,6 +84,7 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
     schoolLevel: '',
     negativeOnly: initialNegativeOnly,
     reviewOnly: false,
+    noEmailOnly: false,
   });
 
   const [sortConfig, setSortConfig] = useState<{
@@ -90,11 +92,15 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
     direction: 'asc' | 'desc';
   }>({ key: 'studentName', direction: 'asc' });
 
-  // Student accounts only: exclude Personnel/Admin accounts with no linked students
+  // Student accounts only: exclude Personnel/Admin accounts with no active linked students, and exclude inactive students
   const studentAccounts = useMemo(() => {
-    return users.filter(
-      u => u.id !== 'system_master_account' && Array.isArray(u.students) && u.students.length > 0
-    );
+    return users
+      .filter(u => u.id !== 'system_master_account')
+      .map(u => ({
+        ...u,
+        students: (u.students || []).filter(s => !s.isInactive),
+      }))
+      .filter(u => u.students.length > 0);
   }, [users]);
 
   // Total count of student accounts tagged for further review
@@ -102,15 +108,21 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
     return studentAccounts.filter(u => u.needsReview).length;
   }, [studentAccounts]);
 
+  // Total count of student accounts without an email address (login inactive)
+  const noEmailCount = useMemo(() => {
+    return studentAccounts.filter(u => !u.email || !u.email.trim()).length;
+  }, [studentAccounts]);
+
   const filteredUsers = useMemo(() => {
     return studentAccounts.filter(u => {
       if (filters.negativeOnly && u.balance >= 0) return false;
       if (filters.reviewOnly && !u.needsReview) return false;
+      if (filters.noEmailOnly && (u.email && u.email.trim().length > 0)) return false;
 
       const matchesUser =
         !filters.user ||
         u.name.toLowerCase().includes(filters.user.toLowerCase()) ||
-        u.email.toLowerCase().includes(filters.user.toLowerCase());
+        (u.email ? u.email.toLowerCase().includes(filters.user.toLowerCase()) : false);
 
       const matchesStudent =
         !filters.student ||
@@ -390,9 +402,35 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
                   <span>{reviewCount} Tagged for Review</span>
                 </button>
               )}
+              {noEmailCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setFilters(prev => ({ ...prev, noEmailOnly: !prev.noEmailOnly }))}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer shadow-2xs ${
+                    filters.noEmailOnly
+                      ? 'bg-amber-600 text-white ring-2 ring-amber-300'
+                      : 'bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100'
+                  }`}
+                  title={filters.noEmailOnly ? 'Click to show all accounts' : 'Click to list only accounts with missing email'}
+                >
+                  <MailX className={`w-3.5 h-3.5 ${filters.noEmailOnly ? 'text-white' : 'text-amber-700'}`} />
+                  <span>{noEmailCount} Missing Email</span>
+                </button>
+              )}
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              {filters.reviewOnly ? (
+              {filters.noEmailOnly ? (
+                <span className="text-amber-800 font-semibold flex items-center gap-1">
+                  <span>Filtered: Showing {sortedUsers.length} of {noEmailCount} account{noEmailCount === 1 ? '' : 's'} without email address (login inactive)</span>
+                  <button
+                    type="button"
+                    onClick={() => setFilters(prev => ({ ...prev, noEmailOnly: false }))}
+                    className="ml-2 text-blue-600 hover:underline font-normal cursor-pointer"
+                  >
+                    (Show all accounts)
+                  </button>
+                </span>
+              ) : filters.reviewOnly ? (
                 <span className="text-amber-800 font-semibold flex items-center gap-1">
                   <span>Filtered: Showing {sortedUsers.length} of {reviewCount} account{reviewCount === 1 ? '' : 's'} tagged for review</span>
                   <button
@@ -495,17 +533,54 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
                   {reviewCount}
                 </span>
               </label>
+
+              {/* Missing Email Filter Option */}
+              <label
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-all select-none ${
+                  filters.noEmailOnly
+                    ? 'bg-amber-600 text-white border-amber-700 shadow-2xs ring-2 ring-amber-300/60'
+                    : 'bg-amber-50/70 text-amber-900 border-amber-200 hover:bg-amber-100/80'
+                }`}
+                title="Filter accounts that do not have an email address associated"
+              >
+                <input
+                  type="checkbox"
+                  checked={filters.noEmailOnly}
+                  onChange={e => setFilters(prev => ({ ...prev, noEmailOnly: e.target.checked }))}
+                  className="sr-only"
+                />
+                <MailX className={`w-3.5 h-3.5 ${filters.noEmailOnly ? 'text-white' : 'text-amber-700'}`} />
+                <span>Show accounts missing email</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    filters.noEmailOnly ? 'bg-white text-amber-900' : 'bg-amber-200 text-amber-900'
+                  }`}
+                >
+                  {noEmailCount}
+                </span>
+              </label>
             </div>
 
-            {filters.reviewOnly && (
-              <button
-                type="button"
-                onClick={() => setFilters(prev => ({ ...prev, reviewOnly: false }))}
-                className="text-xs text-amber-800 hover:text-amber-950 font-semibold underline cursor-pointer"
-              >
-                Clear review filter (show all {studentAccounts.length} student accounts)
-              </button>
-            )}
+            <div className="flex items-center gap-3">
+              {filters.noEmailOnly && (
+                <button
+                  type="button"
+                  onClick={() => setFilters(prev => ({ ...prev, noEmailOnly: false }))}
+                  className="text-xs text-amber-800 hover:text-amber-950 font-semibold underline cursor-pointer"
+                >
+                  Clear missing email filter
+                </button>
+              )}
+              {filters.reviewOnly && (
+                <button
+                  type="button"
+                  onClick={() => setFilters(prev => ({ ...prev, reviewOnly: false }))}
+                  className="text-xs text-amber-800 hover:text-amber-950 font-semibold underline cursor-pointer"
+                >
+                  Clear review filter (show all {studentAccounts.length} student accounts)
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -633,15 +708,20 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
                     <div className="max-w-sm mx-auto space-y-2">
                       <Flag className="w-8 h-8 text-slate-300 mx-auto" />
                       <p className="font-semibold text-slate-700">No accounts matched your filters.</p>
-                      {filters.reviewOnly && (
+                      {filters.noEmailOnly && (
+                        <p className="text-xs text-slate-500">
+                          There are currently no accounts missing an email address. All accounts in this directory have an active email address.
+                        </p>
+                      )}
+                      {filters.reviewOnly && !filters.noEmailOnly && (
                         <p className="text-xs text-slate-500">
                           There are currently no accounts tagged for further review. You can quickly flag any account by clicking the flag icon on its row.
                         </p>
                       )}
-                      {filters.reviewOnly && (
+                      {(filters.reviewOnly || filters.noEmailOnly) && (
                         <button
                           type="button"
-                          onClick={() => setFilters(prev => ({ ...prev, reviewOnly: false }))}
+                          onClick={() => setFilters(prev => ({ ...prev, reviewOnly: false, noEmailOnly: false }))}
                           className="mt-2 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
                         >
                           Show All Accounts
@@ -760,7 +840,19 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
                             </span>
                           )}
                         </div>
-                        <div className="text-slate-400">{user.email}</div>
+                        {user.email ? (
+                          <div className="text-slate-400">{user.email}</div>
+                        ) : (
+                          <div className="mt-1">
+                            <span
+                              className="inline-flex items-center gap-1 text-[11px] text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200 font-medium"
+                              title="No email address associated. User cannot log in until an email is linked, but spending and transactions are fully tracked."
+                            >
+                              <MailX className="w-3 h-3 text-amber-600 shrink-0" />
+                              <span>No email (login inactive)</span>
+                            </span>
+                          </div>
+                        )}
                       </td>
 
                       {/* Section */}

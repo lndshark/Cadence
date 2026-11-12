@@ -167,14 +167,14 @@ function computeStudentSchoolLevel(
 router.post('/auth/login', async (req: Request, res: Response) => {
   try {
     const { email, password } = req.body;
-    if (!email || !password) {
+    if (!email || !password || !email.trim()) {
       return res.status(400).json({ status: 'error', message: 'Email and password required' });
     }
 
     const db = await getDb();
-    const user = queryOne(db, 'SELECT * FROM users WHERE LOWER(email) = LOWER(?)', [email.trim()]);
+    const user = queryOne(db, 'SELECT * FROM users WHERE email IS NOT NULL AND LOWER(email) = LOWER(?)', [email.trim()]);
 
-    if (!user) {
+    if (!user || !user.password_hash || user.password_hash.startsWith('LOCKED_')) {
       return res.status(401).json({ status: 'error', message: 'Invalid email or password' });
     }
 
@@ -235,7 +235,7 @@ router.post('/auth/forgot-password', async (req: Request, res: Response) => {
 
     const cleanEmail = email.trim().toLowerCase();
     const db = await getDb();
-    const user = queryOne(db, 'SELECT * FROM users WHERE LOWER(email) = ?', [cleanEmail]);
+    const user = queryOne(db, 'SELECT * FROM users WHERE email IS NOT NULL AND LOWER(email) = ?', [cleanEmail]);
 
     if (!user) {
       return res.status(404).json({ status: 'error', message: 'No registered account found with that email address' });
@@ -416,6 +416,7 @@ router.get('/data', async (_req: Request, res: Response) => {
         s.graduation_year as graduationYear, 
         s.section, 
         s.school_level as schoolLevel,
+        COALESCE(s.is_inactive, 0) as isInactive,
         COALESCE(
           (SELECT SUM(CASE WHEN t.type = 'credit' THEN t.amount ELSE -t.amount END) 
            FROM transactions t 
@@ -429,6 +430,7 @@ router.get('/data', async (_req: Request, res: Response) => {
 
     const studentRows = rawStudentRows.map(s => ({
       ...s,
+      isInactive: Boolean(s.isInactive),
       schoolLevel: computeStudentSchoolLevel(s.graduationYear, undefined, currentSchoolYearStart),
     }));
 
@@ -1063,11 +1065,17 @@ router.post('/transactions/batch', async (req: Request, res: Response) => {
           message: 'All batch transactions must be applied to a specific Student, not a general account',
         });
       }
-      const st = queryOne(db, 'SELECT id FROM students WHERE id = ? AND user_id = ?', [t.studentId, t.userId]);
+      const st = queryOne(db, 'SELECT id, is_inactive, name FROM students WHERE id = ? AND user_id = ?', [t.studentId, t.userId]);
       if (!st) {
         return res.status(400).json({
           status: 'error',
           message: `Invalid student target for user ${t.userId}: Student not found in account.`,
+        });
+      }
+      if (st.is_inactive) {
+        return res.status(400).json({
+          status: 'error',
+          message: `Batch transaction cannot be applied to inactive student "${st.name}". Inactive students are excluded from batch operations.`,
         });
       }
     }
@@ -1167,14 +1175,14 @@ router.post('/transactions/assess-fees', async (req: Request, res: Response) => 
       const placeholders = studentIds.map(() => '?').join(',');
       students = queryAll(
         db,
-        `SELECT id, user_id, name, graduation_year, section, school_level FROM students WHERE id IN (${placeholders})`,
+        `SELECT id, user_id, name, graduation_year, section, school_level FROM students WHERE id IN (${placeholders}) AND (is_inactive IS NULL OR is_inactive = 0)`,
         studentIds
       );
     } else {
       const schoolYearStartSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'schoolYearStart'");
       const currentSchoolYearStart = (schoolYearStartSetting?.value as string) || '08-01';
 
-      let sql = 'SELECT id, user_id, name, graduation_year, section, school_level FROM students WHERE 1=1';
+      let sql = 'SELECT id, user_id, name, graduation_year, section, school_level FROM students WHERE (is_inactive IS NULL OR is_inactive = 0)';
       const params: any[] = [];
 
       if (targetCohort && targetCohort !== 'all') {
@@ -1376,6 +1384,35 @@ router.delete(['/students/:id', '/users/:userId/students/:id'], async (req: Requ
   }
 });
 
+// Toggle student inactive / active status
+router.post('/students/:id/toggle-inactive', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { isInactive, authorName } = req.body;
+    const db = await getDb();
+    const st = queryOne(db, 'SELECT * FROM students WHERE id = ?', [id]);
+    if (!st) {
+      return res.status(404).json({ status: 'error', message: 'Student not found' });
+    }
+
+    const nextStatus = isInactive !== undefined ? (isInactive ? 1 : 0) : (st.is_inactive ? 0 : 1);
+    db.run('UPDATE students SET is_inactive = ? WHERE id = ?', [nextStatus, id]);
+
+    const user = queryOne(db, 'SELECT name FROM users WHERE id = ?', [st.user_id]);
+    const action = nextStatus ? 'STUDENT_MARKED_INACTIVE' : 'STUDENT_REACTIVATED';
+    const detail = nextStatus
+      ? `Marked student "${st.name}" as Inactive (no longer in program). Student excluded from directory and global/group actions.`
+      : `Reactivated student "${st.name}" back to Active program roster.`;
+
+    addAuditLog(db, action, authorName || 'System Admin', null, `${detail} (Account: ${user?.name || st.user_id})`);
+    persistDb();
+
+    return res.json({ status: 'success', isInactive: Boolean(nextStatus), studentId: id });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
 // ==========================================
 // SENIOR COHORT CLOSEOUT & WRITE-OFF
 // ==========================================
@@ -1513,22 +1550,37 @@ router.post('/seniors/batch-write-off', async (req: Request, res: Response) => {
 router.post('/users', async (req: Request, res: Response) => {
   try {
     const { name, email, phoneNumber, students, isAdmin, initialPassword, requiresPasswordChange } = req.body;
-    if (!name || !email) {
-      return res.status(400).json({ status: 'error', message: 'Name and email are required' });
+    if (!name || !name.trim()) {
+      return res.status(400).json({ status: 'error', message: 'Account name is required' });
     }
+
+    const cleanEmail = email && typeof email === 'string' && email.trim() ? email.trim() : null;
 
     const db = await getDb();
-    const existing = queryOne(db, 'SELECT id FROM users WHERE LOWER(email) = LOWER(?)', [email.trim()]);
-    if (existing) {
-      return res.status(400).json({ status: 'error', message: 'A user with this email already exists' });
+    if (cleanEmail) {
+      const existing = queryOne(db, 'SELECT id FROM users WHERE LOWER(email) = LOWER(?)', [cleanEmail]);
+      if (existing) {
+        return res.status(400).json({ status: 'error', message: 'A user with this email already exists' });
+      }
     }
 
-    const tempPassword = (initialPassword && initialPassword.trim().length >= 6)
-      ? initialPassword.trim()
-      : Math.random().toString(36).substring(2, 10);
-    const salt = bcrypt.genSaltSync(10);
-    const hash = bcrypt.hashSync(tempPassword, salt);
-    const mustChange = requiresPasswordChange !== undefined ? (requiresPasswordChange ? 1 : 0) : 1;
+    let tempPassword: string | undefined = undefined;
+    let hash: string | null = null;
+    let mustChange = 0;
+
+    if (cleanEmail) {
+      const finalPass = (initialPassword && initialPassword.trim().length >= 6)
+        ? initialPassword.trim()
+        : Math.random().toString(36).substring(2, 10);
+      tempPassword = finalPass;
+      const salt = bcrypt.genSaltSync(10);
+      hash = bcrypt.hashSync(finalPass, salt);
+      mustChange = requiresPasswordChange !== undefined ? (requiresPasswordChange ? 1 : 0) : 1;
+    } else {
+      hash = 'LOCKED_NO_EMAIL';
+      mustChange = 0;
+    }
+
     const userId = `user_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const now = new Date().toISOString();
 
@@ -1537,7 +1589,7 @@ router.post('/users', async (req: Request, res: Response) => {
       db.run(
         `INSERT INTO users (id, name, email, phone_number, password_hash, is_admin, requires_password_change, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [userId, name.trim(), email.trim(), phoneNumber || null, hash, isAdmin ? 1 : 0, mustChange, now]
+        [userId, name.trim(), cleanEmail, phoneNumber || null, hash, isAdmin ? 1 : 0, mustChange, now]
       );
 
       const schoolYearStartSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'schoolYearStart'");
@@ -1549,8 +1601,8 @@ router.post('/users', async (req: Request, res: Response) => {
             const studentId = `st_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
             const derivedLevel = computeStudentSchoolLevel(s.graduationYear, undefined, currentSchoolYearStart);
             db.run(
-              `INSERT INTO students (id, user_id, name, graduation_year, section, school_level, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+              `INSERT INTO students (id, user_id, name, graduation_year, section, school_level, is_inactive, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
               [
                 studentId,
                 userId,
@@ -1558,6 +1610,7 @@ router.post('/users', async (req: Request, res: Response) => {
                 parseInt(s.graduationYear) || null,
                 s.section || null,
                 derivedLevel,
+                s.isInactive ? 1 : 0,
                 now
               ]
             );
@@ -1565,7 +1618,7 @@ router.post('/users', async (req: Request, res: Response) => {
         }
       }
 
-      addAuditLog(db, 'CREATE_USER', 'Admin', null, `Created user ${name} (${email})`);
+      addAuditLog(db, 'CREATE_USER', 'Admin', null, `Created user ${name.trim()} (${cleanEmail || 'no email - login inactive'})`);
       db.run('COMMIT;');
       persistDb();
 
@@ -1598,16 +1651,43 @@ router.put('/users/:id', async (req: Request, res: Response) => {
       }
     }
 
+    const cleanEmail = email && typeof email === 'string' && email.trim() ? email.trim() : null;
+    if (cleanEmail) {
+      const existingEmail = queryOne(db, 'SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND id != ?', [cleanEmail, id]);
+      if (existingEmail) {
+        return res.status(400).json({ status: 'error', message: 'A user with this email already exists' });
+      }
+    }
+
     db.run('BEGIN TRANSACTION;');
     try {
       let hash = existing.password_hash;
       let requiresChange = existing.requires_password_change;
-      if (newPassword && newPassword.trim().length >= 6) {
+
+      if (cleanEmail && (!existing.email || existing.password_hash === 'LOCKED_NO_EMAIL')) {
+        // Email added to an account that previously had no email
+        if (newPassword && newPassword.trim().length >= 6) {
+          const salt = bcrypt.genSaltSync(10);
+          hash = bcrypt.hashSync(newPassword.trim(), salt);
+          requiresChange = req.body.requiresPasswordChange !== undefined ? (req.body.requiresPasswordChange ? 1 : 0) : 0;
+        } else {
+          // Initialize password so login/reset becomes active
+          const tempPass = Math.random().toString(36).substring(2, 10);
+          const salt = bcrypt.genSaltSync(10);
+          hash = bcrypt.hashSync(tempPass, salt);
+          requiresChange = 1;
+        }
+      } else if (newPassword && newPassword.trim().length >= 6) {
         const salt = bcrypt.genSaltSync(10);
         hash = bcrypt.hashSync(newPassword.trim(), salt);
         requiresChange = req.body.requiresPasswordChange !== undefined ? (req.body.requiresPasswordChange ? 1 : 0) : 0;
       } else if (req.body.requiresPasswordChange !== undefined) {
         requiresChange = req.body.requiresPasswordChange ? 1 : 0;
+      }
+
+      if (!cleanEmail) {
+        hash = 'LOCKED_NO_EMAIL';
+        requiresChange = 0;
       }
 
       db.run(
@@ -1621,7 +1701,7 @@ router.put('/users/:id', async (req: Request, res: Response) => {
          WHERE id = ?`,
         [
           name.trim(),
-          email.trim(),
+          cleanEmail,
           phoneNumber || null,
           isAdmin !== undefined ? (isAdmin ? 1 : 0) : existing.is_admin,
           hash,
@@ -1632,6 +1712,13 @@ router.put('/users/:id', async (req: Request, res: Response) => {
 
       // Synchronize students if provided
       if (Array.isArray(students)) {
+        // Capture existing student inactive statuses before deleting
+        const oldStudents = queryAll(db, 'SELECT id, is_inactive FROM students WHERE user_id = ?', [id]);
+        const oldInactiveMap = new Map<string, number>();
+        for (const os of oldStudents) {
+          oldInactiveMap.set(os.id, os.is_inactive);
+        }
+
         db.run('DELETE FROM students WHERE user_id = ?', [id]);
         const now = new Date().toISOString();
         const schoolYearStartSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'schoolYearStart'");
@@ -1641,9 +1728,16 @@ router.put('/users/:id', async (req: Request, res: Response) => {
           if (s.name && s.name.trim()) {
             const stId = s.id || `st_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
             const derivedLevel = computeStudentSchoolLevel(s.graduationYear, undefined, currentSchoolYearStart);
+            let isInactiveVal = 0;
+            if (s.isInactive !== undefined) {
+              isInactiveVal = s.isInactive ? 1 : 0;
+            } else if (oldInactiveMap.has(stId)) {
+              isInactiveVal = oldInactiveMap.get(stId) || 0;
+            }
+
             db.run(
-              `INSERT INTO students (id, user_id, name, graduation_year, section, school_level, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+              `INSERT INTO students (id, user_id, name, graduation_year, section, school_level, is_inactive, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
               [
                 stId,
                 id,
@@ -1651,6 +1745,7 @@ router.put('/users/:id', async (req: Request, res: Response) => {
                 parseInt(s.graduationYear) || null,
                 s.section || null,
                 derivedLevel,
+                isInactiveVal,
                 now
               ]
             );

@@ -33,7 +33,7 @@ export const UserModal: React.FC<UserModalProps> = ({
   });
 
   const [students, setStudents] = useState<
-    Array<{ id: string; name: string; graduationYear: string; section: string; schoolLevel: string }>
+    Array<{ id: string; name: string; graduationYear: string; section: string; schoolLevel: string; isInactive?: boolean }>
   >(() => {
     if (user?.students && user.students.length > 0) {
       return user.students.map(s => ({
@@ -42,6 +42,7 @@ export const UserModal: React.FC<UserModalProps> = ({
         graduationYear: String(s.graduationYear || ''),
         section: s.section || '',
         schoolLevel: s.schoolLevel || 'High School',
+        isInactive: Boolean(s.isInactive),
       }));
     }
     if (user && (!user.students || user.students.length === 0)) {
@@ -54,6 +55,7 @@ export const UserModal: React.FC<UserModalProps> = ({
         graduationYear: '',
         section: '',
         schoolLevel: 'High School',
+        isInactive: false,
       },
     ];
   });
@@ -80,6 +82,7 @@ export const UserModal: React.FC<UserModalProps> = ({
           graduationYear: '',
           section: '',
           schoolLevel: 'High School',
+          isInactive: false,
         },
       ]);
     }
@@ -94,6 +97,7 @@ export const UserModal: React.FC<UserModalProps> = ({
         graduationYear: '',
         section: '',
         schoolLevel: 'High School',
+        isInactive: false,
       },
     ]);
   };
@@ -129,12 +133,13 @@ export const UserModal: React.FC<UserModalProps> = ({
     try {
       const enrichedStudents = validStudents.map(s => ({
         ...s,
+        isInactive: Boolean(s.isInactive),
         schoolLevel: getStudentSchoolLevel(s.graduationYear, undefined, schoolYearStart),
       }));
 
       await onSubmit({
         name: name.trim(),
-        email: email.trim(),
+        email: email.trim() || undefined,
         phoneNumber: phoneNumber.trim() || undefined,
         isAdmin,
         newPassword: password.trim() ? password.trim() : undefined,
@@ -264,17 +269,25 @@ export const UserModal: React.FC<UserModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Email Address
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-xs font-semibold text-slate-700">
+                Email Address
+              </label>
+              <span className="text-[11px] text-slate-400 font-normal">Optional</span>
+            </div>
             <input
               type="email"
-              required
-              placeholder="jane.doe@example.com"
+              placeholder="jane.doe@example.com (or leave blank)"
               value={email}
               onChange={e => setEmail(e.target.value)}
               className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-blue-500"
             />
+            <p className="text-[11px] text-slate-500 mt-1.5 flex items-start gap-1.5 leading-relaxed bg-slate-50 p-2 rounded-lg border border-slate-200/70">
+              <Info className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+              <span>
+                Optional. Accounts without an email address cannot log in to the portal until an email is associated, but administrators can assess fees, post transactions, and track spending.
+              </span>
+            </p>
           </div>
 
           <div>
@@ -430,6 +443,34 @@ export const UserModal: React.FC<UserModalProps> = ({
                             </span>
                           </div>
                         </div>
+                      </div>
+
+                      {/* Student Program Active / Inactive Status */}
+                      <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 mt-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-semibold text-slate-500">Program Status:</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStudents(prev =>
+                                prev.map((s, idx) => (idx === i ? { ...s, isInactive: !s.isInactive } : s))
+                              );
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                              student.isInactive
+                                ? 'bg-rose-100 text-rose-700 hover:bg-rose-200 border border-rose-200'
+                                : 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200 border border-emerald-200'
+                            }`}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${student.isInactive ? 'bg-rose-500' : 'bg-emerald-500'}`} />
+                            {student.isInactive ? 'Inactive (Left Program)' : 'Active in Program'}
+                          </button>
+                        </div>
+                        {student.isInactive && (
+                          <span className="text-[10px] text-rose-500 italic font-medium">
+                            Excluded from dues & batch tools
+                          </span>
+                        )}
                       </div>
                     </div>
                   ))}

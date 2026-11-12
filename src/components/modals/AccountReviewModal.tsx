@@ -122,7 +122,7 @@ export const AccountReviewModal: React.FC<AccountReviewModalProps> = ({
             <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/80 flex items-center justify-between text-xs">
               <div>
                 <span className="font-bold text-slate-800 block">{user.name}</span>
-                <span className="text-slate-500 text-[11px]">{user.email}</span>
+                <span className="text-slate-500 text-[11px]">{user.email || 'No email associated'}</span>
                 {user.students && user.students.length > 0 && (
                   <span className="text-slate-600 text-2xs block mt-0.5">
                     Student(s): {user.students.map(s => s.name).join(', ')}

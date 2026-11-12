@@ -147,7 +147,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         return [
           u.id,
           u.name,
-          u.email,
+          u.email || 'N/A',
           formatPhoneNumber(u.phoneNumber),
           sNames,
           gYears,
@@ -343,7 +343,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       lines.push([
         u.id,
         u.name,
-        u.email,
+        u.email || 'N/A',
         formatPhoneNumber(u.phoneNumber),
         sNames,
         gYears,
@@ -695,7 +695,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     const data = negUsers.map(u => [
       u.students?.map(s => s.name).join(', ') || 'N/A',
       u.name,
-      u.email,
+      u.email || 'N/A',
       formatPhoneNumber(u.phoneNumber),
       formatCurrency(u.balance),
     ]);
@@ -730,7 +730,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       return [
         matched.map(s => s.name).join(', '),
         u.name,
-        u.email,
+        u.email || 'N/A',
         matched.map(s => s.section || '—').join(', '),
         formatCurrency(u.balance),
       ];

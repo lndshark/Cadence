@@ -88,15 +88,17 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
     users
       .filter(u => u.id !== 'system_master_account')
       .forEach(u => {
-        (u.students || []).forEach(s => {
-          list.push({
-            ...s,
-            parentName: u.name,
-            parentEmail: u.email,
-            userId: u.id,
-            familyBalance: u.balance,
+        (u.students || [])
+          .filter(s => !s.isInactive)
+          .forEach(s => {
+            list.push({
+              ...s,
+              parentName: u.name,
+              parentEmail: u.email || '',
+              userId: u.id,
+              familyBalance: u.balance,
+            });
           });
-        });
       });
     return list;
   }, [users]);

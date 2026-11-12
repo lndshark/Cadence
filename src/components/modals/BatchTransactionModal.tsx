@@ -29,11 +29,11 @@ export const BatchTransactionModal: React.FC<BatchTransactionModalProps> = ({
 }) => {
   const [type, setType] = useState<'credit' | 'debit'>(initialType);
   const [selectedTargets, setSelectedTargets] = useState<string[]>(() => {
-    // If user IDs were passed in, select all their student targets
+    // If user IDs were passed in, select all their active student targets
     return initialUserIds.flatMap(uid => {
       const u = users.find(user => user.id === uid);
       if (u && u.students?.length > 0) {
-        return u.students.map(s => `${u.id}|${s.id}`);
+        return u.students.filter(s => !s.isInactive).map(s => `${u.id}|${s.id}`);
       }
       return [];
     });
@@ -49,12 +49,14 @@ export const BatchTransactionModal: React.FC<BatchTransactionModalProps> = ({
     .filter(u => u.id !== 'system_master_account')
     .flatMap(u => {
       if (u.students && u.students.length > 0) {
-        return u.students.map(s => ({
-          value: `${u.id}|${s.id}`,
-          label: s.name,
-          dropdownLabel: `${s.name} (Parent: ${u.name})`,
-          searchString: `${s.name} ${u.name} ${u.email}`,
-        }));
+        return u.students
+          .filter(s => !s.isInactive)
+          .map(s => ({
+            value: `${u.id}|${s.id}`,
+            label: s.name,
+            dropdownLabel: `${s.name} (Parent: ${u.name})`,
+            searchString: `${s.name} ${u.name} ${u.email || ''}`,
+          }));
       }
       return [];
     })

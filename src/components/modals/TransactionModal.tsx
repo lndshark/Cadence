@@ -127,7 +127,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       (u.students || []).map(s => ({
         value: `${u.id}|${s.id}`,
         label: `${s.name} (${u.name})`,
-        searchString: `${s.name} ${u.name} ${u.email}`,
+        searchString: `${s.name} ${u.name} ${u.email || ''}`,
       }))
     )
     .sort((a, b) => a.label.localeCompare(b.label));
@@ -136,7 +136,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     .filter(u => u.id !== 'system_master_account')
     .map(u => ({
       value: u.id,
-      label: `${u.name} (${u.email})`,
+      label: u.email ? `${u.name} (${u.email})` : u.name,
     }))
     .sort((a, b) => a.label.localeCompare(b.label));
 

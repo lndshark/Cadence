@@ -5,6 +5,7 @@ export interface Student {
   graduationYear: number | string;
   section?: string;
   schoolLevel: 'High School' | 'Middle School' | string;
+  isInactive?: boolean;
   balance?: number;
 }
 
@@ -24,7 +25,7 @@ export interface UserNote {
 export interface User {
   id: string;
   name: string;
-  email: string;
+  email?: string | null;
   phoneNumber?: string;
   isAdmin: boolean;
   requiresPasswordChange: boolean;

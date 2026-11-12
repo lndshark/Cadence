@@ -259,7 +259,7 @@ export const TransactionCsvImportModal: React.FC<TransactionCsvImportModalProps>
 
       // Try exact email match
       if (!matchedUser) {
-        matchedUser = users.find(u => u.email.toLowerCase() === lowerAccount);
+        matchedUser = users.find(u => u.email && u.email.toLowerCase() === lowerAccount);
         if (matchedUser) accountMatchReason = `Email match (${matchedUser.email})`;
       }
 
@@ -684,7 +684,7 @@ export const TransactionCsvImportModal: React.FC<TransactionCsvImportModalProps>
       if (searchFilter.trim()) {
         const query = searchFilter.toLowerCase();
         const user = users.find(u => u.id === r.userId);
-        const matchUser = user?.name.toLowerCase().includes(query) || user?.email.toLowerCase().includes(query);
+        const matchUser = user?.name.toLowerCase().includes(query) || (user?.email ? user.email.toLowerCase().includes(query) : false);
         const matchStudent = user?.students?.some(s => s.name.toLowerCase().includes(query));
         const matchDesc = r.description.toLowerCase().includes(query);
         const matchCat = r.category.toLowerCase().includes(query);
@@ -1655,7 +1655,7 @@ export const TransactionCsvImportModal: React.FC<TransactionCsvImportModalProps>
                                     <option value="">-- Select Account (Required) --</option>
                                     {users.map(u => (
                                       <option key={u.id} value={u.id}>
-                                        {u.name} ({u.email})
+                                        {u.name} {u.email ? `(${u.email})` : '(No email)'}
                                       </option>
                                     ))}
                                   </select>

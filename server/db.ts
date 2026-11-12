@@ -80,9 +80,9 @@ function initSchema(db: Database) {
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
-      email TEXT NOT NULL UNIQUE,
+      email TEXT UNIQUE,
       phone_number TEXT,
-      password_hash TEXT NOT NULL,
+      password_hash TEXT,
       is_admin INTEGER NOT NULL DEFAULT 0,
       requires_password_change INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
@@ -94,7 +94,7 @@ function initSchema(db: Database) {
     );
   `);
 
-  // Safe migrations for review columns
+  // Safe migrations for review columns first to ensure all columns exist
   try {
     db.run("ALTER TABLE users ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0;");
   } catch (e) {}
@@ -108,6 +108,36 @@ function initSchema(db: Database) {
     db.run("ALTER TABLE users ADD COLUMN review_tagged_by TEXT;");
   } catch (e) {}
 
+  // Migration: If existing users table has email NOT NULL, rebuild it to allow nullable emails
+  try {
+    const colInfo = db.exec("PRAGMA table_info(users);");
+    const emailCol = colInfo[0]?.values?.find((r: any[]) => r[1] === 'email');
+    if (emailCol && emailCol[3] === 1) {
+      db.run("PRAGMA foreign_keys=off;");
+      db.run(`CREATE TABLE users_temp (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT UNIQUE,
+        phone_number TEXT,
+        password_hash TEXT,
+        is_admin INTEGER NOT NULL DEFAULT 0,
+        requires_password_change INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        last_emailed TEXT,
+        needs_review INTEGER NOT NULL DEFAULT 0,
+        review_reason TEXT,
+        review_tagged_at TEXT,
+        review_tagged_by TEXT
+      );`);
+      db.run(`INSERT INTO users_temp SELECT id, name, email, phone_number, password_hash, is_admin, requires_password_change, created_at, last_emailed, needs_review, review_reason, review_tagged_at, review_tagged_by FROM users;`);
+      db.run("DROP TABLE users;");
+      db.run("ALTER TABLE users_temp RENAME TO users;");
+      db.run("PRAGMA foreign_keys=on;");
+    }
+  } catch (migErr) {
+    console.error('Failed to run users table nullable email migration:', migErr);
+  }
+
   // 2. Students table (relational schema linked to user/parent)
   db.run(`
     CREATE TABLE IF NOT EXISTS students (
@@ -117,10 +147,16 @@ function initSchema(db: Database) {
       graduation_year INTEGER,
       section TEXT,
       school_level TEXT DEFAULT 'High School',
+      is_inactive INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
   `);
+
+  // Migration: Ensure is_inactive column exists in students table
+  try {
+    db.run("ALTER TABLE students ADD COLUMN is_inactive INTEGER NOT NULL DEFAULT 0;");
+  } catch (e) {}
 
   // 3. Transactions table (authoritative double-entry tracking)
   db.run(`

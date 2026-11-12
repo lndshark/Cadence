@@ -156,7 +156,7 @@ export const PaymentQrCodeModal: React.FC<PaymentQrCodeModalProps> = ({
           }`
         : 'Registered Account Member',
       parentName: user.name,
-      parentEmail: user.email,
+      parentEmail: user.email || 'None',
       balance: activeBalance,
       paymentUrl,
       qrCodeDataUrl,

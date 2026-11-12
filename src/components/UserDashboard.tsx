@@ -30,7 +30,7 @@ import {
   TrendingDown,
   Flag,
 } from 'lucide-react';
-import { apiToggleUserReview } from '../services/api';
+import { apiToggleUserReview, apiToggleStudentInactive } from '../services/api';
 import { User, Student, Transaction, SiteSettings } from '../types/ledger';
 import {
   formatCurrency,
@@ -263,6 +263,28 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     }
   };
 
+  const handleToggleStudentInactive = async (student: Student) => {
+    const actionName = student.isInactive ? 'reactivate' : 'mark as inactive';
+    const confirmMsg = student.isInactive
+      ? `Reactivate ${student.name}? They will resume participating in active fee assessments, student directory, and roster tools.`
+      : `Mark ${student.name} as Inactive? They will be excluded from all global fee assessments, batch transactions, and batch emails, and will be archived from the active student directory.`;
+
+    if (!window.confirm(confirmMsg)) return;
+
+    try {
+      await apiToggleStudentInactive(student.id, !student.isInactive, activeUser?.name);
+      showToast?.(
+        `${student.name} has been ${student.isInactive ? 'reactivated in the program' : 'marked inactive (archived)'}.`,
+        'success'
+      );
+      if (onReloadData) {
+        await onReloadData();
+      }
+    } catch (err: any) {
+      showToast?.(err.message || `Failed to ${actionName} student.`, 'error');
+    }
+  };
+
   const handleExportStatement = async (type: 'csv' | 'pdf') => {
     const selectedStudent = user.students?.find(s => s.id === selectedStudentFilter);
     const activeSy = selectedSchoolYearFilter !== 'all'
@@ -438,7 +460,15 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 </span>
               )}
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">{user.email}</p>
+            {user.email ? (
+              <p className="text-xs text-slate-500 mt-0.5">{user.email}</p>
+            ) : (
+              <p className="mt-0.5">
+                <span className="inline-flex items-center gap-1 text-2xs text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200 font-medium">
+                  No email address (Login inactive)
+                </span>
+              </p>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -784,8 +814,13 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                                 <UserIcon className="w-4 h-4" />
                               </div>
                               <div>
-                                <div className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
+                                <div className="font-bold text-slate-800 text-xs flex items-center gap-1.5 flex-wrap">
                                   <span>{s.name}</span>
+                                  {s.isInactive && (
+                                    <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-rose-100 text-rose-700 border border-rose-200">
+                                      Inactive
+                                    </span>
+                                  )}
                                   <span className="text-[10px] text-slate-400 font-normal">
                                     ({studentTxs.length} txs)
                                   </span>
@@ -815,14 +850,28 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                               </div>
 
                               {isAdmin && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteStudentClick(s)}
-                                  className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors shrink-0 -mr-1"
-                                  title={`Delete student ${s.name}`}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                <div className="flex items-center gap-1 -mr-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleStudentInactive(s)}
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border transition-all cursor-pointer ${
+                                      s.isInactive
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                        : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200'
+                                    }`}
+                                    title={s.isInactive ? 'Reactivate student in active program' : 'Mark student inactive (left program)'}
+                                  >
+                                    {s.isInactive ? 'Reactivate' : 'Mark Inactive'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteStudentClick(s)}
+                                    className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors shrink-0"
+                                    title={`Delete student ${s.name}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
                               )}
                             </div>
                           </div>
