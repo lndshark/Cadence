@@ -201,6 +201,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   };
 
   const isMasterEntry = type === 'master' || selectedUserId === 'system_master_account';
+  const isMirroringActive = Boolean(siteSettings?.masterAccountEnabled && siteSettings?.masterAccountMirroring !== false);
   const hasNoStudents = !isMasterEntry && selectedUser && (!selectedUser.students || selectedUser.students.length === 0);
   const isSubmitDisabled = submitting || (!isMasterEntry && (!selectedStudentId || hasNoStudents));
 
@@ -439,7 +440,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     onChange={() => setCategory('Payment')}
                     className="text-emerald-600"
                   />
-                  <span className="font-semibold text-slate-700">Payment (Mirrored)</span>
+                  <span className="font-semibold text-slate-700">
+                    {isMirroringActive ? 'Payment (Mirrored)' : 'Payment'}
+                  </span>
                 </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input

@@ -381,12 +381,14 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
     }));
   }, [filteredTxs, selectedFyStartYear, fiscalYearsList]);
 
-  // Overall FY summary stats: Total Credits reflects all credits to Master Account within the defined range
+  // Overall FY summary stats: Total Credits reflects Master Account credits when mirroring is active or scope is 'master', otherwise Student credits
   const summaryTotals = useMemo(() => {
     const isMasterEnabled = siteSettings?.masterAccountEnabled !== false;
-    // Requirement: Total Credits reflects all credits to the Master Account within the defined range
-    const totalCredits = isMasterEnabled ? masterCreditsTotal : studentCreditsTotal;
-    const totalCreditsCount = isMasterEnabled ? masterCreditsCount : studentCreditsCount;
+    const isMirroringEnabled = siteSettings?.masterAccountMirroring !== false;
+    const useMasterCredits = isMasterEnabled && (accountScope === 'master' || isMirroringEnabled);
+
+    const totalCredits = useMasterCredits ? masterCreditsTotal : studentCreditsTotal;
+    const totalCreditsCount = useMasterCredits ? masterCreditsCount : studentCreditsCount;
 
     // Total Debits matches active scope (master expenses vs student fees)
     const totalDebits = accountScope === 'master' ? masterDebitsTotal : studentDebitsTotal;
@@ -401,6 +403,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
       totalCreditsCount,
       totalDebitsCount,
       totalTransactions: totalCreditsCount + totalDebitsCount,
+      useMasterCredits,
       masterCreditsTotal,
       masterCreditsCount,
       masterDebitsTotal,
@@ -412,6 +415,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
     };
   }, [
     siteSettings?.masterAccountEnabled,
+    siteSettings?.masterAccountMirroring,
     masterCreditsTotal,
     masterCreditsCount,
     masterDebitsTotal,
@@ -450,8 +454,18 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
       { label: 'Fiscal Year', value: `FY ${selectedFyStartYear} - ${selectedFyStartYear + 1}` },
       { label: 'Range Filter', value: `${rangeLabel} (${formatDate(definedRangeStart.toISOString())} to ${formatDate(definedRangeEnd.toISOString())})` },
       { label: 'Active Scope', value: accountScope.toUpperCase() },
-      { label: 'Total Credits (All Master Account Credits)', value: formatCurrency(summaryTotals.totalCredits) },
-      { label: 'Total Master Credit Tx Count', value: summaryTotals.totalCreditsCount.toString() },
+      {
+        label: summaryTotals.useMasterCredits
+          ? 'Total Credits (All Master Account Credits)'
+          : 'Total Credits (Student Account Credits)',
+        value: formatCurrency(summaryTotals.totalCredits),
+      },
+      {
+        label: summaryTotals.useMasterCredits
+          ? 'Total Master Credit Tx Count'
+          : 'Total Student Credit Tx Count',
+        value: summaryTotals.totalCreditsCount.toString(),
+      },
       { label: 'Total Debits', value: formatCurrency(summaryTotals.totalDebits) },
       { label: 'Net Cash Flow', value: formatCurrency(summaryTotals.net) },
       { label: 'Total Transactions', value: summaryTotals.totalTransactions.toString() },
@@ -549,7 +563,9 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
                 </span>
                 <span className="text-slate-300">•</span>
                 <span className="text-emerald-700 font-medium">
-                  Total Master Credits: +{formatCurrency(masterCreditsTotal)} ({masterCreditsCount} txns)
+                  {summaryTotals.useMasterCredits
+                    ? `Total Master Credits: +${formatCurrency(masterCreditsTotal)} (${masterCreditsCount} txns)`
+                    : `Total Student Credits: +${formatCurrency(studentCreditsTotal)} (${studentCreditsCount} txns)`}
                 </span>
               </p>
             </div>
@@ -718,9 +734,13 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
               <p className="text-[11px] font-semibold text-emerald-800 uppercase tracking-wider">
                 Total Credits ({summaryTotals.totalCreditsCount})
               </p>
-              {siteSettings?.masterAccountEnabled && (
+              {summaryTotals.useMasterCredits ? (
                 <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
                   {masterAccountName}
+                </span>
+              ) : (
+                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                  Student Accounts
                 </span>
               )}
             </div>
@@ -728,10 +748,14 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
               +{formatCurrency(summaryTotals.totalCredits)}
             </h4>
             <p className="text-[11px] text-emerald-600 mt-0.5">
-              {accountScope === 'students' && siteSettings?.masterAccountEnabled ? (
-                <>All Master revenue deposits (Student credits: +{formatCurrency(studentCreditsTotal)})</>
+              {summaryTotals.useMasterCredits ? (
+                accountScope === 'students' ? (
+                  <>All Master revenue deposits (Student credits: +{formatCurrency(studentCreditsTotal)})</>
+                ) : (
+                  <>All credits & revenue deposited to {masterAccountName}</>
+                )
               ) : (
-                <>All credits & revenue deposited to {masterAccountName}</>
+                <>Credits applied directly to Student Accounts</>
               )}
             </p>
           </div>

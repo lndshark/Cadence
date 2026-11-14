@@ -3074,7 +3074,9 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
 
             <p className="text-xs text-slate-600 leading-relaxed">
               Are you sure you want to permanently delete the account for <strong className="text-slate-800">{deleteConfirmUser.name}</strong> {deleteConfirmUser.email ? `(${deleteConfirmUser.email})` : '(No email)'}?
-              Mirrored transactions in the Master Account will remain intact as organizational revenue.
+              {siteSettings?.masterAccountEnabled && siteSettings?.masterAccountMirroring !== false && (
+                <> Mirrored transactions in the Master Account will remain intact as organizational revenue.</>
+              )}
             </p>
 
             <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">

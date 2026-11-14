@@ -32,7 +32,7 @@ export const ViewTransactionModal: React.FC<ViewTransactionModalProps> = ({
       }
     }
   }
-  if (!student && isMaster) {
+  if (!student && isMaster && transaction.originalTxId) {
     for (const u of users) {
       const s = u.students?.find(st => st.name === transaction.entity);
       if (s) {

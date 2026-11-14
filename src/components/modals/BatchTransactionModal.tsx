@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Layers, X, AlertCircle } from 'lucide-react';
-import { User } from '../../types/ledger';
+import { User, SiteSettings } from '../../types/ledger';
 import { MultiSearchableSelect } from '../SearchableSelect';
 import { formatCurrency } from '../../utils/formatters';
 
@@ -9,6 +9,7 @@ interface BatchTransactionModalProps {
   initialType?: 'credit' | 'debit';
   initialUserIds?: string[];
   users: User[];
+  siteSettings?: SiteSettings;
   onClose: () => void;
   onSubmit: (data: {
     targets: Array<{ userId: string; studentId?: string | null }>;
@@ -24,9 +25,11 @@ export const BatchTransactionModal: React.FC<BatchTransactionModalProps> = ({
   initialType = 'debit',
   initialUserIds = [],
   users,
+  siteSettings,
   onClose,
   onSubmit,
 }) => {
+  const isMirroringActive = Boolean(siteSettings?.masterAccountEnabled && siteSettings?.masterAccountMirroring !== false);
   const [type, setType] = useState<'credit' | 'debit'>(initialType);
   const [selectedTargets, setSelectedTargets] = useState<string[]>(() => {
     // If user IDs were passed in, select all their active student targets
@@ -193,7 +196,9 @@ export const BatchTransactionModal: React.FC<BatchTransactionModalProps> = ({
                     onChange={() => setCategory('Payment')}
                     className="text-purple-600"
                   />
-                  <span className="font-semibold text-slate-700">Payment (Mirrored)</span>
+                  <span className="font-semibold text-slate-700">
+                    {isMirroringActive ? 'Payment (Mirrored)' : 'Payment'}
+                  </span>
                 </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input

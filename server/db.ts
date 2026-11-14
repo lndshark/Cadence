@@ -328,6 +328,7 @@ function initSchema(db: Database) {
     squareEnvironment: 'sandbox',
     squareCurrency: 'USD',
     masterAccountEnabled: '1',
+    masterAccountMirroring: '1',
     masterAccountName: 'Master Account',
     csvExportDetailMode: 'detail',
     calendarFeedUrl: '',
@@ -341,29 +342,38 @@ function initSchema(db: Database) {
     }
   }
 
-  // Ensure mirrored master transactions use student name, not parent/user name
-  db.run(`
-    UPDATE transactions
-    SET 
-      student_id = (SELECT orig.student_id FROM transactions orig WHERE orig.id = transactions.original_tx_id),
-      entity = (
-        SELECT s.name 
-        FROM transactions orig 
-        JOIN students s ON s.id = orig.student_id 
-        WHERE orig.id = transactions.original_tx_id
-      ),
-      description = (
-        SELECT orig.description || ' from ' || s.name
-        FROM transactions orig
-        JOIN students s ON s.id = orig.student_id
-        WHERE orig.id = transactions.original_tx_id
-      )
-    WHERE original_tx_id IS NOT NULL 
-      AND user_id = 'system_master_account'
-      AND (
-        SELECT orig.student_id 
-        FROM transactions orig 
-        WHERE orig.id = transactions.original_tx_id
-      ) IS NOT NULL;
-  `);
+  // Only sync mirrored master transactions on startup if mirroring is enabled
+  const mirrorSettingCheck = db.exec("SELECT value FROM settings WHERE key = 'masterAccountMirroring'");
+  const isMirroringOn =
+    mirrorSettingCheck.length === 0 ||
+    mirrorSettingCheck[0].values.length === 0 ||
+    mirrorSettingCheck[0].values[0][0] === '1';
+
+  if (isMirroringOn) {
+    // Ensure mirrored master transactions use student name, not parent/user name
+    db.run(`
+      UPDATE transactions
+      SET 
+        student_id = (SELECT orig.student_id FROM transactions orig WHERE orig.id = transactions.original_tx_id),
+        entity = (
+          SELECT s.name 
+          FROM transactions orig 
+          JOIN students s ON s.id = orig.student_id 
+          WHERE orig.id = transactions.original_tx_id
+        ),
+        description = (
+          SELECT orig.description || ' from ' || s.name
+          FROM transactions orig
+          JOIN students s ON s.id = orig.student_id
+          WHERE orig.id = transactions.original_tx_id
+        )
+      WHERE original_tx_id IS NOT NULL 
+        AND user_id = 'system_master_account'
+        AND (
+          SELECT orig.student_id 
+          FROM transactions orig 
+          WHERE orig.id = transactions.original_tx_id
+        ) IS NOT NULL;
+    `);
+  }
 }

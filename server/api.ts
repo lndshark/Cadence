@@ -538,11 +538,14 @@ router.get('/data', async (_req: Request, res: Response) => {
     const settingRows = queryAll(db, 'SELECT key, value FROM settings');
     const settings: Record<string, any> = {};
     for (const row of settingRows) {
-      if (row.key === 'masterAccountEnabled') {
+      if (row.key === 'masterAccountEnabled' || row.key === 'masterAccountMirroring' || row.key === 'smtpSecure') {
         settings[row.key] = row.value === '1';
       } else {
         settings[row.key] = row.value;
       }
+    }
+    if (settings.masterAccountMirroring === undefined) {
+      settings.masterAccountMirroring = true;
     }
 
     // Use default logo if user logo is not found on disk or not set
@@ -573,6 +576,14 @@ router.get('/data', async (_req: Request, res: Response) => {
 // ==========================================
 // TRANSACTION CRUD (TRANSACTIONAL & AUTHORITATIVE)
 // ==========================================
+
+function shouldMirrorToMaster(db: any): boolean {
+  const masterSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'masterAccountEnabled'");
+  if (masterSetting?.value !== '1') return false;
+  const mirrorSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'masterAccountMirroring'");
+  // Default to true ('1') if not explicitly set, preserving backward compatibility
+  return mirrorSetting ? mirrorSetting.value === '1' : true;
+}
 
 router.post('/transactions', async (req: Request, res: Response) => {
   try {
@@ -642,11 +653,8 @@ router.post('/transactions', async (req: Request, res: Response) => {
       );
 
       // Check Master Account mirroring:
-      // If user is not master account, and this is a payment credit, mirror it to Master Account
-      const masterSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'masterAccountEnabled'");
-      const isMasterEnabled = masterSetting?.value === '1';
-
-      if (isMasterEnabled && type === 'credit' && category === 'Payment' && userId !== 'system_master_account') {
+      // If mirroring is enabled, user is not master account, and this is a payment credit, mirror it to Master Account
+      if (shouldMirrorToMaster(db) && type === 'credit' && category === 'Payment' && userId !== 'system_master_account') {
         const student = studentId ? queryOne(db, 'SELECT name FROM students WHERE id = ?', [studentId]) : null;
         const u = queryOne(db, 'SELECT name FROM users WHERE id = ?', [userId]);
         const studentName = student?.name || u?.name || 'Student';
@@ -697,8 +705,7 @@ router.post('/transactions/import-csv', async (req: Request, res: Response) => {
     const actor = authorName || 'Admin CSV Import';
     const now = new Date().toISOString();
 
-    const masterSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'masterAccountEnabled'");
-    const isMasterEnabled = masterSetting?.value === '1';
+    const canMirror = shouldMirrorToMaster(db);
 
     const preparedTxs: Array<{
       txId: string;
@@ -808,7 +815,7 @@ router.post('/transactions/import-csv', async (req: Request, res: Response) => {
 
       const category = t.category || (t.type === 'credit' ? 'Payment' : 'General');
       const desc = t.description || (t.type === 'credit' ? 'Imported Payment' : 'Imported Charge');
-      const mirror = isMasterEnabled && t.type === 'credit' && (category === 'Payment' || !t.category) && resolvedUserId !== 'system_master_account';
+      const mirror = canMirror && t.type === 'credit' && (category === 'Payment' || !t.category) && resolvedUserId !== 'system_master_account';
 
       preparedTxs.push({
         txId,
@@ -941,8 +948,11 @@ router.put('/transactions/:id', async (req: Request, res: Response) => {
     const now = new Date().toISOString();
     const actor = authorName || 'System Admin';
 
+    const canMirror = shouldMirrorToMaster(db);
+
     db.run('BEGIN TRANSACTION;');
     try {
+      const clearLegacyOrigin = existing.user_id === 'system_master_account' && !canMirror;
       db.run(
         `UPDATE transactions SET 
           type = ?, 
@@ -953,52 +963,56 @@ router.put('/transactions/:id', async (req: Request, res: Response) => {
           category = ?, 
           entity = ?, 
           receipt_url = ?, 
+          original_tx_id = CASE WHEN ? THEN NULL ELSE original_tx_id END,
           last_modified_by = ?, 
           last_modified_at = ?
          WHERE id = ?`,
         [
           type,
           numAmount,
-          studentId || null,
+          existing.user_id === 'system_master_account' ? null : (studentId || null),
           date ? new Date(date).toISOString() : existing.date,
           description,
           category || existing.category,
-          entity || existing.entity,
+          entity !== undefined ? entity : existing.entity,
           receiptFile !== undefined ? receiptFile : existing.receipt_url,
+          clearLegacyOrigin ? 1 : 0,
           actor,
           now,
           id
         ]
       );
 
-      // If mirrored master transaction exists, update it synchronously
-      const mirrored = queryOne(db, 'SELECT * FROM transactions WHERE original_tx_id = ?', [id]);
-      if (mirrored) {
-        const student = studentId ? queryOne(db, 'SELECT name FROM students WHERE id = ?', [studentId]) : null;
-        const studentName = student?.name || existing.entity || 'Student';
-        const masterDesc = `${description || 'Payment'} from ${studentName}`;
+      // Only sync to mirrored master transaction if mirroring is currently enabled
+      if (canMirror && existing.user_id !== 'system_master_account') {
+        const mirrored = queryOne(db, 'SELECT * FROM transactions WHERE original_tx_id = ?', [id]);
+        if (mirrored) {
+          const student = studentId ? queryOne(db, 'SELECT name FROM students WHERE id = ?', [studentId]) : null;
+          const studentName = student?.name || existing.entity || 'Student';
+          const masterDesc = `${description || 'Payment'} from ${studentName}`;
 
-        db.run(
-          `UPDATE transactions SET 
-            amount = ?, 
-            student_id = ?,
-            entity = ?,
-            date = ?, 
-            description = ?, 
-            last_modified_by = ?, 
-            last_modified_at = ?
-           WHERE id = ?`,
-          [
-            numAmount,
-            studentId || null,
-            studentName,
-            date ? new Date(date).toISOString() : mirrored.date,
-            masterDesc,
-            actor,
-            now,
-            mirrored.id
-          ]
-        );
+          db.run(
+            `UPDATE transactions SET 
+              amount = ?, 
+              student_id = ?,
+              entity = ?,
+              date = ?, 
+              description = ?, 
+              last_modified_by = ?, 
+              last_modified_at = ?
+             WHERE id = ?`,
+            [
+              numAmount,
+              studentId || null,
+              studentName,
+              date ? new Date(date).toISOString() : mirrored.date,
+              masterDesc,
+              actor,
+              now,
+              mirrored.id
+            ]
+          );
+        }
       }
 
       addAuditLog(db, 'UPDATE_TRANSACTION', actor, null, `Updated transaction ${id} ($${numAmount})`);
@@ -1026,10 +1040,20 @@ router.delete('/transactions/:id', async (req: Request, res: Response) => {
       return res.status(404).json({ status: 'error', message: 'Transaction not found' });
     }
 
+    const canMirror = shouldMirrorToMaster(db);
+
     db.run('BEGIN TRANSACTION;');
     try {
-      // Also delete any mirrored master transaction
-      db.run('DELETE FROM transactions WHERE original_tx_id = ?', [id]);
+      if (canMirror) {
+        // When mirroring is enabled, deleting a user payment also removes its mirrored master transaction
+        db.run('DELETE FROM transactions WHERE original_tx_id = ?', [id]);
+      } else {
+        // When mirroring is disabled, Master Account is managed completely separately — decouple rather than deleting
+        db.run(
+          "UPDATE transactions SET original_tx_id = NULL WHERE original_tx_id = ? AND user_id = 'system_master_account'",
+          [id]
+        );
+      }
       db.run('DELETE FROM transactions WHERE id = ?', [id]);
 
       addAuditLog(db, 'DELETE_TRANSACTION', authorName, null, `Deleted transaction ${id} (${existing.type} $${existing.amount})`);
@@ -1082,8 +1106,7 @@ router.post('/transactions/batch', async (req: Request, res: Response) => {
     const now = new Date().toISOString();
     const actor = authorName || 'System Admin';
 
-    const masterSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'masterAccountEnabled'");
-    const isMasterEnabled = masterSetting?.value === '1';
+    const canMirror = shouldMirrorToMaster(db);
 
     db.run('BEGIN TRANSACTION;');
     try {
@@ -1109,7 +1132,7 @@ router.post('/transactions/batch', async (req: Request, res: Response) => {
           ]
         );
 
-        if (isMasterEnabled && type === 'credit' && (category === 'Payment' || !category)) {
+        if (canMirror && type === 'credit' && (category === 'Payment' || !category)) {
           const st = queryOne(db, 'SELECT name FROM students WHERE id = ?', [t.studentId]);
           const masterTxId = `${txId}_master`;
           const studentName = st?.name || 'Student';
@@ -2472,8 +2495,8 @@ router.post('/payments/square/process', async (req: Request, res: Response) => {
       });
     }
 
-    // Retrieve Square credentials from settings
-    const settingRows = queryAll(db, "SELECT key, value FROM settings WHERE key IN ('squareAccessToken', 'squareLocationId', 'squareEnvironment', 'squareCurrency', 'masterAccountEnabled', 'masterAccountName')");
+    // Retrieve Square credentials and Master Account settings from settings
+    const settingRows = queryAll(db, "SELECT key, value FROM settings WHERE key IN ('squareAccessToken', 'squareLocationId', 'squareEnvironment', 'squareCurrency', 'masterAccountEnabled', 'masterAccountMirroring', 'masterAccountName')");
     const settingsMap: Record<string, string> = {};
     settingRows.forEach(r => { settingsMap[r.key] = r.value; });
 
@@ -2482,6 +2505,7 @@ router.post('/payments/square/process', async (req: Request, res: Response) => {
     const squareEnvironment = settingsMap['squareEnvironment'] || 'sandbox';
     const squareCurrency = settingsMap['squareCurrency'] || 'USD';
     const isMasterEnabled = settingsMap['masterAccountEnabled'] === '1';
+    const isMirroringEnabled = settingsMap['masterAccountMirroring'] !== undefined ? settingsMap['masterAccountMirroring'] === '1' : true;
 
     if (!squareAccessToken.trim() || !squareLocationId.trim()) {
       return res.status(400).json({
@@ -2586,8 +2610,8 @@ router.post('/payments/square/process', async (req: Request, res: Response) => {
         ]
       );
 
-      // 2. If Master Account is enabled, mirror to Master Account as organizational revenue
-      if (isMasterEnabled) {
+      // 2. If Master Account and Mirroring are enabled, mirror to Master Account as organizational revenue
+      if (isMasterEnabled && isMirroringEnabled) {
         const masterTxId = `${txId}_master`;
         const masterDesc = `Square Online Payment: ${effectiveDescription} from ${effectiveStudentName}`;
 

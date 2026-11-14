@@ -49,6 +49,7 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
     masterAccountName?.trim() ||
     siteSettings?.masterAccountName?.trim() ||
     'Master Account';
+  const isMirroringActive = siteSettings?.masterAccountMirroring !== false;
 
   const masterUser = users.find(u => u.id === 'system_master_account');
   const masterTxs = useMemo(() => {
@@ -150,8 +151,13 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
     '#ec4899',
   ];
 
-  // Always list transactions From the Student, not the parent User
+  // Resolve student name only for student-linked / mirrored transactions; keep standalone Master entries independent
   const getTransactionEntity = (t: Transaction): { name: string; isStudent: boolean } => {
+    const isLinkedStudentEntry = Boolean(t.studentId || t.originalTxId);
+    if (!isLinkedStudentEntry) {
+      return { name: t.entity || 'Organization Entry', isStudent: false };
+    }
+
     const targetStudentId =
       t.studentId ||
       (t.originalTxId
@@ -170,8 +176,8 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
       if (foundByName) return { name: foundByName.name, isStudent: true };
     }
 
-    if (t.originalTxId || t.userId === 'system_master_account') {
-      const orig = t.originalTxId ? transactions.find(o => o.id === t.originalTxId) : null;
+    if (t.originalTxId) {
+      const orig = transactions.find(o => o.id === t.originalTxId);
       if (orig) {
         const origUser = users.find(u => u.id === orig.userId);
         if (origUser?.students && origUser.students.length > 0) {
@@ -487,7 +493,11 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
           <div class="header-bar">
             <div>
               <h1 class="header-title">${masterDisplayName}</h1>
-              <p class="header-subtitle">System-wide double-entry revenue & expense tracking</p>
+              <p class="header-subtitle">${
+                isMirroringActive
+                  ? 'System-wide double-entry revenue & expense tracking'
+                  : 'Independent organization revenue & expense ledger (Mirroring Off)'
+              }</p>
             </div>
             <div class="meta-box">
               <div><strong>Date Range:</strong> ${dateRangeLabel}</div>
@@ -577,12 +587,21 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
       {/* Header & Balance Cards */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
         <div>
-          <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
-            <PieIcon className="w-6 h-6 text-indigo-600" />
-            <span>{masterDisplayName}</span>
-          </h2>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
+              <PieIcon className="w-6 h-6 text-indigo-600" />
+              <span>{masterDisplayName}</span>
+            </h2>
+            {!isMirroringActive && (
+              <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                Independent Mode (Mirroring Off)
+              </span>
+            )}
+          </div>
           <p className="text-sm text-slate-500 mt-0.5">
-            System-wide double-entry revenue & expense tracking
+            {isMirroringActive
+              ? 'System-wide double-entry revenue & expense tracking'
+              : 'Managed separately from user & student accounts — credit transactions are not mirrored'}
           </p>
         </div>
         <div className="flex gap-4">
@@ -819,7 +838,6 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
                 </tr>
               ) : (
                 sortedTxs.map(t => {
-                  const isMirrored = !!t.originalTxId;
                   const entityInfo = getTransactionEntity(t);
                   const displayDesc = getDisplayDescription(t, entityInfo.isStudent ? entityInfo.name : undefined);
                   return (

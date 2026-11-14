@@ -1279,22 +1279,74 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <Database className="w-4 h-4 text-emerald-600" />
               <span>Master Revenue Ledger Configuration</span>
             </h3>
-            <div className="p-3.5 bg-emerald-50/70 border border-emerald-100 rounded-xl text-xs text-emerald-900 leading-relaxed">
-              When enabled, any credit payment applied to student accounts is automatically mirrored
-              into the organization Master Ledger to maintain double-entry financial integrity.
-            </div>
 
-            <div className="flex items-center gap-2.5">
-              <input
-                type="checkbox"
-                id="masterEnabled"
-                checked={formData.masterAccountEnabled}
-                onChange={e => setFormData({ ...formData, masterAccountEnabled: e.target.checked })}
-                className="w-4 h-4 text-emerald-600 rounded border-slate-300"
-              />
-              <label htmlFor="masterEnabled" className="text-xs font-semibold text-slate-700">
-                Enable Organization Master Revenue Ledger
-              </label>
+            {!formData.masterAccountEnabled ? (
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 leading-relaxed">
+                The Organization Master Revenue Ledger is currently disabled. Only individual User and Student accounts are tracked.
+              </div>
+            ) : formData.masterAccountMirroring !== false ? (
+              <div className="p-3.5 bg-emerald-50/70 border border-emerald-100 rounded-xl text-xs text-emerald-900 leading-relaxed">
+                <strong className="font-bold block mb-0.5">Automatic Payment Mirroring Active:</strong>
+                Any credit payment applied to student accounts is automatically mirrored into the organization Master Ledger to maintain double-entry financial integrity.
+              </div>
+            ) : (
+              <div className="p-3.5 bg-indigo-50/70 border border-indigo-200 rounded-xl text-xs text-indigo-950 leading-relaxed">
+                <strong className="font-bold block mb-0.5">Independent Ledger Mode (Mirroring Off):</strong>
+                The Master Account is managed completely separately from User Accounts. Student/User credit transactions will not be mirrored to the Master Account or vice versa.
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <div className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  id="masterEnabled"
+                  checked={formData.masterAccountEnabled}
+                  onChange={e => setFormData({ ...formData, masterAccountEnabled: e.target.checked })}
+                  className="w-4 h-4 text-emerald-600 rounded border-slate-300"
+                />
+                <label htmlFor="masterEnabled" className="text-xs font-semibold text-slate-700 cursor-pointer">
+                  Enable Organization Master Revenue Ledger
+                </label>
+              </div>
+
+              <div
+                className={`p-3 rounded-xl border transition-colors ${
+                  !formData.masterAccountEnabled
+                    ? 'bg-slate-50 border-slate-200 opacity-60'
+                    : formData.masterAccountMirroring !== false
+                    ? 'bg-emerald-50/40 border-emerald-200/80'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <input
+                    type="checkbox"
+                    id="masterMirroring"
+                    disabled={!formData.masterAccountEnabled}
+                    checked={formData.masterAccountMirroring !== false}
+                    onChange={e =>
+                      setFormData({ ...formData, masterAccountMirroring: e.target.checked })
+                    }
+                    className="w-4 h-4 mt-0.5 text-emerald-600 rounded border-slate-300 disabled:cursor-not-allowed"
+                  />
+                  <div>
+                    <label
+                      htmlFor="masterMirroring"
+                      className={`text-xs font-semibold block ${
+                        !formData.masterAccountEnabled
+                          ? 'text-slate-400 cursor-not-allowed'
+                          : 'text-slate-800 cursor-pointer'
+                      }`}
+                    >
+                      Mirror Student / User Credit Payments to Master Account
+                    </label>
+                    <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                      Turn off to manage the Master Account completely separately from User Accounts. When disabled, Student/User credit transactions will not be mirrored to the Master Account or vice versa.
+                    </p>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div>

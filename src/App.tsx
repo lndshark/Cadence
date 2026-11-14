@@ -67,6 +67,7 @@ export default function App() {
     squareEnvironment: 'sandbox',
     squareCurrency: 'USD',
     masterAccountEnabled: true,
+    masterAccountMirroring: true,
     masterAccountName: 'Master Account',
     calendarFeedUrl: '',
     calendarName: '',
@@ -261,7 +262,7 @@ export default function App() {
     if (!tx) return;
     setTxModal({
       isOpen: true,
-      type: tx.type,
+      type: tx.userId === 'system_master_account' ? 'master' : tx.type,
       userId: tx.userId,
       studentId: tx.studentId,
       editingTx: tx,
@@ -348,11 +349,17 @@ export default function App() {
     const balanceWarning = targetUser && targetUser.balance < 0
       ? `\n\nWARNING: This account has an outstanding balance of $${Math.abs(targetUser.balance).toFixed(2)}.`
       : '';
+    const isMirroringOn = siteSettings.masterAccountEnabled && siteSettings.masterAccountMirroring !== false;
+    const masterNote = isMirroringOn
+      ? '\n\nNote: Mirrored payment records to the Master Account remain securely preserved as organizational revenue.'
+      : siteSettings.masterAccountEnabled
+      ? '\n\nNote: The Master Account is managed independently and will not be affected.'
+      : '';
 
     setConfirmProps({
       isOpen: true,
       title: 'Delete User Account',
-      message: `Permanently delete ${targetUser?.name || 'this account'} and all associated student profiles?${balanceWarning}\n\nNote: Mirrored payment records to the Master Account remain securely preserved as organizational revenue.`,
+      message: `Permanently delete ${targetUser?.name || 'this account'} and all associated student profiles?${balanceWarning}${masterNote}`,
       confirmLabel: 'Delete Account',
       variant: 'danger',
       onCancel: () => setConfirmProps(null),
@@ -361,7 +368,7 @@ export default function App() {
         try {
           await apiDeleteUser(userId);
           await loadData();
-          showToast('User account deleted. Master account revenue preserved.');
+          showToast(isMirroringOn ? 'User account deleted. Master account revenue preserved.' : 'User account deleted.');
           if (currentView === 'user' && selectedUserId === userId) {
             setCurrentView('admin');
           }
@@ -385,9 +392,12 @@ export default function App() {
       0
     );
 
+    const isMirroringOn = siteSettings.masterAccountEnabled && siteSettings.masterAccountMirroring !== false;
     const txInfo = studentTxs.length > 0
-      ? `\n\nNotice: This student has ${studentTxs.length} transaction${studentTxs.length > 1 ? 's' : ''} (net: ${balance >= 0 ? '$' + balance.toFixed(2) : '-$' + Math.abs(balance).toFixed(2)}). Student profile and account entries will be removed, while all mirrored payments to the Master Account remain securely preserved as organizational revenue.`
-      : '\n\nNote: All mirrored payments to the Master Account remain securely preserved as organizational revenue.';
+      ? `\n\nNotice: This student has ${studentTxs.length} transaction${studentTxs.length > 1 ? 's' : ''} (net: ${balance >= 0 ? '$' + balance.toFixed(2) : '-$' + Math.abs(balance).toFixed(2)}). Student profile and account entries will be removed${isMirroringOn ? ', while all mirrored payments to the Master Account remain securely preserved as organizational revenue' : ''}.`
+      : isMirroringOn
+      ? '\n\nNote: All mirrored payments to the Master Account remain securely preserved as organizational revenue.'
+      : '';
 
     setConfirmProps({
       isOpen: true,
@@ -401,7 +411,7 @@ export default function App() {
         try {
           await apiDeleteStudent(studentId, true, activeUser?.name);
           await loadData();
-          showToast(`Student ${targetStudent.name} deleted. Master revenue preserved.`);
+          showToast(isMirroringOn ? `Student ${targetStudent.name} deleted. Master revenue preserved.` : `Student ${targetStudent.name} deleted.`);
         } catch (err: any) {
           showToast(err.message, 'error');
         }
@@ -410,10 +420,17 @@ export default function App() {
   };
 
   const handleBatchDeleteUsers = (userIds: string[]) => {
+    const isMirroringOn = siteSettings.masterAccountEnabled && siteSettings.masterAccountMirroring !== false;
+    const masterNote = isMirroringOn
+      ? '\n\nNote: Mirrored payment records to the Master Account remain securely preserved as organizational revenue.'
+      : siteSettings.masterAccountEnabled
+      ? '\n\nNote: The Master Account is managed independently and will not be affected.'
+      : '';
+
     setConfirmProps({
       isOpen: true,
       title: `Delete ${userIds.length} Accounts`,
-      message: `Permanently delete ${userIds.length} accounts and their student records?\n\nNote: Mirrored payment records to the Master Account remain securely preserved as organizational revenue.`,
+      message: `Permanently delete ${userIds.length} accounts and their student records?${masterNote}`,
       confirmLabel: 'Confirm Delete',
       variant: 'danger',
       onCancel: () => setConfirmProps(null),
@@ -424,7 +441,7 @@ export default function App() {
             await apiDeleteUser(uid);
           }
           await loadData();
-          showToast(`Deleted ${userIds.length} accounts. Master revenue preserved.`);
+          showToast(isMirroringOn ? `Deleted ${userIds.length} accounts. Master revenue preserved.` : `Deleted ${userIds.length} accounts.`);
         } catch (err: any) {
           showToast(err.message, 'error');
         }
@@ -447,10 +464,13 @@ export default function App() {
       return;
     }
 
+    const isMirroringOn = siteSettings.masterAccountEnabled && siteSettings.masterAccountMirroring !== false;
     setConfirmProps({
       isOpen: true,
       title: `Archive ${seniors.length} Class of ${closeoutYear} Accounts`,
-      message: `Are you sure you want to archive graduating students for ${seniors.length} accounts? Empty family accounts will be cleanly removed, and all revenue transactions mirrored to the Master Account will remain intact.`,
+      message: isMirroringOn
+        ? `Are you sure you want to archive graduating students for ${seniors.length} accounts? Empty family accounts will be cleanly removed, and all revenue transactions mirrored to the Master Account will remain intact.`
+        : `Are you sure you want to archive graduating students for ${seniors.length} accounts? Empty family accounts will be cleanly removed.`,
       confirmLabel: 'Confirm Closeout',
       variant: 'warning',
       onCancel: () => setConfirmProps(null),
@@ -676,9 +696,9 @@ export default function App() {
               masterAccountName={siteSettings.masterAccountName}
               onOpenModal={(type, _uid, txId) => {
                 if (type === 'masterTransaction') {
-                  setTxModal({ isOpen: true, type: 'master' });
+                  setTxModal({ isOpen: true, type: 'master', editingTx: null });
                 } else if (type === 'editMasterTransaction' && txId) {
-                  setViewTxModalId(txId);
+                  handleStartEditTransaction(txId);
                 }
               }}
               onUpdateCategory={handleUpdateCategory}
@@ -914,6 +934,7 @@ export default function App() {
           initialType={batchModal.initialType}
           initialUserIds={batchModal.initialUserIds}
           users={users}
+          siteSettings={siteSettings}
           onClose={() => setBatchModal(prev => ({ ...prev, isOpen: false }))}
           onSubmit={handleBatchTransactionsSubmit}
         />

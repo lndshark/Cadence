@@ -81,6 +81,7 @@ export interface SiteSettings {
   smtpPassword?: string;
   smtpSecure?: boolean;
   masterAccountEnabled: boolean;
+  masterAccountMirroring?: boolean;
   masterAccountName: string;
   csvExportDetailMode?: 'detail' | 'summary';
   calendarFeedUrl?: string;
