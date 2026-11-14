@@ -83,10 +83,10 @@ export const AccountReviewModal: React.FC<AccountReviewModalProps> = ({
         onClick={e => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-amber-50/70">
+        <div className="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50/70">
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-amber-100 text-amber-700 shadow-2xs">
-              <Flag className="w-5 h-5 fill-amber-500 text-amber-700" />
+            <div className="p-2 rounded-xl bg-blue-50 text-blue-600 border border-blue-100">
+              <Flag className="w-5 h-5" />
             </div>
             <div>
               <h3 className="font-bold text-slate-800 text-base">
@@ -131,8 +131,8 @@ export const AccountReviewModal: React.FC<AccountReviewModalProps> = ({
               </div>
               <div>
                 {user.needsReview ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-2xs font-bold bg-amber-100 text-amber-900 border border-amber-300">
-                    <Flag className="w-3 h-3 fill-amber-500 text-amber-700" /> Under Review
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-2xs font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                    <Flag className="w-3 h-3 fill-current" /> Flagged
                   </span>
                 ) : (
                   <span className="text-2xs text-slate-400 font-medium">Standard Account</span>
@@ -159,15 +159,15 @@ export const AccountReviewModal: React.FC<AccountReviewModalProps> = ({
             <div className="flex items-center gap-2.5">
               <div
                 className={`p-1.5 rounded-lg ${
-                  needsReview ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-400'
+                  needsReview ? 'bg-blue-50 text-blue-600' : 'bg-slate-100 text-slate-400'
                 }`}
               >
-                <Flag className={`w-4 h-4 ${needsReview ? 'fill-amber-500 text-amber-700' : ''}`} />
+                <Flag className={`w-4 h-4 ${needsReview ? 'fill-current' : ''}`} />
               </div>
               <div>
                 <span className="text-xs font-bold text-slate-800 block">Flag for Further Review</span>
                 <span className="text-2xs text-slate-500">
-                  Account will be marked with a review badge and can be isolated with filters
+                  Account will be marked with a review flag and can be isolated with filters
                 </span>
               </div>
             </div>
@@ -175,7 +175,7 @@ export const AccountReviewModal: React.FC<AccountReviewModalProps> = ({
               type="checkbox"
               checked={needsReview}
               onChange={e => setNeedsReview(e.target.checked)}
-              className="w-5 h-5 text-amber-600 rounded border-slate-300 focus:ring-amber-500 cursor-pointer"
+              className="w-5 h-5 text-blue-600 rounded border-slate-300 focus:ring-blue-500 cursor-pointer"
             />
           </div>
 
@@ -193,9 +193,9 @@ export const AccountReviewModal: React.FC<AccountReviewModalProps> = ({
                     key={qr}
                     type="button"
                     onClick={() => setReason(qr)}
-                    className={`px-2 py-1 rounded-lg text-2xs font-medium border transition-colors cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-lg text-2xs font-medium border transition-colors cursor-pointer ${
                       reason === qr
-                        ? 'bg-amber-100 text-amber-900 border-amber-300 font-bold'
+                        ? 'bg-blue-50 text-blue-700 border-blue-200 font-semibold'
                         : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                     }`}
                   >
@@ -209,7 +209,7 @@ export const AccountReviewModal: React.FC<AccountReviewModalProps> = ({
                 placeholder="e.g. Check missing trip payment confirmation, parent requested follow-up..."
                 value={reason}
                 onChange={e => setReason(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-amber-500"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
           )}
@@ -243,7 +243,7 @@ export const AccountReviewModal: React.FC<AccountReviewModalProps> = ({
                 type="button"
                 onClick={() => handleSave()}
                 disabled={submitting}
-                className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-900 rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <Check className="w-4 h-4" />
                 <span>{submitting ? 'Saving...' : 'Save Status'}</span>

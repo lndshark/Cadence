@@ -16,27 +16,41 @@ for (const dir of [DATA_DIR, UPLOADS_DIR, BACKUPS_DIR]) {
 }
 
 let dbInstance: Database | null = null;
+let dbInitPromise: Promise<Database> | null = null;
 
 export async function getDb(): Promise<Database> {
   if (dbInstance) return dbInstance;
+  if (dbInitPromise) return dbInitPromise;
 
-  const SQL = await initSqlJs();
+  dbInitPromise = (async () => {
+    const SQL = await initSqlJs();
 
-  if (fs.existsSync(DB_FILE)) {
-    try {
-      const fileBuffer = fs.readFileSync(DB_FILE);
-      dbInstance = new SQL.Database(fileBuffer);
-    } catch (err) {
-      console.error('Failed to read existing database file, creating a fresh one:', err);
-      dbInstance = new SQL.Database();
+    let instance: Database;
+    if (fs.existsSync(DB_FILE)) {
+      try {
+        const fileBuffer = fs.readFileSync(DB_FILE);
+        instance = new SQL.Database(fileBuffer);
+      } catch (err) {
+        console.error('Failed to read existing database file, creating a fresh one:', err);
+        instance = new SQL.Database();
+      }
+    } else {
+      console.log('No database found — creating fresh SQLite database with default admin login.');
+      instance = new SQL.Database();
     }
-  } else {
-    dbInstance = new SQL.Database();
-  }
 
-  initSchema(dbInstance);
-  persistDb();
-  return dbInstance;
+    initSchema(instance);
+    dbInstance = instance;
+    persistDb();
+    return instance;
+  })();
+
+  try {
+    return await dbInitPromise;
+  } catch (err) {
+    dbInitPromise = null;
+    throw err;
+  }
 }
 
 export function persistDb() {

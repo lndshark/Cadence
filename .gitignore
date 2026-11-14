@@ -6,3 +6,16 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local SQLite database & backups
+data/*.sqlite
+data/*.sqlite-journal
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/*.db
+backups/*.sqlite
+
+# Runtime user uploads (preserve default logo asset)
+uploads/receipts/*
+uploads/logos/*
+!uploads/logos/default_logo.svg

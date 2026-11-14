@@ -15,6 +15,9 @@ import {
 
 const router = Router();
 
+// Eagerly initialize database & default admin if no database file exists yet
+getDb().catch(err => console.error('Failed to initialize SQLite database on startup:', err));
+
 // Initialize automated backup scheduler (runs weekly on Thursdays at 3:00 AM)
 startBackupScheduler();
 

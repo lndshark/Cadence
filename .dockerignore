@@ -8,5 +8,12 @@ server.js
 .DS_Store
 *.log
 npm-debug.log*
+data/*.sqlite
 data/*.sqlite-journal
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/*.db
 backups/*
+uploads/receipts/*
+uploads/logos/*
+!uploads/logos/default_logo.svg

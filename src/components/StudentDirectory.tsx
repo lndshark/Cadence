@@ -325,10 +325,10 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 onClick={() => handleBatchTagReview(true)}
-                className="px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-slate-900 transition-colors rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer"
+                className="px-3 py-1.5 bg-purple-500 hover:bg-purple-400 text-white transition-colors rounded-xl text-xs font-semibold flex items-center gap-1 cursor-pointer"
                 title="Tag selected accounts for further review"
               >
-                <Flag className="w-3.5 h-3.5 fill-slate-900 text-slate-900" /> Tag for Review
+                <Flag className="w-3.5 h-3.5" /> Flag for Review
               </button>
               <button
                 onClick={() => handleBatchTagReview(false)}
@@ -385,60 +385,28 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap justify-between items-center gap-3 bg-slate-50/50">
           <div>
-            <div className="flex items-center gap-3 flex-wrap">
-              <h2 className="text-lg font-bold text-slate-800">Student & Parent Directory</h2>
-              {reviewCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setFilters(prev => ({ ...prev, reviewOnly: !prev.reviewOnly }))}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer shadow-2xs ${
-                    filters.reviewOnly
-                      ? 'bg-amber-500 text-white ring-2 ring-amber-300'
-                      : 'bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-200'
-                  }`}
-                  title={filters.reviewOnly ? 'Click to show all accounts' : 'Click to list only accounts tagged for review'}
-                >
-                  <Flag className={`w-3.5 h-3.5 ${filters.reviewOnly ? 'fill-white text-white' : 'fill-amber-500 text-amber-700'}`} />
-                  <span>{reviewCount} Tagged for Review</span>
-                </button>
-              )}
-              {noEmailCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setFilters(prev => ({ ...prev, noEmailOnly: !prev.noEmailOnly }))}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer shadow-2xs ${
-                    filters.noEmailOnly
-                      ? 'bg-amber-600 text-white ring-2 ring-amber-300'
-                      : 'bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100'
-                  }`}
-                  title={filters.noEmailOnly ? 'Click to show all accounts' : 'Click to list only accounts with missing email'}
-                >
-                  <MailX className={`w-3.5 h-3.5 ${filters.noEmailOnly ? 'text-white' : 'text-amber-700'}`} />
-                  <span>{noEmailCount} Missing Email</span>
-                </button>
-              )}
-            </div>
+            <h2 className="text-lg font-bold text-slate-800">Student & Parent Directory</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {filters.noEmailOnly ? (
-                <span className="text-amber-800 font-semibold flex items-center gap-1">
-                  <span>Filtered: Showing {sortedUsers.length} of {noEmailCount} account{noEmailCount === 1 ? '' : 's'} without email address (login inactive)</span>
+                <span className="text-slate-600 font-medium flex items-center gap-1.5 flex-wrap">
+                  <span>Showing {sortedUsers.length} of {noEmailCount} account{noEmailCount === 1 ? '' : 's'} without email address (login inactive)</span>
                   <button
                     type="button"
                     onClick={() => setFilters(prev => ({ ...prev, noEmailOnly: false }))}
-                    className="ml-2 text-blue-600 hover:underline font-normal cursor-pointer"
+                    className="text-blue-600 hover:underline font-normal cursor-pointer"
                   >
-                    (Show all accounts)
+                    Show all
                   </button>
                 </span>
               ) : filters.reviewOnly ? (
-                <span className="text-amber-800 font-semibold flex items-center gap-1">
-                  <span>Filtered: Showing {sortedUsers.length} of {reviewCount} account{reviewCount === 1 ? '' : 's'} tagged for review</span>
+                <span className="text-slate-600 font-medium flex items-center gap-1.5 flex-wrap">
+                  <span>Showing {sortedUsers.length} of {reviewCount} flagged account{reviewCount === 1 ? '' : 's'}</span>
                   <button
                     type="button"
                     onClick={() => setFilters(prev => ({ ...prev, reviewOnly: false }))}
-                    className="ml-2 text-blue-600 hover:underline font-normal cursor-pointer"
+                    className="text-blue-600 hover:underline font-normal cursor-pointer"
                   >
-                    (Show all accounts)
+                    Show all
                   </button>
                 </span>
               ) : (
@@ -498,89 +466,82 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer select-none pr-1">
                 <input
                   type="checkbox"
                   checked={filters.negativeOnly}
                   onChange={e => setFilters(prev => ({ ...prev, negativeOnly: e.target.checked }))}
                   className="w-4 h-4 rounded text-blue-600 border-slate-300 focus:ring-blue-500 cursor-pointer"
                 />
-                <span>Show only students with negative balances (owed)</span>
+                <span>Negative balances only</span>
               </label>
 
-              {/* Tagged for Review Filter Option */}
-              <label
-                className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-all select-none ${
+              <span className="h-4 w-px bg-slate-200 hidden sm:inline-block" aria-hidden="true" />
+
+              {/* Subtle Theme-Consistent Filter Toggles */}
+              <button
+                type="button"
+                onClick={() => setFilters(prev => ({ ...prev, reviewOnly: !prev.reviewOnly }))}
+                aria-pressed={filters.reviewOnly}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer select-none ${
                   filters.reviewOnly
-                    ? 'bg-amber-500 text-white border-amber-600 shadow-2xs ring-2 ring-amber-300/60'
-                    : 'bg-amber-50/70 text-amber-900 border-amber-200 hover:bg-amber-100/80'
+                    ? 'bg-blue-50 text-blue-700 border-blue-200 font-semibold'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-800 font-medium'
                 }`}
+                title={filters.reviewOnly ? 'Show all accounts' : 'Filter to accounts flagged for review'}
               >
-                <input
-                  type="checkbox"
-                  checked={filters.reviewOnly}
-                  onChange={e => setFilters(prev => ({ ...prev, reviewOnly: e.target.checked }))}
-                  className="sr-only"
+                <Flag
+                  className={`w-3.5 h-3.5 ${
+                    filters.reviewOnly ? 'text-blue-600 fill-current' : 'text-slate-400'
+                  }`}
                 />
-                <Flag className={`w-3.5 h-3.5 ${filters.reviewOnly ? 'fill-white text-white' : 'fill-amber-500 text-amber-700'}`} />
-                <span>Show only accounts tagged for review</span>
+                <span>Flagged for review</span>
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                    filters.reviewOnly ? 'bg-white text-amber-900' : 'bg-amber-200 text-amber-900'
+                  className={`text-[11px] tabular-nums ${
+                    filters.reviewOnly ? 'text-blue-600' : 'text-slate-400'
                   }`}
                 >
-                  {reviewCount}
+                  ({reviewCount})
                 </span>
-              </label>
+              </button>
 
-              {/* Missing Email Filter Option */}
-              <label
-                className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-all select-none ${
+              <button
+                type="button"
+                onClick={() => setFilters(prev => ({ ...prev, noEmailOnly: !prev.noEmailOnly }))}
+                aria-pressed={filters.noEmailOnly}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer select-none ${
                   filters.noEmailOnly
-                    ? 'bg-amber-600 text-white border-amber-700 shadow-2xs ring-2 ring-amber-300/60'
-                    : 'bg-amber-50/70 text-amber-900 border-amber-200 hover:bg-amber-100/80'
+                    ? 'bg-blue-50 text-blue-700 border-blue-200 font-semibold'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-800 font-medium'
                 }`}
-                title="Filter accounts that do not have an email address associated"
+                title={filters.noEmailOnly ? 'Show all accounts' : 'Filter to accounts missing an email address'}
               >
-                <input
-                  type="checkbox"
-                  checked={filters.noEmailOnly}
-                  onChange={e => setFilters(prev => ({ ...prev, noEmailOnly: e.target.checked }))}
-                  className="sr-only"
+                <MailX
+                  className={`w-3.5 h-3.5 ${
+                    filters.noEmailOnly ? 'text-blue-600' : 'text-slate-400'
+                  }`}
                 />
-                <MailX className={`w-3.5 h-3.5 ${filters.noEmailOnly ? 'text-white' : 'text-amber-700'}`} />
-                <span>Show accounts missing email</span>
+                <span>Missing email</span>
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                    filters.noEmailOnly ? 'bg-white text-amber-900' : 'bg-amber-200 text-amber-900'
+                  className={`text-[11px] tabular-nums ${
+                    filters.noEmailOnly ? 'text-blue-600' : 'text-slate-400'
                   }`}
                 >
-                  {noEmailCount}
+                  ({noEmailCount})
                 </span>
-              </label>
+              </button>
             </div>
 
-            <div className="flex items-center gap-3">
-              {filters.noEmailOnly && (
-                <button
-                  type="button"
-                  onClick={() => setFilters(prev => ({ ...prev, noEmailOnly: false }))}
-                  className="text-xs text-amber-800 hover:text-amber-950 font-semibold underline cursor-pointer"
-                >
-                  Clear missing email filter
-                </button>
-              )}
-              {filters.reviewOnly && (
-                <button
-                  type="button"
-                  onClick={() => setFilters(prev => ({ ...prev, reviewOnly: false }))}
-                  className="text-xs text-amber-800 hover:text-amber-950 font-semibold underline cursor-pointer"
-                >
-                  Clear review filter (show all {studentAccounts.length} student accounts)
-                </button>
-              )}
-            </div>
+            {(filters.reviewOnly || filters.noEmailOnly) && (
+              <button
+                type="button"
+                onClick={() => setFilters(prev => ({ ...prev, reviewOnly: false, noEmailOnly: false }))}
+                className="text-xs text-slate-500 hover:text-blue-600 font-medium cursor-pointer"
+              >
+                Clear filters
+              </button>
+            )}
           </div>
         </div>
 
@@ -600,12 +561,11 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
                 </th>
                 <th
                   onClick={() => handleSort('needsReview')}
-                  className="px-3 py-3.5 cursor-pointer hover:bg-slate-100 text-center w-28"
-                  title="Sort by review status"
+                  className="px-2 py-3.5 cursor-pointer hover:bg-slate-100 text-center w-10"
+                  title="Sort by flagged status"
                 >
-                  <div className="flex items-center justify-center gap-1">
-                    <Flag className="w-3.5 h-3.5 text-amber-500" />
-                    <span>Review</span>
+                  <div className="flex items-center justify-center gap-0.5">
+                    <Flag className={`w-3.5 h-3.5 ${sortConfig.key === 'needsReview' ? 'text-blue-600' : 'text-slate-400'}`} />
                     {sortConfig.key === 'needsReview' &&
                       (sortConfig.direction === 'asc' ? (
                         <ChevronUp className="w-3 h-3" />
@@ -742,7 +702,7 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
                         isSelected
                           ? 'bg-blue-50/50'
                           : isUnderReview
-                          ? 'bg-amber-50/25 border-l-4 border-l-amber-500'
+                          ? 'bg-blue-50/20'
                           : ''
                       }`}
                     >
@@ -756,45 +716,28 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
                         />
                       </td>
 
-                      {/* Review Tag Quick-Action Column */}
-                      <td className="px-3 py-3.5 text-center whitespace-nowrap">
-                        {isUnderReview ? (
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={togglingReviewId === user.id}
-                              onClick={() => handleQuickToggleReview(user)}
-                              title={
-                                user.reviewReason
-                                  ? `Review Note: "${user.reviewReason}"\n(Click to clear tag)`
-                                  : 'Account tagged for further review (Click to clear tag)'
-                              }
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-2xs font-bold bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-200 transition-all cursor-pointer shadow-2xs group/btn"
-                            >
-                              <Flag className="w-3.5 h-3.5 fill-amber-500 text-amber-700 shrink-0" />
-                              <span>Review</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenReviewModal(user)}
-                              title="Edit review note / reason"
-                              className="p-1 text-amber-600 hover:text-amber-800 hover:bg-amber-100 rounded-md transition-colors cursor-pointer"
-                            >
-                              <Edit className="w-3 h-3" />
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={togglingReviewId === user.id}
-                            onClick={() => handleQuickToggleReview(user)}
-                            title="Click to flag this account for further review"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-2xs font-medium text-slate-400 hover:text-amber-800 hover:bg-amber-50 hover:border-amber-200 border border-transparent transition-all cursor-pointer opacity-40 hover:opacity-100 group-hover:opacity-80"
-                          >
-                            <Flag className="w-3.5 h-3.5 hover:fill-amber-400" />
-                            <span className="hidden xl:inline">Tag</span>
-                          </button>
-                        )}
+                      {/* Review Flag Quick-Toggle (icon-only, no text) */}
+                      <td className="px-2 py-3.5 text-center whitespace-nowrap">
+                        <button
+                          type="button"
+                          disabled={togglingReviewId === user.id}
+                          onClick={() => handleQuickToggleReview(user)}
+                          title={
+                            isUnderReview
+                              ? user.reviewReason
+                                ? `Flagged: "${user.reviewReason}" — Click to clear`
+                                : 'Flagged for review — Click to clear'
+                              : 'Flag account for review'
+                          }
+                          aria-label={isUnderReview ? 'Clear review flag' : 'Flag account for review'}
+                          className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50 ${
+                            isUnderReview
+                              ? 'text-blue-600 bg-blue-50 hover:bg-blue-100'
+                              : 'text-slate-300 hover:text-blue-600 hover:bg-blue-50 opacity-50 group-hover:opacity-100'
+                          }`}
+                        >
+                          <Flag className={`w-3.5 h-3.5 ${isUnderReview ? 'fill-current' : ''}`} />
+                        </button>
                       </td>
 
                       {/* Student Name */}
@@ -807,15 +750,17 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
                             {user.students.map(s => s.name).join(', ')}
                           </button>
 
-                          {/* Review Reason sub-badge if present */}
-                          {isUnderReview && user.reviewReason && (
-                            <div
-                              className="text-2xs text-amber-800 font-medium flex items-center gap-1 mt-0.5 max-w-xs truncate"
-                              title={user.reviewReason}
+                          {/* Subtle clickable review note if flagged */}
+                          {isUnderReview && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenReviewModal(user)}
+                              className="text-[11px] text-slate-500 hover:text-blue-600 font-normal flex items-center gap-1 mt-0.5 max-w-xs truncate text-left cursor-pointer"
+                              title="Click to edit review note"
                             >
-                              <AlertCircle className="w-3 h-3 text-amber-600 shrink-0" />
-                              <span className="truncate">{user.reviewReason}</span>
-                            </div>
+                              <AlertCircle className="w-3 h-3 text-blue-500 shrink-0" />
+                              <span className="truncate">{user.reviewReason || 'Flagged for review'}</span>
+                            </button>
                           )}
 
                           {user.notes && user.notes.some(n => n.isPinned) && (
@@ -843,14 +788,12 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
                         {user.email ? (
                           <div className="text-slate-400">{user.email}</div>
                         ) : (
-                          <div className="mt-1">
-                            <span
-                              className="inline-flex items-center gap-1 text-[11px] text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200 font-medium"
-                              title="No email address associated. User cannot log in until an email is linked, but spending and transactions are fully tracked."
-                            >
-                              <MailX className="w-3 h-3 text-amber-600 shrink-0" />
-                              <span>No email (login inactive)</span>
-                            </span>
+                          <div
+                            className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-slate-400"
+                            title="No email address associated. User cannot log in until an email is linked, but spending and transactions are fully tracked."
+                          >
+                            <MailX className="w-3 h-3 text-slate-400 shrink-0" />
+                            <span>No email (login inactive)</span>
                           </div>
                         )}
                       </td>
@@ -882,19 +825,6 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
                       {/* Actions */}
                       <td className="px-5 py-3.5 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1 opacity-70 group-hover:opacity-100">
-                          {/* Review Tag Action Button */}
-                          <button
-                            onClick={() => handleOpenReviewModal(user)}
-                            title={isUnderReview ? 'Edit review note / status' : 'Tag account for review'}
-                            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                              isUnderReview
-                                ? 'text-amber-600 hover:bg-amber-100 bg-amber-50'
-                                : 'text-slate-400 hover:text-amber-600 hover:bg-amber-50'
-                            }`}
-                          >
-                            <Flag className={`w-4 h-4 ${isUnderReview ? 'fill-amber-500' : ''}`} />
-                          </button>
-
                           <button
                             onClick={() =>
                               onOpenModal(
