@@ -8,6 +8,7 @@ interface BatchTransactionModalProps {
   isOpen: boolean;
   initialType?: 'credit' | 'debit';
   initialUserIds?: string[];
+  initialTargets?: string[];
   users: User[];
   siteSettings?: SiteSettings;
   onClose: () => void;
@@ -24,6 +25,7 @@ export const BatchTransactionModal: React.FC<BatchTransactionModalProps> = ({
   isOpen,
   initialType = 'debit',
   initialUserIds = [],
+  initialTargets,
   users,
   siteSettings,
   onClose,
@@ -32,6 +34,14 @@ export const BatchTransactionModal: React.FC<BatchTransactionModalProps> = ({
   const isMirroringActive = Boolean(siteSettings?.masterAccountEnabled && siteSettings?.masterAccountMirroring !== false);
   const [type, setType] = useState<'credit' | 'debit'>(initialType);
   const [selectedTargets, setSelectedTargets] = useState<string[]>(() => {
+    if (initialTargets && initialTargets.length > 0) {
+      return initialTargets.filter(target => {
+        const [uid, sid] = target.split('|');
+        const u = users.find(user => user.id === uid);
+        const st = u?.students?.find(s => s.id === sid);
+        return Boolean(st && !st.isInactive);
+      });
+    }
     // If user IDs were passed in, select all their active student targets
     return initialUserIds.flatMap(uid => {
       const u = users.find(user => user.id === uid);

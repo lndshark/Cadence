@@ -102,6 +102,7 @@ export default function App() {
     isOpen: boolean;
     initialType?: 'credit' | 'debit';
     initialUserIds?: string[];
+    initialTargets?: string[];
   }>({ isOpen: false });
 
   const [assessModalOpen, setAssessModalOpen] = useState(false);
@@ -710,6 +711,7 @@ export default function App() {
           {currentView === 'directory' && activeUser.isAdmin && (
             <StudentDirectory
               users={users}
+              transactions={transactions}
               siteSettings={siteSettings}
               initialNegativeOnly={directoryNegativeOnly}
               onNavigateToSettings={() => setCurrentView('settings')}
@@ -727,8 +729,13 @@ export default function App() {
                 setCurrentView('user');
               }}
               onDeleteUser={handleDeleteUser}
-              onBatchCredit={uids => setBatchModal({ isOpen: true, initialType: 'credit', initialUserIds: uids })}
-              onBatchDebit={uids => setBatchModal({ isOpen: true, initialType: 'debit', initialUserIds: uids })}
+              onDeleteStudent={handleDeleteStudent}
+              onBatchCredit={targets =>
+                setBatchModal({ isOpen: true, initialType: 'credit', initialTargets: targets })
+              }
+              onBatchDebit={targets =>
+                setBatchModal({ isOpen: true, initialType: 'debit', initialTargets: targets })
+              }
               onBatchDelete={handleBatchDeleteUsers}
               currentUser={activeUser}
               onReloadData={loadData}
@@ -933,6 +940,7 @@ export default function App() {
           isOpen={batchModal.isOpen}
           initialType={batchModal.initialType}
           initialUserIds={batchModal.initialUserIds}
+          initialTargets={batchModal.initialTargets}
           users={users}
           siteSettings={siteSettings}
           onClose={() => setBatchModal(prev => ({ ...prev, isOpen: false }))}
