@@ -259,6 +259,29 @@ function initSchema(db: Database) {
   db.run(`CREATE INDEX IF NOT EXISTS idx_password_resets_email ON password_resets(email);`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_password_resets_token ON password_resets(token);`);
 
+  // 9. Persistent Email Queue table (rate-limited strictly under 25 emails/minute)
+  db.run(`
+    CREATE TABLE IF NOT EXISTS email_queue (
+      id TEXT PRIMARY KEY,
+      to_email TEXT NOT NULL,
+      to_name TEXT,
+      subject TEXT NOT NULL,
+      message TEXT NOT NULL,
+      priority INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued', 'sending', 'sent', 'failed', 'simulated', 'cancelled')),
+      user_id TEXT,
+      actor_name TEXT,
+      audit_action TEXT DEFAULT 'EMAIL_SENT',
+      audit_details TEXT,
+      error_message TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      sent_at TEXT
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_email_queue_status_priority ON email_queue(status, priority DESC, created_at ASC);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_email_queue_sent_at ON email_queue(sent_at);`);
+
   // Seed default admin if no users exist
   const adminCheck = db.exec("SELECT COUNT(*) as count FROM users WHERE is_admin = 1 AND id != 'system_master_account'");
   const adminCount = adminCheck.length > 0 && adminCheck[0].values.length > 0 ? (adminCheck[0].values[0][0] as number) : 0;

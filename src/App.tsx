@@ -15,6 +15,7 @@ import {
   apiDeleteUser,
   apiDeleteStudent,
   apiSendEmail,
+  apiSendEmailBatch,
   apiUpdateSettings,
   apiCreateCategory,
   apiDeleteCategory,
@@ -557,10 +558,14 @@ export default function App() {
         toName: user.name,
         subject: `Student Account Statement - ${siteSettings.title}`,
         message: msg,
+        userId: user.id,
+        actorName: activeUser?.name || siteSettings.treasurerName,
       });
 
       if (res.simulated) {
         showToast('Email simulated (SMTP not configured on server).', 'info');
+      } else if (res.queued) {
+        showToast(`Statement queued for ${user.name} (paced under 25 emails/min).`);
       } else {
         showToast(`Statement emailed to ${user.name}.`);
       }
@@ -571,25 +576,44 @@ export default function App() {
 
   const handleRemindAllNegative = () => {
     if (negativeUsers.length === 0) return;
+    const emailable = negativeUsers.filter(u => u.email && u.email.trim());
+    if (emailable.length === 0) {
+      showToast('None of the negative-balance accounts have an email address associated.', 'error');
+      return;
+    }
+
     setConfirmProps({
       isOpen: true,
-      title: `Send Balance Notices to ${negativeUsers.length} Accounts`,
-      message: `Send individualized email reminder statements to all ${negativeUsers.length} accounts holding negative balances?`,
-      confirmLabel: 'Dispatch Emails',
+      title: `Send Balance Notices to ${emailable.length} Account${emailable.length === 1 ? '' : 's'}`,
+      message: `Queue individualized email reminder statements to ${emailable.length} account${emailable.length === 1 ? '' : 's'} holding negative balances? Emails will be dispatched automatically under 25 emails/minute.`,
+      confirmLabel: 'Queue Emails',
       variant: 'info',
       onCancel: () => setConfirmProps(null),
       onConfirm: async () => {
         setConfirmProps(null);
-        let sent = 0;
-        for (const u of negativeUsers) {
-          try {
-            await handleEmailBalance(u);
-            sent++;
-          } catch {
-            // continue
+        try {
+          const emails = emailable.map(u => ({
+            to: u.email!,
+            toName: u.name,
+            subject: `Student Account Statement - ${siteSettings.title}`,
+            message: siteSettings.reminderTemplate
+              .replace(/{name}/g, u.name)
+              .replace(/{balance}/g, `$${u.balance.toFixed(2)}`)
+              .replace(/{treasurerName}/g, siteSettings.treasurerName),
+            userId: u.id,
+          }));
+          const res = await apiSendEmailBatch(emails, activeUser?.name || siteSettings.treasurerName);
+          if (res.simulatedMode) {
+            showToast(`Simulated ${res.simulated} reminder email(s) (SMTP not configured on server).`, 'info');
+          } else {
+            const skipped = negativeUsers.length - emailable.length;
+            showToast(
+              `Queued ${res.queued} reminder email(s) for delivery (under 25/min)${skipped > 0 ? `. Skipped ${skipped} without email.` : '.'}`
+            );
           }
+        } catch (err: any) {
+          showToast(err.message || 'Failed to queue reminder emails', 'error');
         }
-        showToast(`Dispatched reminders to ${sent} accounts.`);
       },
     });
   };
@@ -816,8 +840,12 @@ export default function App() {
                 showToast('Reminder template saved.');
               }}
               onSendEmail={async payload => {
-                await apiSendEmail(payload);
-                showToast(`Email dispatched to ${payload.to}`);
+                const res = await apiSendEmail(payload);
+                if (res.simulated) {
+                  showToast(`Email simulated for ${payload.to} (SMTP not configured).`, 'info');
+                } else {
+                  showToast(`Email queued for ${payload.to} (under 25/min).`);
+                }
               }}
               onImportUsers={async imported => {
                 let count = 0;

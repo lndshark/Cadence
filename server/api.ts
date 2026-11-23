@@ -4,7 +4,6 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
-import nodemailer from 'nodemailer';
 import { getDb, persistDb, restoreDbFromBuffer } from './db';
 import { fetchCalendarFeed, normalizeCalendarUrl, clearFeedCache } from './calendar';
 import {
@@ -12,6 +11,14 @@ import {
   getScheduleMetadata,
   executeAutomatedBackup,
 } from './scheduler';
+import {
+  startEmailQueueWorker,
+  enqueueEmail,
+  enqueueEmailBatch,
+  getEmailQueueStatus,
+  cancelPendingEmails,
+  EMAIL_RATE_LIMIT_MAX_PER_MINUTE,
+} from './emailQueue';
 
 const router = Router();
 
@@ -20,6 +27,9 @@ getDb().catch(err => console.error('Failed to initialize SQLite database on star
 
 // Initialize automated backup scheduler (runs weekly on Thursdays at 3:00 AM)
 startBackupScheduler();
+
+// Initialize rate-limited email queue worker (< 25 emails/minute)
+startEmailQueueWorker();
 
 // Ensure safe upload directories
 const RECEIPTS_DIR = path.resolve(process.cwd(), 'uploads/receipts');
@@ -260,49 +270,37 @@ router.post('/auth/forgot-password', async (req: Request, res: Response) => {
       [resetId, user.id, user.email, resetCode, expiresAt, now.toISOString()]
     );
 
-    // Retrieve settings for email sending & organization branding
+    // Retrieve settings for organization branding
     const settings = queryAll(db, 'SELECT key, value FROM settings');
     const configMap: Record<string, string> = {};
     settings.forEach(s => { configMap[s.key] = s.value; });
 
     const orgTitle = configMap.title || 'LedgerSystem';
-    const host = configMap.smtpHost;
-    const port = parseInt(configMap.smtpPort || '587');
-    const smtpUser = configMap.smtpUser;
-    const pass = configMap.smtpPassword;
-    const secure = configMap.smtpSecure === '1' || port === 465;
     const fromName = configMap.treasurerName || 'Treasurer';
-    const fromEmail = configMap.treasurerEmail || smtpUser;
-
-    let emailSent = false;
-    if (host && smtpUser && pass) {
-      try {
-        const transporter = nodemailer.createTransport({
-          host,
-          port,
-          secure,
-          auth: { user: smtpUser, pass }
-        });
-
-        await transporter.sendMail({
-          from: `"${fromName}" <${smtpUser}>`,
-          replyTo: fromEmail,
-          to: `"${user.name}" <${user.email}>`,
-          subject: `${orgTitle} - Password Reset Verification Code`,
-          text: `Hello ${user.name},\n\nYou requested to reset your password for your ${orgTitle} account.\n\nYour 6-digit verification code is:\n\n${resetCode}\n\nThis verification code expires in 15 minutes.\n\nIf you did not request a password reset, please contact your administrator or ignore this email.\n\nSincerely,\n${fromName}`
-        });
-        emailSent = true;
-        addAuditLog(db, 'PASSWORD_RESET_REQUEST', user.name, user.id, `Password reset code emailed to ${user.email}`);
-      } catch (mailErr: any) {
-        console.warn('Failed to send reset email via SMTP:', mailErr.message);
-      }
-    }
-
-    if (!emailSent) {
-      addAuditLog(db, 'PASSWORD_RESET_SIMULATED', user.name, user.id, `Password reset code generated (${resetCode}) for ${user.email} (SMTP not configured)`);
-    }
 
     persistDb();
+
+    let emailSent = false;
+    try {
+      const dispatchResult = await enqueueEmail(
+        {
+          to: user.email,
+          toName: user.name,
+          subject: `${orgTitle} - Password Reset Verification Code`,
+          message: `Hello ${user.name},\n\nYou requested to reset your password for your ${orgTitle} account.\n\nYour 6-digit verification code is:\n\n${resetCode}\n\nThis verification code expires in 15 minutes.\n\nIf you did not request a password reset, please contact your administrator or ignore this email.\n\nSincerely,\n${fromName}`,
+          userId: user.id,
+          actorName: user.name,
+          auditAction: 'PASSWORD_RESET_REQUEST',
+          auditDetails: `Password reset code emailed to ${user.email}`,
+        },
+        { priority: 1, waitForSend: true }
+      );
+      emailSent = dispatchResult.sent && !dispatchResult.simulated;
+    } catch (mailErr: any) {
+      console.warn('Failed to send reset email via SMTP:', mailErr.message);
+      addAuditLog(db, 'PASSWORD_RESET_SIMULATED', user.name, user.id, `Password reset code generated for ${user.email} (SMTP send failed)`);
+      persistDb();
+    }
 
     return res.json({
       status: 'success',
@@ -2244,61 +2242,97 @@ router.get('/logo/:filename', (req: Request, res: Response) => {
 });
 
 // ==========================================
-// EMAIL SENDING (SERVER-SIDE SECURE DISPATCH)
+// EMAIL SENDING (SERVER-SIDE QUEUED & RATE-LIMITED < 25/MIN)
 // ==========================================
 
 router.post('/send-email', async (req: Request, res: Response) => {
   try {
-    const { to, toName, subject, message } = req.body;
+    const { to, toName, subject, message, userId, actorName, waitForSend, priority } = req.body;
     if (!to || !subject || !message) {
       return res.status(400).json({ status: 'error', message: 'Recipient, subject, and message required' });
     }
 
-    const db = await getDb();
-    const settings = queryAll(db, 'SELECT key, value FROM settings');
-    const configMap: Record<string, string> = {};
-    settings.forEach(s => { configMap[s.key] = s.value; });
+    const result = await enqueueEmail(
+      {
+        to,
+        toName,
+        subject,
+        message,
+        userId: userId || null,
+        actorName,
+      },
+      {
+        priority: priority === 1 || waitForSend === true ? 1 : 0,
+        waitForSend: Boolean(waitForSend),
+      }
+    );
 
-    const host = configMap.smtpHost;
-    const port = parseInt(configMap.smtpPort || '587');
-    const user = configMap.smtpUser;
-    const pass = configMap.smtpPassword;
-    const secure = configMap.smtpSecure === '1' || port === 465;
-    const fromName = configMap.treasurerName || 'Treasurer';
-    const fromEmail = configMap.treasurerEmail || user;
+    return res.json({
+      status: 'success',
+      id: result.id,
+      simulated: result.simulated,
+      queued: result.queued,
+      sent: result.sent,
+      queuePosition: result.queuePosition,
+      estimatedWaitSeconds: result.estimatedWaitSeconds,
+      maxPerMinute: result.maxPerMinute,
+      message: result.message,
+    });
+  } catch (err: any) {
+    const isValidation = /invalid|required|under \d+/i.test(err.message || '');
+    return res.status(isValidation ? 400 : 500).json({
+      status: 'error',
+      message: `Email failed: ${err.message}`,
+    });
+  }
+});
 
-    if (!host || !user || !pass) {
-      // If SMTP is not configured yet, record audit log and return clean mock status
-      addAuditLog(db, 'EMAIL_SIMULATED', fromName, null, `SMTP not configured; simulated email to ${to}: ${subject}`);
-      persistDb();
-      return res.json({
-        status: 'success',
-        simulated: true,
-        message: 'SMTP credentials not configured in settings. Email logged to system audit.'
-      });
+router.post('/send-email-batch', async (req: Request, res: Response) => {
+  try {
+    const { emails, actorName } = req.body;
+    if (!Array.isArray(emails) || emails.length === 0) {
+      return res.status(400).json({ status: 'error', message: 'A non-empty emails array is required' });
     }
 
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      secure,
-      auth: { user, pass }
+    const result = await enqueueEmailBatch(emails, { actorName });
+
+    return res.json({
+      status: 'success',
+      queued: result.queued,
+      simulated: result.simulated,
+      simulatedMode: result.simulatedMode,
+      estimatedSeconds: result.estimatedSeconds,
+      maxPerMinute: result.maxPerMinute,
+      message: result.message,
     });
-
-    await transporter.sendMail({
-      from: `"${fromName}" <${user}>`,
-      replyTo: fromEmail,
-      to: toName ? `"${toName}" <${to}>` : to,
-      subject,
-      text: message
-    });
-
-    addAuditLog(db, 'EMAIL_SENT', fromName, null, `Sent email to ${to}: ${subject}`);
-    persistDb();
-
-    return res.json({ status: 'success', message: 'Email sent successfully' });
   } catch (err: any) {
-    return res.status(500).json({ status: 'error', message: `Email failed: ${err.message}` });
+    const isValidation = /invalid|required|exceeds|under \d+/i.test(err.message || '');
+    return res.status(isValidation ? 400 : 500).json({
+      status: 'error',
+      message: err.message || 'Failed to queue email batch',
+    });
+  }
+});
+
+router.get('/email-queue/status', async (_req: Request, res: Response) => {
+  try {
+    const status = await getEmailQueueStatus();
+    return res.json({ status: 'success', data: status, maxPerMinute: EMAIL_RATE_LIMIT_MAX_PER_MINUTE });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.post('/email-queue/cancel', async (_req: Request, res: Response) => {
+  try {
+    const cancelled = await cancelPendingEmails();
+    return res.json({
+      status: 'success',
+      cancelled,
+      message: cancelled > 0 ? `Cancelled ${cancelled} pending queued email(s).` : 'No pending queued emails to cancel.',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
   }
 });
 

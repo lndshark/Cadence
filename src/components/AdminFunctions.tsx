@@ -39,7 +39,16 @@ import {
 import { User, Student, Transaction, SiteSettings } from '../types/ledger';
 import { formatCurrency, exportCSV, parseCSV } from '../utils/formatters';
 import { MultiSearchableSelect } from './SearchableSelect';
-import { apiCreateUser, apiUpdateUser, apiDeleteUser, apiToggleStudentInactive } from '../services/api';
+import {
+  apiCreateUser,
+  apiUpdateUser,
+  apiDeleteUser,
+  apiToggleStudentInactive,
+  apiSendEmailBatch,
+  apiGetEmailQueueStatus,
+  apiCancelPendingEmails,
+  EmailQueueStatusResponse,
+} from '../services/api';
 import { BackupRestoreManager } from './BackupRestoreManager';
 import { TransactionCsvImportModal } from './modals/TransactionCsvImportModal';
 import { getSchoolYearInfo, getCohortGradYears, getStudentSchoolLevel } from '../utils/schoolYear';
@@ -116,6 +125,35 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   const [emailBody, setEmailBody] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [emailQueueStatus, setEmailQueueStatus] = useState<EmailQueueStatusResponse | null>(null);
+  const [isCancellingQueue, setIsCancellingQueue] = useState(false);
+  const [queuePollVersion, setQueuePollVersion] = useState(0);
+
+  // Poll email queue status ONLY while on Email tab and items are actively queued/sending
+  useEffect(() => {
+    if (activeTab !== 'email') return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const poll = async () => {
+      try {
+        const st = await apiGetEmailQueueStatus();
+        if (cancelled) return;
+        setEmailQueueStatus(st);
+        if (st.queuedCount > 0 || st.sendingCount > 0) {
+          timer = setTimeout(poll, 3000);
+        }
+      } catch {
+        // ignore transient polling errors
+      }
+    };
+
+    poll();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [activeTab, queuePollVersion]);
 
   // Template state
   const [template, setTemplate] = useState(siteSettings.reminderTemplate);
@@ -825,33 +863,75 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
 
     setIsSending(true);
     try {
-      for (const u of emailableTargets) {
+      const batchPayload = emailableTargets.map(u => {
         const personalized = emailBody
           .replace(/{name}/g, u.name)
           .replace(/{balance}/g, formatCurrency(u.balance))
           .replace(/{treasurerName}/g, siteSettings.treasurerName || 'Treasurer');
 
-        await onSendEmail({
+        return {
           to: u.email!,
           toName: u.name,
           subject: emailSubject,
           message: personalized,
-        });
-      }
+          userId: u.id,
+        };
+      });
+
+      const res = await apiSendEmailBatch(
+        batchPayload,
+        activeUser?.name || siteSettings.treasurerName || 'Admin'
+      );
 
       const skippedCount = targets.length - emailableTargets.length;
-      if (skippedCount > 0) {
+      const skippedText =
+        skippedCount > 0
+          ? ` Skipped ${skippedCount} account(s) without an email address.`
+          : '';
+
+      if (res.simulatedMode) {
+        setStatusNotice({
+          type: 'info',
+          text: `Simulated ${res.simulated} notice(s) in audit log (SMTP not configured).${skippedText}`,
+        });
+        onShowToast?.(`Simulated ${res.simulated} email(s) (SMTP not configured).`, 'info');
+      } else {
+        const estMins = res.estimatedSeconds >= 60
+          ? `~${Math.ceil(res.estimatedSeconds / 60)} min`
+          : `~${Math.max(1, res.estimatedSeconds)}s`;
         setStatusNotice({
           type: 'success',
-          text: `Dispatched statements to ${emailableTargets.length} account(s). Skipped ${skippedCount} account(s) without an email address.`,
+          text: `Queued ${res.queued} email(s) for delivery (paced under 25/min, est. ${estMins}).${skippedText}`,
         });
+        onShowToast?.(`Queued ${res.queued} email(s) for delivery (under 25/min).`, 'success');
+
+        // Trigger active queue status polling while draining
+        setQueuePollVersion(v => v + 1);
       }
 
       setEmailSubject('');
       setEmailBody('');
       setSelectedCustomUserIds([]);
+    } catch (err: any) {
+      setStatusNotice({ type: 'error', text: err.message || 'Failed to queue email notices.' });
+      onShowToast?.(err.message || 'Failed to queue email notices.', 'error');
     } finally {
       setIsSending(false);
+    }
+  };
+
+  const handleCancelQueuedEmails = async () => {
+    setIsCancellingQueue(true);
+    try {
+      const res = await apiCancelPendingEmails();
+      const st = await apiGetEmailQueueStatus();
+      setEmailQueueStatus(st);
+      setStatusNotice({ type: 'info', text: res.message });
+      onShowToast?.(res.message, 'info');
+    } catch (err: any) {
+      onShowToast?.(err.message || 'Failed to cancel pending emails', 'error');
+    } finally {
+      setIsCancellingQueue(false);
     }
   };
 
@@ -1240,11 +1320,43 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 <button
                   type="submit"
                   disabled={isSending}
-                  className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-sm"
+                  className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-sm cursor-pointer"
                 >
                   <Send className="w-4 h-4" />
-                  <span>{isSending ? 'Sending Notices...' : 'Send Notices'}</span>
+                  <span>{isSending ? 'Queueing Notices...' : 'Queue & Send Notices'}</span>
                 </button>
+                <p className="text-[11px] text-slate-400 text-center">
+                  Emails are automatically queued and paced below 25 emails/minute.
+                </p>
+
+                {emailQueueStatus && (emailQueueStatus.queuedCount > 0 || emailQueueStatus.sendingCount > 0) && (
+                  <div className="mt-2 p-3 rounded-xl bg-blue-50/70 border border-blue-100 flex items-center justify-between gap-3 text-xs">
+                    <div className="text-blue-800">
+                      <span className="font-semibold">
+                        Sending queued emails: {emailQueueStatus.queuedCount + emailQueueStatus.sendingCount} remaining
+                      </span>
+                      {emailQueueStatus.estimatedSecondsRemaining > 0 && (
+                        <span className="text-blue-600 ml-1.5">
+                          (est.{' '}
+                          {emailQueueStatus.estimatedSecondsRemaining >= 60
+                            ? `${Math.ceil(emailQueueStatus.estimatedSecondsRemaining / 60)} min`
+                            : `${emailQueueStatus.estimatedSecondsRemaining}s`}
+                          )
+                        </span>
+                      )}
+                    </div>
+                    {emailQueueStatus.queuedCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={isCancellingQueue}
+                        onClick={handleCancelQueuedEmails}
+                        className="px-2.5 py-1 rounded-lg border border-blue-200 bg-white hover:bg-blue-50 text-blue-700 font-medium text-[11px] transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        {isCancellingQueue ? 'Cancelling...' : 'Cancel Pending'}
+                      </button>
+                    )}
+                  </div>
+                )}
               </form>
             </div>
           </div>

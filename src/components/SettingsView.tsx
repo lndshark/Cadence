@@ -310,6 +310,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         toName: formData.treasurerName || 'Treasurer',
         subject: `SMTP Connectivity Verification - ${formData.title}`,
         message: 'This is a test message confirming your server-side SMTP configuration.',
+        waitForSend: true,
+        priority: 1,
       });
       if (res.simulated) {
         onShowToast('SMTP not configured on server; simulated email logged.', 'info');

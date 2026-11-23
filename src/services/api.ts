@@ -358,12 +358,35 @@ export async function apiRemoveLogo(): Promise<void> {
   }
 }
 
+export interface EmailQueueStatusResponse {
+  maxPerMinute: number;
+  minSpacingMs: number;
+  sentLastMinute: number;
+  queuedCount: number;
+  sendingCount: number;
+  sentCount: number;
+  failedCount: number;
+  estimatedSecondsRemaining: number;
+}
+
 export async function apiSendEmail(payload: {
   to: string;
   toName?: string;
   subject: string;
   message: string;
-}): Promise<{ message: string; simulated?: boolean }> {
+  userId?: string;
+  actorName?: string;
+  waitForSend?: boolean;
+  priority?: number;
+}): Promise<{
+  message: string;
+  simulated?: boolean;
+  queued?: boolean;
+  sent?: boolean;
+  queuePosition?: number;
+  estimatedWaitSeconds?: number;
+  maxPerMinute?: number;
+}> {
   const res = await fetch(`${API_BASE}/send-email`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -372,6 +395,56 @@ export async function apiSendEmail(payload: {
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to send email');
+  }
+  return data;
+}
+
+export async function apiSendEmailBatch(
+  emails: Array<{
+    to: string;
+    toName?: string;
+    subject: string;
+    message: string;
+    userId?: string;
+  }>,
+  actorName?: string
+): Promise<{
+  queued: number;
+  simulated: number;
+  simulatedMode: boolean;
+  estimatedSeconds: number;
+  maxPerMinute: number;
+  message: string;
+}> {
+  const res = await fetch(`${API_BASE}/send-email-batch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ emails, actorName }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to queue email batch');
+  }
+  return data;
+}
+
+export async function apiGetEmailQueueStatus(): Promise<EmailQueueStatusResponse> {
+  const res = await fetch(`${API_BASE}/email-queue/status`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to fetch email queue status');
+  }
+  return data.data;
+}
+
+export async function apiCancelPendingEmails(): Promise<{ cancelled: number; message: string }> {
+  const res = await fetch(`${API_BASE}/email-queue/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to cancel pending emails');
   }
   return data;
 }
