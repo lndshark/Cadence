@@ -61,11 +61,65 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
     siteSettings?.masterAccountEnabled === false ? 'students' : 'master'
   );
   const [showTable, setShowTable] = useState(false);
+  const [includeInactive, setIncludeInactive] = useState(true);
   const [rangePreset, setRangePreset] = useState<'full' | 'ytd' | 'q1' | 'q2' | 'q3' | 'q4' | 'custom'>('full');
   const [customStartDate, setCustomStartDate] = useState<string>('');
   const [customEndDate, setCustomEndDate] = useState<string>('');
 
   const fiscalYearStart = siteSettings?.fiscalYearStart || '07-01';
+
+  // Lookup structures for identifying transactions tied to inactive students/accounts
+  const { inactiveStudentIds, allInactiveUserIds, txById } = useMemo(() => {
+    const inactiveSids = new Set<string>();
+    const allInactiveUids = new Set<string>();
+
+    for (const u of users) {
+      if (u.id === 'system_master_account') continue;
+      const students = u.students || [];
+      for (const s of students) {
+        if (s.isInactive) {
+          inactiveSids.add(s.id);
+        }
+      }
+      if (students.length > 0 && students.every(s => Boolean(s.isInactive))) {
+        allInactiveUids.add(u.id);
+      }
+    }
+
+    const txMap = new Map<string, Transaction>();
+    for (const t of transactions) {
+      txMap.set(t.id, t);
+    }
+
+    return {
+      inactiveStudentIds: inactiveSids,
+      allInactiveUserIds: allInactiveUids,
+      txById: txMap,
+    };
+  }, [users, transactions]);
+
+  const scopedTransactions = useMemo(() => {
+    if (includeInactive) return transactions;
+    return transactions.filter(t => {
+      if (t.studentId && inactiveStudentIds.has(t.studentId)) {
+        return false;
+      }
+      if (t.userId === 'system_master_account') {
+        if (t.originalTxId) {
+          const orig = txById.get(t.originalTxId);
+          if (orig) {
+            if (orig.studentId && inactiveStudentIds.has(orig.studentId)) return false;
+            if (!orig.studentId && allInactiveUserIds.has(orig.userId)) return false;
+          }
+        }
+        return true;
+      }
+      if (!t.studentId && allInactiveUserIds.has(t.userId)) {
+        return false;
+      }
+      return true;
+    });
+  }, [transactions, includeInactive, inactiveStudentIds, allInactiveUserIds, txById]);
 
   // Compute fiscal year boundaries
   const fiscalYearsList = useMemo(() => {
@@ -202,7 +256,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
 
   // Master Account Credits within defined range
   const masterCreditsInRange = useMemo(() => {
-    return transactions.filter(t => {
+    return scopedTransactions.filter(t => {
       if (t.userId !== 'system_master_account') return false;
       if (t.type !== 'credit') return false;
       if (!t.date) return false;
@@ -211,7 +265,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
       const txTime = txDate.getTime();
       return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
     });
-  }, [transactions, definedRangeStart, definedRangeEnd]);
+  }, [scopedTransactions, definedRangeStart, definedRangeEnd]);
 
   const masterCreditsTotal = useMemo(() => {
     return masterCreditsInRange.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
@@ -220,7 +274,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
 
   // Master Account Debits within defined range
   const masterDebitsInRange = useMemo(() => {
-    return transactions.filter(t => {
+    return scopedTransactions.filter(t => {
       if (t.userId !== 'system_master_account') return false;
       if (t.type !== 'debit') return false;
       if (!t.date) return false;
@@ -229,7 +283,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
       const txTime = txDate.getTime();
       return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
     });
-  }, [transactions, definedRangeStart, definedRangeEnd]);
+  }, [scopedTransactions, definedRangeStart, definedRangeEnd]);
 
   const masterDebitsTotal = useMemo(() => {
     return masterDebitsInRange.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
@@ -238,7 +292,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
 
   // Student Account Credits within defined range
   const studentCreditsInRange = useMemo(() => {
-    return transactions.filter(t => {
+    return scopedTransactions.filter(t => {
       if (t.userId === 'system_master_account') return false;
       if (t.type !== 'credit') return false;
       if (!t.date) return false;
@@ -247,7 +301,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
       const txTime = txDate.getTime();
       return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
     });
-  }, [transactions, definedRangeStart, definedRangeEnd]);
+  }, [scopedTransactions, definedRangeStart, definedRangeEnd]);
 
   const studentCreditsTotal = useMemo(() => {
     return studentCreditsInRange.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
@@ -256,7 +310,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
 
   // Student Account Debits within defined range
   const studentDebitsInRange = useMemo(() => {
-    return transactions.filter(t => {
+    return scopedTransactions.filter(t => {
       if (t.userId === 'system_master_account') return false;
       if (t.type !== 'debit') return false;
       if (!t.date) return false;
@@ -265,7 +319,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
       const txTime = txDate.getTime();
       return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
     });
-  }, [transactions, definedRangeStart, definedRangeEnd]);
+  }, [scopedTransactions, definedRangeStart, definedRangeEnd]);
 
   const studentDebitsTotal = useMemo(() => {
     return studentDebitsInRange.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
@@ -274,7 +328,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
 
   // Filter transactions based on scope and defined date range
   const filteredTxs = useMemo(() => {
-    return transactions.filter(t => {
+    return scopedTransactions.filter(t => {
       if (accountScope === 'students' && t.userId === 'system_master_account') {
         return false;
       }
@@ -287,7 +341,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
       const txTime = txDate.getTime();
       return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
     });
-  }, [transactions, accountScope, definedRangeStart, definedRangeEnd]);
+  }, [scopedTransactions, accountScope, definedRangeStart, definedRangeEnd]);
 
   // Compute the 12 months data points for the selected fiscal year
   const chartData = useMemo(() => {
@@ -454,6 +508,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
       { label: 'Fiscal Year', value: `FY ${selectedFyStartYear} - ${selectedFyStartYear + 1}` },
       { label: 'Range Filter', value: `${rangeLabel} (${formatDate(definedRangeStart.toISOString())} to ${formatDate(definedRangeEnd.toISOString())})` },
       { label: 'Active Scope', value: accountScope.toUpperCase() },
+      { label: 'Inactive Accounts', value: includeInactive ? 'Included' : 'Excluded' },
       {
         label: summaryTotals.useMasterCredits
           ? 'Total Credits (All Master Account Credits)'
@@ -567,6 +622,12 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
                     ? `Total Master Credits: +${formatCurrency(masterCreditsTotal)} (${masterCreditsCount} txns)`
                     : `Total Student Credits: +${formatCurrency(studentCreditsTotal)} (${studentCreditsCount} txns)`}
                 </span>
+                {!includeInactive && (
+                  <>
+                    <span className="text-slate-300">•</span>
+                    <span className="text-slate-500 font-medium">Excluding inactive accounts</span>
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -674,6 +735,33 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
               Trend
             </button>
           </div>
+
+          {/* Include Inactive Accounts Toggle */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={includeInactive}
+            onClick={() => setIncludeInactive(prev => !prev)}
+            title={
+              includeInactive
+                ? 'Totals currently include transactions from inactive accounts — click to exclude'
+                : 'Totals currently exclude transactions from inactive accounts — click to include'
+            }
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200 transition-colors cursor-pointer select-none"
+          >
+            <span>Include Inactive</span>
+            <span
+              className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                includeInactive ? 'bg-blue-600' : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                  includeInactive ? 'translate-x-3.5' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+          </button>
 
           {/* Export CSV */}
           <button

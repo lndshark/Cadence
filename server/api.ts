@@ -19,6 +19,7 @@ import {
   cancelPendingEmails,
   EMAIL_RATE_LIMIT_MAX_PER_MINUTE,
 } from './emailQueue';
+import { generateNaturalLanguageReport } from './nlReport';
 
 const router = Router();
 
@@ -3103,6 +3104,37 @@ router.post('/backup/upload-restore', uploadBackup.single('backupFile'), async (
     });
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// ==========================================
+// NATURAL-LANGUAGE REPORT GENERATOR (SERVER-SIDE GEMINI)
+// ==========================================
+
+router.post('/reports/nl-query', async (req: Request, res: Response) => {
+  try {
+    const { query } = req.body || {};
+    if (typeof query !== 'string' || !query.trim()) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Please enter a natural-language report query.',
+      });
+    }
+
+    const report = await generateNaturalLanguageReport(query);
+    return res.json({
+      status: 'success',
+      report,
+    });
+  } catch (err: any) {
+    const statusCode =
+      typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
+        ? err.statusCode
+        : 500;
+    return res.status(statusCode).json({
+      status: 'error',
+      message: err?.message || 'Failed to generate natural-language report.',
+    });
   }
 });
 

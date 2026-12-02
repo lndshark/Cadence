@@ -885,5 +885,33 @@ export function getCalendarExportUrl(): string {
   return `${API_BASE}/calendar/export.ics`;
 }
 
+export interface NaturalLanguageReportResponse {
+  title: string;
+  interpretation: string;
+  filename: string;
+  dataset: 'students' | 'accounts' | 'transactions';
+  headers: string[];
+  rows: (string | number)[][];
+  summary: Array<{ label: string; value: string }>;
+  totalMatchedRows: number;
+  displayedRows: number;
+  generatedAt: string;
+}
+
+export async function apiGenerateNaturalLanguageReport(
+  query: string
+): Promise<NaturalLanguageReportResponse> {
+  const res = await fetch(`${API_BASE}/reports/nl-query`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to generate report');
+  }
+  return data.report;
+}
+
 
 

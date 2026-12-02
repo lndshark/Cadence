@@ -14,8 +14,16 @@ import {
   ChevronDown,
   Check,
   CheckCircle2,
+  Sparkles,
+  Search,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import { User, Transaction } from '../types/ledger';
+import {
+  apiGenerateNaturalLanguageReport,
+  NaturalLanguageReportResponse,
+} from '../services/api';
 import {
   formatCurrency,
   formatDate,
@@ -64,6 +72,40 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const [gradYear, setGradYear] = useState(new Date().getFullYear().toString());
   const [balanceSort, setBalanceSort] = useState<'user' | 'student' | 'gradYear'>('user');
+
+  // Natural-language custom report state
+  const [nlQuery, setNlQuery] = useState('');
+  const [nlLoading, setNlLoading] = useState(false);
+  const [nlError, setNlError] = useState<string | null>(null);
+  const [nlReport, setNlReport] = useState<NaturalLanguageReportResponse | null>(null);
+
+  const nlExampleQueries = [
+    'Active seniors with negative balances',
+    'Total spending by category this fiscal year',
+    'Accounts missing an email address',
+    'Top 10 largest expenses this year',
+  ];
+
+  const handleRunNlQuery = async (overrideQuery?: string) => {
+    const q = (overrideQuery ?? nlQuery).trim();
+    if (!q) return;
+    if (overrideQuery !== undefined) {
+      setNlQuery(overrideQuery);
+    }
+    setNlLoading(true);
+    setNlError(null);
+    try {
+      const report = await apiGenerateNaturalLanguageReport(q);
+      setNlReport(report);
+      showToast?.(`Generated report: ${report.title}`);
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to generate report from query.';
+      setNlError(msg);
+      showToast?.(msg, 'error');
+    } finally {
+      setNlLoading(false);
+    }
+  };
 
   // Dropdown menu state for header Export to CSV button
   const [showExportMenu, setShowExportMenu] = useState(false);
@@ -881,6 +923,204 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             )}
           </div>
         </div>
+      </div>
+
+      {/* Natural-Language Custom Report Generator */}
+      <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-blue-600" />
+              <span>Custom Report Query</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Describe the report you want in plain English — filters, totals, groupings, and balances are computed directly from your live ledger.
+            </p>
+          </div>
+          {nlReport && (
+            <button
+              type="button"
+              onClick={() => {
+                setNlReport(null);
+                setNlError(null);
+              }}
+              className="text-xs text-slate-500 hover:text-slate-700 font-medium self-start sm:self-auto cursor-pointer"
+            >
+              Clear Result
+            </button>
+          )}
+        </div>
+
+        <form
+          onSubmit={e => {
+            e.preventDefault();
+            handleRunNlQuery();
+          }}
+          className="flex flex-col sm:flex-row gap-2.5"
+        >
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={nlQuery}
+              onChange={e => setNlQuery(e.target.value)}
+              maxLength={500}
+              disabled={nlLoading}
+              placeholder='e.g. "Show all active percussion students owing more than $50" or "Monthly credits vs debits this fiscal year"'
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800 placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 disabled:bg-slate-50"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={nlLoading || !nlQuery.trim()}
+            className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-2 shadow-xs transition-colors shrink-0 cursor-pointer"
+          >
+            {nlLoading ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Generating...</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Generate Report</span>
+              </>
+            )}
+          </button>
+        </form>
+
+        {/* Subtle clickable example queries */}
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="text-slate-400 mr-1">Try:</span>
+          {nlExampleQueries.map(example => (
+            <button
+              key={example}
+              type="button"
+              disabled={nlLoading}
+              onClick={() => handleRunNlQuery(example)}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 hover:text-slate-800 text-slate-600 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {example}
+            </button>
+          ))}
+        </div>
+
+        {/* Error state */}
+        {nlError && (
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>{nlError}</span>
+          </div>
+        )}
+
+        {/* Inline Generated Report Result */}
+        {nlReport && (
+          <div className="mt-2 pt-4 border-t border-slate-100 space-y-4 animate-in fade-in duration-200">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-slate-800">{nlReport.title}</h4>
+                {nlReport.interpretation && (
+                  <p className="text-xs text-slate-500 mt-0.5">{nlReport.interpretation}</p>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPreviewData({
+                      title: nlReport.title,
+                      filename: nlReport.filename,
+                      headers: nlReport.headers,
+                      data: nlReport.rows,
+                      summary: nlReport.summary,
+                    })
+                  }
+                  className="px-3 py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Full Preview</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    exportCSV(nlReport.filename, nlReport.headers, nlReport.rows, nlReport.summary);
+                    showToast?.(`Exported "${nlReport.title}" to CSV.`);
+                  }}
+                  className="px-3 py-1.5 bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportPDF(nlReport.title, nlReport.headers, nlReport.rows, nlReport.summary)
+                  }
+                  className="px-3 py-1.5 bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print</span>
+                </button>
+              </div>
+            </div>
+
+            {nlReport.summary.length > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {nlReport.summary.map((item, idx) => (
+                  <div
+                    key={idx}
+                    className="bg-slate-50/80 px-3.5 py-2.5 rounded-xl border border-slate-200/80"
+                  >
+                    <div className="text-[11px] font-medium text-slate-500">{item.label}</div>
+                    <div className="text-base font-bold text-slate-800 mt-0.5 tabular-nums">
+                      {item.value}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="overflow-x-auto max-h-80 rounded-xl border border-slate-200/80">
+              {nlReport.rows.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-400">
+                  No records matched this query.
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="sticky top-0 bg-slate-50 text-slate-600 font-semibold uppercase text-[11px] border-b border-slate-200">
+                    <tr>
+                      {nlReport.headers.map((h, i) => (
+                        <th key={i} className="px-3.5 py-2.5 whitespace-nowrap">
+                          {h}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {nlReport.rows.map((row, rowIdx) => (
+                      <tr key={rowIdx} className="hover:bg-slate-50/70">
+                        {row.map((cell, cellIdx) => (
+                          <td
+                            key={cellIdx}
+                            className="px-3.5 py-2 text-slate-700 whitespace-nowrap tabular-nums"
+                          >
+                            {cell}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            {nlReport.totalMatchedRows > nlReport.displayedRows && (
+              <p className="text-[11px] text-slate-400">
+                Showing {nlReport.displayedRows} of {nlReport.totalMatchedRows} matching rows.
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
