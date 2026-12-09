@@ -92,6 +92,7 @@ export async function apiCreateTransaction(payload: {
   type: 'credit' | 'debit';
   amount: number;
   date?: string;
+  fiscalYear?: number | null;
   description: string;
   category?: string;
   entity?: string;
@@ -117,6 +118,7 @@ export async function apiUpdateTransaction(
     amount: number;
     studentId?: string | null;
     date?: string;
+    fiscalYear?: number | null;
     description: string;
     category?: string;
     entity?: string;
@@ -149,6 +151,7 @@ export async function apiBatchTransactions(payload: {
   targets: Array<{ userId: string; studentId?: string | null }>;
   type: 'credit' | 'debit';
   amount: number;
+  fiscalYear?: number | null;
   description: string;
   category?: string;
   authorName?: string;
@@ -174,6 +177,7 @@ export async function apiAssessFees(payload: {
   description: string;
   category?: string;
   date?: string;
+  fiscalYear?: number | null;
   authorName?: string;
 }): Promise<number> {
   const res = await fetch(`${API_BASE}/transactions/assess-fees`, {
@@ -896,6 +900,17 @@ export interface NaturalLanguageReportResponse {
   totalMatchedRows: number;
   displayedRows: number;
   generatedAt: string;
+}
+
+export async function apiGetNaturalLanguageReportStatus(): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_BASE}/reports/nl-status`);
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Boolean(data?.available);
+  } catch {
+    return false;
+  }
 }
 
 export async function apiGenerateNaturalLanguageReport(

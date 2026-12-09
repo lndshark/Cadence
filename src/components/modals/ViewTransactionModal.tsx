@@ -2,6 +2,11 @@ import React from 'react';
 import { Info, X, ExternalLink, Edit3, User as UserIcon } from 'lucide-react';
 import { Transaction, User, SiteSettings } from '../../types/ledger';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
+import {
+  formatFiscalYearLabel,
+  getEffectiveFiscalYear,
+  getFiscalYearStartYearForDate,
+} from '../../utils/fiscalYear';
 
 interface ViewTransactionModalProps {
   transaction?: Transaction | null;
@@ -151,6 +156,30 @@ export const ViewTransactionModal: React.FC<ViewTransactionModalProps> = ({
                 </span>
               </div>
             )}
+
+            <div>
+              <span className="block text-slate-400 font-semibold uppercase tracking-wider mb-1">
+                Fiscal Year
+              </span>
+              {(() => {
+                const fyStart = siteSettings?.fiscalYearStart || '07-01';
+                const effectiveFy = getEffectiveFiscalYear(transaction, fyStart);
+                const dateFy = getFiscalYearStartYearForDate(transaction.date, fyStart);
+                const isManual = transaction.fiscalYear !== undefined && transaction.fiscalYear !== null && effectiveFy !== dateFy;
+                return (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-slate-800 font-semibold">
+                      {formatFiscalYearLabel(effectiveFy, fyStart)}
+                    </span>
+                    {isManual && (
+                      <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-semibold">
+                        Manual Override
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
 
             <div>
               <span className="block text-slate-400 font-semibold uppercase tracking-wider mb-1">

@@ -47,6 +47,7 @@ export interface Transaction {
   type: 'credit' | 'debit';
   amount: number;
   date: string;
+  fiscalYear?: number | null;
   description: string;
   category?: string;
   entity?: string;

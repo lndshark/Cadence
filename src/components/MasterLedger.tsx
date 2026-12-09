@@ -14,6 +14,10 @@ import {
 } from 'lucide-react';
 import { User, Transaction, SiteSettings } from '../types/ledger';
 import { formatCurrency, formatDateTime, exportCSV } from '../utils/formatters';
+import {
+  getFiscalYearStartYearForDate,
+  formatShortFiscalYearLabel,
+} from '../utils/fiscalYear';
 import { MasterPieChart } from './MasterPieChart';
 import { CategoryCombobox } from './SearchableSelect';
 
@@ -50,6 +54,7 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
     siteSettings?.masterAccountName?.trim() ||
     'Master Account';
   const isMirroringActive = siteSettings?.masterAccountMirroring !== false;
+  const fiscalYearStart = siteSettings?.fiscalYearStart || '07-01';
 
   const masterUser = users.find(u => u.id === 'system_master_account');
   const masterTxs = useMemo(() => {
@@ -847,7 +852,16 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
                       className="hover:bg-slate-50 cursor-pointer group transition-colors"
                     >
                       <td className="px-6 py-3.5 text-xs text-slate-500 whitespace-nowrap">
-                        {formatDateTime(t.date)}
+                        <div>{formatDateTime(t.date)}</div>
+                        {t.fiscalYear != null &&
+                          t.fiscalYear !== getFiscalYearStartYearForDate(t.date, fiscalYearStart) && (
+                            <span
+                              className="inline-flex items-center mt-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold"
+                              title="Manually assigned to a different fiscal year than the transaction date"
+                            >
+                              {formatShortFiscalYearLabel(t.fiscalYear, fiscalYearStart)}
+                            </span>
+                          )}
                       </td>
                       <td className="px-6 py-3.5 font-semibold text-slate-800">
                         {entityInfo.isStudent ? (

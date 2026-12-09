@@ -22,6 +22,7 @@ import {
 import { User, Transaction } from '../types/ledger';
 import {
   apiGenerateNaturalLanguageReport,
+  apiGetNaturalLanguageReportStatus,
   NaturalLanguageReportResponse,
 } from '../services/api';
 import {
@@ -74,10 +75,21 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [balanceSort, setBalanceSort] = useState<'user' | 'student' | 'gradYear'>('user');
 
   // Natural-language custom report state
+  const [nlAvailable, setNlAvailable] = useState(false);
   const [nlQuery, setNlQuery] = useState('');
   const [nlLoading, setNlLoading] = useState(false);
   const [nlError, setNlError] = useState<string | null>(null);
   const [nlReport, setNlReport] = useState<NaturalLanguageReportResponse | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    apiGetNaturalLanguageReportStatus().then(available => {
+      if (active) setNlAvailable(available);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const nlExampleQueries = [
     'Active seniors with negative balances',
@@ -925,7 +937,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
       </div>
 
-      {/* Natural-Language Custom Report Generator */}
+      {/* Natural-Language Custom Report Generator (shown only when server GEMINI_API_KEY is configured) */}
+      {nlAvailable && (
       <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
@@ -1122,6 +1135,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         )}
       </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {/* Offline Record-Keeping Full Audit Card */}

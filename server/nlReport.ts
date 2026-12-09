@@ -26,6 +26,7 @@ export type GroupByField =
   | 'graduationYear'
   | 'type'
   | 'month'
+  | 'fiscalYear'
   | 'entity'
   | 'accountName'
   | 'studentName'
@@ -117,6 +118,7 @@ interface RawTransactionRecord {
   entity: string | null;
   originalTxId: string | null;
   createdBy: string | null;
+  fiscalYear?: number | null;
 }
 
 export interface LedgerSnapshot {
@@ -380,18 +382,31 @@ function computeSeniorGradYear(schoolYearStartStr: string = '08-01', refDate: Da
   return academicStartYear + 1;
 }
 
-function computeCurrentFiscalYearRange(fiscalYearStartStr: string = '07-01', refDate: Date = new Date()): {
+function parseFyStartParts(fiscalYearStartStr: string = '07-01'): { m: number; d: number } {
+  const [mStr, dStr] = (fiscalYearStartStr || '07-01').split('-');
+  let m = parseInt(mStr, 10);
+  let d = parseInt(dStr, 10);
+  if (isNaN(m) || m < 1 || m > 12) m = 7;
+  if (isNaN(d) || d < 1 || d > 31) d = 1;
+  return { m, d };
+}
+
+function formatFyLabel(fyStartYear: number, fiscalYearStartStr: string = '07-01'): string {
+  const { m, d } = parseFyStartParts(fiscalYearStartStr);
+  if (m === 1 && d === 1) return `FY ${fyStartYear}`;
+  return `FY ${fyStartYear}-${fyStartYear + 1}`;
+}
+
+function computeFiscalYearRangeForStartYear(
+  fyStartYear: number,
+  fiscalYearStartStr: string = '07-01'
+): {
+  startYear: number;
   start: string;
   end: string;
   label: string;
 } {
-  const [mStr, dStr] = (fiscalYearStartStr || '07-01').split('-');
-  const m = parseInt(mStr, 10) || 7;
-  const d = parseInt(dStr, 10) || 1;
-  let fyStartYear = refDate.getFullYear();
-  if (refDate.getMonth() + 1 < m || (refDate.getMonth() + 1 === m && refDate.getDate() < d)) {
-    fyStartYear--;
-  }
+  const { m, d } = parseFyStartParts(fiscalYearStartStr);
   const startDate = new Date(fyStartYear, m - 1, d);
   const endDate = new Date(fyStartYear + 1, m - 1, d);
   endDate.setDate(endDate.getDate() - 1);
@@ -400,10 +415,85 @@ function computeCurrentFiscalYearRange(fiscalYearStartStr: string = '07-01', ref
     `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 
   return {
+    startYear: fyStartYear,
     start: fmt(startDate),
     end: fmt(endDate),
-    label: `FY ${fyStartYear}-${fyStartYear + 1}`,
+    label: formatFyLabel(fyStartYear, fiscalYearStartStr),
   };
+}
+
+function computeCurrentFiscalYearRange(fiscalYearStartStr: string = '07-01', refDate: Date = new Date()): {
+  startYear: number;
+  start: string;
+  end: string;
+  label: string;
+} {
+  const { m, d } = parseFyStartParts(fiscalYearStartStr);
+  let fyStartYear = refDate.getFullYear();
+  if (refDate.getMonth() + 1 < m || (refDate.getMonth() + 1 === m && refDate.getDate() < d)) {
+    fyStartYear--;
+  }
+  return computeFiscalYearRangeForStartYear(fyStartYear, fiscalYearStartStr);
+}
+
+function getEffectiveTransactionFiscalYear(
+  tx: RawTransactionRecord,
+  fiscalYearStartStr: string = '07-01'
+): number | null {
+  if (
+    tx.fiscalYear !== undefined &&
+    tx.fiscalYear !== null &&
+    Number.isInteger(Number(tx.fiscalYear)) &&
+    Number(tx.fiscalYear) >= 1990 &&
+    Number(tx.fiscalYear) <= 2150
+  ) {
+    return Number(tx.fiscalYear);
+  }
+  const ymd = extractDateYmd(tx.date);
+  if (!ymd) return null;
+  const [yStr, mStr, dStr] = ymd.split('-');
+  const y = parseInt(yStr, 10);
+  const mo = parseInt(mStr, 10);
+  const day = parseInt(dStr, 10);
+  const { m, d } = parseFyStartParts(fiscalYearStartStr);
+  return mo < m || (mo === m && day < d) ? y - 1 : y;
+}
+
+/**
+ * Checks if a [dateFrom, dateTo] pair corresponds exactly to a full fiscal year window.
+ * If so, returns that fiscal year's start calendar year so manual tx.fiscalYear overrides are honored.
+ */
+function detectFullFiscalYearFromRange(
+  dateFrom: string | null,
+  dateTo: string | null,
+  fiscalYearStartStr: string = '07-01'
+): number | null {
+  if (!dateFrom || !dateTo) return null;
+  const candidateYear = parseInt(dateFrom.slice(0, 4), 10);
+  if (!Number.isInteger(candidateYear)) return null;
+  const expected = computeFiscalYearRangeForStartYear(candidateYear, fiscalYearStartStr);
+  if (expected.start === dateFrom && expected.end === dateTo) {
+    return candidateYear;
+  }
+  return null;
+}
+
+function matchesDateOrFiscalYearRange(
+  tx: RawTransactionRecord,
+  dateFrom: string | null,
+  dateTo: string | null,
+  fiscalYearStartStr: string = '07-01'
+): boolean {
+  if (!dateFrom && !dateTo) return true;
+  const matchedFy = detectFullFiscalYearFromRange(dateFrom, dateTo, fiscalYearStartStr);
+  if (matchedFy !== null) {
+    return getEffectiveTransactionFiscalYear(tx, fiscalYearStartStr) === matchedFy;
+  }
+  const txYmd = extractDateYmd(tx.date);
+  if (!txYmd) return false;
+  if (dateFrom && txYmd < dateFrom) return false;
+  if (dateTo && txYmd > dateTo) return false;
+  return true;
 }
 
 function sanitizeFilename(title: string): string {
@@ -519,7 +609,8 @@ export async function loadLedgerSnapshot(): Promise<LedgerSnapshot> {
        category,
        entity,
        original_tx_id as originalTxId,
-       created_by as createdBy
+       created_by as createdBy,
+       fiscal_year as fiscalYear
      FROM transactions
      ORDER BY date DESC`
   );
@@ -536,6 +627,10 @@ export async function loadLedgerSnapshot(): Promise<LedgerSnapshot> {
     entity: t.entity ? String(t.entity) : null,
     originalTxId: t.originalTxId ? String(t.originalTxId) : null,
     createdBy: t.createdBy ? String(t.createdBy) : null,
+    fiscalYear:
+      t.fiscalYear !== null && t.fiscalYear !== undefined && Number.isInteger(Number(t.fiscalYear))
+        ? Number(t.fiscalYear)
+        : null,
   }));
 
   const categories = queryAllRows(db, 'SELECT name, type FROM categories ORDER BY name ASC').map(c => ({
@@ -607,6 +702,7 @@ const ACCOUNT_COLUMNS: Record<string, ColumnDef> = {
 
 const TRANSACTION_COLUMNS: Record<string, ColumnDef> = {
   date: { key: 'date', label: 'Date', format: 'date' },
+  fiscalYear: { key: 'fiscalYear', label: 'Fiscal Year', format: 'text' },
   accountName: { key: 'accountName', label: 'Account / Parent', format: 'text' },
   studentName: { key: 'studentName', label: 'Student', format: 'text' },
   section: { key: 'section', label: 'Section', format: 'text' },
@@ -704,6 +800,8 @@ const FIELD_ALIASES: Record<ReportDataset, Record<string, string>> = {
     inactive: 'isInactive',
     recordedBy: 'createdBy',
     memo: 'description',
+    fy: 'fiscalYear',
+    fiscal_year: 'fiscalYear',
   },
 };
 
@@ -738,6 +836,7 @@ const FIELD_LABELS: Record<string, string> = {
   lastEmailed: 'Last Emailed',
   date: 'Date',
   month: 'Month',
+  fiscalYear: 'Fiscal Year',
   type: 'Type',
   category: 'Category',
   description: 'Description',
@@ -1148,13 +1247,16 @@ function normalizeTxSubFilter(sub?: TransactionSubFilter): NormalizedTxSubFilter
   return { dateFrom, dateTo, type, category, descriptionContains, entityContains };
 }
 
-function matchesTxSubFilter(tx: RawTransactionRecord, sub?: NormalizedTxSubFilter): boolean {
+function matchesTxSubFilter(
+  tx: RawTransactionRecord,
+  sub?: NormalizedTxSubFilter,
+  fiscalYearStartStr: string = '07-01'
+): boolean {
   if (!sub) return true;
   if (sub.dateFrom || sub.dateTo) {
-    const txYmd = extractDateYmd(tx.date);
-    if (!txYmd) return false;
-    if (sub.dateFrom && txYmd < sub.dateFrom) return false;
-    if (sub.dateTo && txYmd > sub.dateTo) return false;
+    if (!matchesDateOrFiscalYearRange(tx, sub.dateFrom, sub.dateTo, fiscalYearStartStr)) {
+      return false;
+    }
   }
   if (sub.type !== 'all' && tx.type !== sub.type) return false;
   if (sub.category) {
@@ -1437,7 +1539,7 @@ export function executeReportSpec(
     const txByStudent = new Map<string, { credits: number; debits: number; count: number }>();
     for (const tx of snapshot.transactions) {
       if (tx.userId === 'system_master_account') continue;
-      if (!matchesTxSubFilter(tx, effectiveTxSubFilter)) continue;
+      if (!matchesTxSubFilter(tx, effectiveTxSubFilter, snapshot.fiscalYearStart)) continue;
 
       // Attribute account-level (studentId == null) transactions on a sole-student parent
       // to that sole student so totalCredits - totalDebits reconciles 100% with studentBalance.
@@ -1499,7 +1601,7 @@ export function executeReportSpec(
 
     const txByUser = new Map<string, { credits: number; debits: number; count: number }>();
     for (const tx of snapshot.transactions) {
-      if (!matchesTxSubFilter(tx, effectiveTxSubFilter)) continue;
+      if (!matchesTxSubFilter(tx, effectiveTxSubFilter, snapshot.fiscalYearStart)) continue;
       const cur = txByUser.get(tx.userId) || { credits: 0, debits: 0, count: 0 };
       if (tx.type === 'credit') cur.credits += tx.amount;
       else cur.debits += tx.amount;
@@ -1573,10 +1675,9 @@ export function executeReportSpec(
       if (accountScope === 'all' && excludeMirroredMaster && isMaster && tx.originalTxId) continue;
 
       if (topDateFrom || topDateTo) {
-        const txYmd = extractDateYmd(tx.date);
-        if (!txYmd) continue;
-        if (topDateFrom && txYmd < topDateFrom) continue;
-        if (topDateTo && txYmd > topDateTo) continue;
+        if (!matchesDateOrFiscalYearRange(tx, topDateFrom, topDateTo, snapshot.fiscalYearStart)) {
+          continue;
+        }
       }
 
       // Determine inactive linkage (handles both direct student txns and mirrored master txns)
@@ -1602,10 +1703,12 @@ export function executeReportSpec(
 
       const parent = userById.get(tx.userId);
       const signed = tx.type === 'credit' ? tx.amount : -tx.amount;
+      const effectiveFy = getEffectiveTransactionFiscalYear(tx, snapshot.fiscalYearStart);
 
       records.push({
         date: tx.date,
         month: getMonthKey(tx.date),
+        fiscalYear: effectiveFy !== null ? formatFyLabel(effectiveFy, snapshot.fiscalYearStart) : '',
         accountName: isMaster ? snapshot.masterAccountName : parent?.name || 'Unknown Account',
         studentName: resolvedStudent?.name || (isMaster ? tx.entity || 'Master Account' : 'Account-Level'),
         section: resolvedStudent?.section || 'Unassigned',
@@ -1644,6 +1747,7 @@ export function executeReportSpec(
       graduationYear: 'Graduation Year',
       type: 'Transaction Type',
       month: 'Month',
+      fiscalYear: 'Fiscal Year',
       entity: 'Entity / Vendor',
       accountName: 'Parent / Account',
       studentName: 'Student',
@@ -1925,18 +2029,25 @@ export function executeReportSpec(
   };
 }
 
+export function isNaturalLanguageReportingAvailable(): boolean {
+  const key = (process.env.GEMINI_API_KEY || '').trim();
+  if (!key) return false;
+  if (key === 'MY_GEMINI_API_KEY' || /^your[_-]?.*api[_-]?key$/i.test(key)) return false;
+  return true;
+}
+
 // Shared Gemini client factory (server-side only, with required User-Agent header)
 function createGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || !apiKey.trim()) {
+  if (!isNaturalLanguageReportingAvailable()) {
     throw createHttpError(
       503,
-      'Gemini API key is not configured on the server. Please add GEMINI_API_KEY in Settings > Secrets.'
+      'Natural-language reporting is unavailable because GEMINI_API_KEY is not configured in the server environment.'
     );
   }
+  const apiKey = process.env.GEMINI_API_KEY!.trim();
 
   return new GoogleGenAI({
-    apiKey: apiKey.trim(),
+    apiKey,
     httpOptions: {
       timeout: 12_000,
       headers: {
@@ -2061,13 +2172,14 @@ const REPORT_SPEC_RESPONSE_SCHEMA = {
         'graduationYear',
         'type',
         'month',
+        'fiscalYear',
         'entity',
         'accountName',
         'studentName',
         'status',
       ],
       description:
-        'Use "none" for itemized row-by-row reports. Use a grouping dimension when the user asks for totals/breakdown/summary "by category", "by section", "by grad year", "by month", "by vendor", etc.',
+        'Use "none" for itemized row-by-row reports. Use a grouping dimension when the user asks for totals/breakdown/summary "by category", "by section", "by grad year", "by month", "by fiscal year", "by vendor", etc.',
     },
     columns: {
       type: Type.ARRAY,
@@ -2158,14 +2270,14 @@ function normalizeGeminiError(err: any): { statusCode: number; message: string }
     return {
       statusCode: 403,
       message:
-        'Gemini API authorization failed. Please verify your GEMINI_API_KEY in Settings > Secrets.',
+        'Gemini API authorization failed. Please verify the server GEMINI_API_KEY environment variable.',
     };
   }
   if (status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(combined)) {
     return {
       statusCode: 429,
       message:
-        'Gemini API quota limit reached. Please wait a moment and try again, or select a billing-enabled API key in Settings > Secrets.',
+        'Gemini API quota limit reached. Please wait a moment and try again.',
     };
   }
   if (
@@ -2218,6 +2330,8 @@ export async function generateNaturalLanguageReport(rawQuery: string): Promise<G
   const today = new Date();
   const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   const fy = computeCurrentFiscalYearRange(snapshot.fiscalYearStart, today);
+  const prevFy = computeFiscalYearRangeForStartYear(fy.startYear - 1, snapshot.fiscalYearStart);
+  const nextFy = computeFiscalYearRangeForStartYear(fy.startYear + 1, snapshot.fiscalYearStart);
   const seniorGradYear = computeSeniorGradYear(snapshot.schoolYearStart, today);
 
   // Only non-PII domain metadata is provided to Gemini (distinct categories, sections, grad years)
@@ -2241,7 +2355,9 @@ STRICT READ-ONLY POLICY:
 
 Current Context:
 - Today's date: ${todayIso}
+- Previous Fiscal Year (${prevFy.label}): ${prevFy.start} to ${prevFy.end}
 - Current Fiscal Year (${fy.label}): ${fy.start} to ${fy.end} (fiscalYearStart=${snapshot.fiscalYearStart})
+- Next Fiscal Year (${nextFy.label}): ${nextFy.start} to ${nextFy.end}
 - School Year Start: ${snapshot.schoolYearStart}
 - Current High School Graduation Years: Seniors=${seniorGradYear}, Juniors=${seniorGradYear + 1}, Sophomores=${seniorGradYear + 2}, Freshmen=${seniorGradYear + 3}
 - Middle School Graduation Years: >= ${seniorGradYear + 4}
@@ -2257,7 +2373,7 @@ Allowed Fields by Dataset (use ONLY exact field names listed here):
 2. dataset="accounts":
    accountName, email, phoneNumber, studentNames, studentCount (number), sections, section, gradYears, graduationYear, schoolLevels, schoolLevel, isInactive (boolean), status, balance (number, negative means money owed), totalCredits (number), totalDebits (number), netActivity (number), txCount (number), needsReview (boolean), reviewReason, hasEmail (boolean), isAdmin (boolean), lastEmailed
 3. dataset="transactions":
-   date (YYYY-MM-DD), month (YYYY-MM), accountName, studentName, section, schoolLevel, graduationYear, type ("credit" | "debit"), category, description, entity, amount (positive number), signedAmount (positive for credit, negative for debit), isInactive (boolean), status ("Active" | "Inactive"), createdBy
+   date (YYYY-MM-DD), month (YYYY-MM), fiscalYear (e.g. "${fy.label}"), accountName, studentName, section, schoolLevel, graduationYear, type ("credit" | "debit"), category, description, entity, amount (positive number), signedAmount (positive for credit, negative for debit), isInactive (boolean), status ("Active" | "Inactive"), createdBy
 
 Allowed Columns when groupBy != "none":
    groupLabel, count, totalCredits, totalDebits, netAmount, totalAmount, totalBalance, averageAmount

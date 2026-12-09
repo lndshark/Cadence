@@ -1,8 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Layers, X, AlertCircle } from 'lucide-react';
-import { User, SiteSettings } from '../../types/ledger';
+import { User, SiteSettings, Transaction } from '../../types/ledger';
 import { MultiSearchableSelect } from '../SearchableSelect';
 import { formatCurrency } from '../../utils/formatters';
+import {
+  formatFiscalYearLabel,
+  getCurrentFiscalYearStartYear,
+  getFiscalYearOptions,
+} from '../../utils/fiscalYear';
 
 interface BatchTransactionModalProps {
   isOpen: boolean;
@@ -10,12 +15,14 @@ interface BatchTransactionModalProps {
   initialUserIds?: string[];
   initialTargets?: string[];
   users: User[];
+  transactions?: Transaction[];
   siteSettings?: SiteSettings;
   onClose: () => void;
   onSubmit: (data: {
     targets: Array<{ userId: string; studentId?: string | null }>;
     type: 'credit' | 'debit';
     amount: number;
+    fiscalYear?: number | null;
     description: string;
     category?: string;
   }) => Promise<void>;
@@ -27,6 +34,7 @@ export const BatchTransactionModal: React.FC<BatchTransactionModalProps> = ({
   initialUserIds = [],
   initialTargets,
   users,
+  transactions = [],
   siteSettings,
   onClose,
   onSubmit,
@@ -51,6 +59,24 @@ export const BatchTransactionModal: React.FC<BatchTransactionModalProps> = ({
       return [];
     });
   });
+  const fiscalYearStart = siteSettings?.fiscalYearStart || '07-01';
+  const dateDefaultFy = useMemo(
+    () => getCurrentFiscalYearStartYear(fiscalYearStart),
+    [fiscalYearStart]
+  );
+  const [selectedFiscalYear, setSelectedFiscalYear] = useState<number>(dateDefaultFy);
+  const fiscalYearOptions = useMemo(
+    () =>
+      getFiscalYearOptions({
+        fiscalYearStart,
+        dateDefaultFy,
+        selectedFy: selectedFiscalYear,
+        existingTransactions: transactions,
+      }),
+    [fiscalYearStart, dateDefaultFy, selectedFiscalYear, transactions]
+  );
+  const isFyOverridden = selectedFiscalYear !== dateDefaultFy;
+
   const [amount, setAmount] = useState<string>('');
   const [description, setDescription] = useState<string>('');
   const [category, setCategory] = useState<string>('Payment');
@@ -105,6 +131,7 @@ export const BatchTransactionModal: React.FC<BatchTransactionModalProps> = ({
         targets,
         type,
         amount: numAmount,
+        fiscalYear: selectedFiscalYear === dateDefaultFy ? null : selectedFiscalYear,
         description,
         category: type === 'credit' ? category : undefined,
       });
@@ -226,6 +253,42 @@ export const BatchTransactionModal: React.FC<BatchTransactionModalProps> = ({
           )}
 
           <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-semibold text-slate-700">Fiscal Year</label>
+              {isFyOverridden && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedFiscalYear(dateDefaultFy)}
+                  className="text-[10px] font-semibold text-purple-600 hover:text-purple-700 cursor-pointer"
+                >
+                  Reset to default
+                </button>
+              )}
+            </div>
+            <select
+              value={selectedFiscalYear}
+              onChange={e => setSelectedFiscalYear(Number(e.target.value))}
+              aria-label="Apply Batch to Fiscal Year"
+              className={`w-full px-3 py-2 rounded-xl border text-xs outline-none bg-white font-medium ${
+                isFyOverridden
+                  ? 'border-purple-300 bg-purple-50/40 text-purple-900'
+                  : 'border-slate-200 text-slate-800'
+              }`}
+            >
+              {fiscalYearOptions.map(opt => (
+                <option key={opt.year} value={opt.year}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            {isFyOverridden && (
+              <p className="text-[11px] text-purple-700 mt-1">
+                Manually applied to {formatFiscalYearLabel(selectedFiscalYear, fiscalYearStart)} instead of {formatFiscalYearLabel(dateDefaultFy, fiscalYearStart)}.
+              </p>
+            )}
+          </div>
+
+          <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Description</label>
             <input
               type="text"
@@ -242,6 +305,7 @@ export const BatchTransactionModal: React.FC<BatchTransactionModalProps> = ({
             <div className="p-3.5 bg-purple-50 rounded-xl border border-purple-100 flex justify-between items-center text-xs text-purple-900">
               <span className="font-medium">
                 {selectedTargets.length} account{selectedTargets.length > 1 ? 's' : ''} × {formatCurrency(numAmount)}
+                {isFyOverridden && ` • ${formatFiscalYearLabel(selectedFiscalYear, fiscalYearStart)}`}
               </span>
               <span className="font-bold text-sm text-purple-700">
                 Total: {formatCurrency(totalAmount)}

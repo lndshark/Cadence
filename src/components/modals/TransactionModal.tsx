@@ -1,8 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Plus, Minus, X, Upload, CheckCircle2, AlertTriangle, AlertCircle, Edit3, User as UserIcon } from 'lucide-react';
 import { User, Transaction, SiteSettings } from '../../types/ledger';
 import { SearchableSelect, CategoryCombobox } from '../SearchableSelect';
 import { apiUploadReceipt } from '../../services/api';
+import {
+  formatFiscalYearLabel,
+  getFiscalYearOptions,
+  getFiscalYearStartYearForDate,
+} from '../../utils/fiscalYear';
 
 interface TransactionModalProps {
   isOpen: boolean;
@@ -11,6 +16,7 @@ interface TransactionModalProps {
   studentId?: string | null;
   editingTransaction?: Transaction | null;
   users: User[];
+  transactions?: Transaction[];
   creditCategories: string[];
   debitCategories: string[];
   siteSettings?: SiteSettings;
@@ -21,6 +27,7 @@ interface TransactionModalProps {
     type: 'credit' | 'debit';
     amount: number;
     date: string;
+    fiscalYear?: number | null;
     description: string;
     category?: string;
     entity?: string;
@@ -35,6 +42,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   studentId: initialStudentId,
   editingTransaction,
   users,
+  transactions = [],
   creditCategories,
   debitCategories,
   siteSettings,
@@ -96,6 +104,51 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     const offset = now.getTimezoneOffset() * 60000;
     return new Date(now.getTime() - offset).toISOString().slice(0, 16);
   });
+
+  const fiscalYearStart = siteSettings?.fiscalYearStart || '07-01';
+
+  const dateDefaultFy = useMemo(
+    () => getFiscalYearStartYearForDate(dateTime, fiscalYearStart),
+    [dateTime, fiscalYearStart]
+  );
+
+  const [selectedFiscalYear, setSelectedFiscalYear] = useState<number>(() => {
+    if (editingTransaction?.fiscalYear !== undefined && editingTransaction?.fiscalYear !== null) {
+      return Number(editingTransaction.fiscalYear);
+    }
+    return getFiscalYearStartYearForDate(
+      editingTransaction?.date || new Date(),
+      fiscalYearStart
+    );
+  });
+
+  const [hasManualFyOverride, setHasManualFyOverride] = useState<boolean>(() => {
+    if (editingTransaction?.fiscalYear !== undefined && editingTransaction?.fiscalYear !== null) {
+      const edDefault = getFiscalYearStartYearForDate(editingTransaction.date, fiscalYearStart);
+      return Number(editingTransaction.fiscalYear) !== edDefault;
+    }
+    return false;
+  });
+
+  // Keep fiscal year synced with transaction date unless manually overridden
+  useEffect(() => {
+    if (!hasManualFyOverride) {
+      setSelectedFiscalYear(dateDefaultFy);
+    }
+  }, [dateDefaultFy, hasManualFyOverride]);
+
+  const fiscalYearOptions = useMemo(
+    () =>
+      getFiscalYearOptions({
+        fiscalYearStart,
+        dateDefaultFy,
+        selectedFy: selectedFiscalYear,
+        existingTransactions: transactions,
+      }),
+    [fiscalYearStart, dateDefaultFy, selectedFiscalYear, transactions]
+  );
+
+  const isFyOverridden = selectedFiscalYear !== dateDefaultFy;
 
   const [receiptUrl, setReceiptUrl] = useState<string | null>(() => {
     return editingTransaction?.receiptFile || null;
@@ -187,6 +240,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         type: txType,
         amount: numAmount,
         date: dateTime,
+        fiscalYear: selectedFiscalYear === dateDefaultFy ? null : selectedFiscalYear,
         description,
         category,
         entity: type === 'master' || selectedUserId === 'system_master_account' ? entity : undefined,
@@ -465,17 +519,62 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             )}
           </div>
 
-          {/* Date & Time */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Date & Time</label>
-            <input
-              type="datetime-local"
-              required
-              value={dateTime}
-              onChange={e => setDateTime(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none"
-            />
+          {/* Date & Time + Fiscal Year */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Date & Time</label>
+              <input
+                type="datetime-local"
+                required
+                value={dateTime}
+                onChange={e => setDateTime(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-700">Fiscal Year</label>
+                {isFyOverridden && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHasManualFyOverride(false);
+                      setSelectedFiscalYear(dateDefaultFy);
+                    }}
+                    className="text-[10px] font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
+                  >
+                    Reset to date default
+                  </button>
+                )}
+              </div>
+              <select
+                value={selectedFiscalYear}
+                onChange={e => {
+                  const chosen = Number(e.target.value);
+                  setSelectedFiscalYear(chosen);
+                  setHasManualFyOverride(chosen !== dateDefaultFy);
+                }}
+                aria-label="Apply to Fiscal Year"
+                className={`w-full px-3 py-2 rounded-xl border text-xs outline-none bg-white font-medium ${
+                  isFyOverridden
+                    ? 'border-blue-300 bg-blue-50/40 text-blue-900'
+                    : 'border-slate-200 text-slate-800'
+                }`}
+              >
+                {fiscalYearOptions.map(opt => (
+                  <option key={opt.year} value={opt.year}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
+          {isFyOverridden && (
+            <p className="text-[11px] text-blue-700 -mt-2">
+              Manually applied to {formatFiscalYearLabel(selectedFiscalYear, fiscalYearStart)} (transaction date falls in {formatFiscalYearLabel(dateDefaultFy, fiscalYearStart)}).
+            </p>
+          )}
 
           {/* Description */}
           <div>

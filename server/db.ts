@@ -181,6 +181,7 @@ function initSchema(db: Database) {
       type TEXT NOT NULL CHECK(type IN ('credit', 'debit')),
       amount REAL NOT NULL CHECK(amount > 0),
       date TEXT NOT NULL,
+      fiscal_year INTEGER,
       description TEXT NOT NULL,
       category TEXT,
       entity TEXT,
@@ -193,6 +194,11 @@ function initSchema(db: Database) {
       FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE SET NULL
     );
   `);
+
+  // Migration: Ensure fiscal_year column exists in transactions table
+  try {
+    db.run("ALTER TABLE transactions ADD COLUMN fiscal_year INTEGER;");
+  } catch (e) {}
 
   // 4. Categories table
   db.run(`
@@ -387,11 +393,12 @@ function initSchema(db: Database) {
     mirrorSettingCheck[0].values[0][0] === '1';
 
   if (isMirroringOn) {
-    // Ensure mirrored master transactions use student name, not parent/user name
+    // Ensure mirrored master transactions use student name and inherit fiscal_year
     db.run(`
       UPDATE transactions
       SET 
         student_id = (SELECT orig.student_id FROM transactions orig WHERE orig.id = transactions.original_tx_id),
+        fiscal_year = (SELECT orig.fiscal_year FROM transactions orig WHERE orig.id = transactions.original_tx_id),
         entity = (
           SELECT s.name 
           FROM transactions orig 

@@ -17,11 +17,16 @@ import {
 } from 'lucide-react';
 import { User, Transaction } from '../types/ledger';
 import { formatCurrency, formatDateTime, exportCSV } from '../utils/formatters';
+import {
+  getFiscalYearStartYearForDate,
+  formatShortFiscalYearLabel,
+} from '../utils/fiscalYear';
 
 interface StudentLedgerProps {
   users: User[];
   transactions: Transaction[];
   grandTotal: number;
+  fiscalYearStart?: string;
   onOpenModal: (type: string, userId?: string | null, txId?: string | null) => void;
   onNavigateToUser: (userId: string) => void;
   onEditTransaction: (txId: string) => void;
@@ -34,6 +39,7 @@ export const StudentLedger: React.FC<StudentLedgerProps> = ({
   users,
   transactions,
   grandTotal,
+  fiscalYearStart = '07-01',
   onOpenModal,
   onNavigateToUser,
   onEditTransaction,
@@ -632,7 +638,16 @@ export const StudentLedger: React.FC<StudentLedgerProps> = ({
                         />
                       </td>
                       <td className="px-5 py-3.5 text-xs text-slate-500 whitespace-nowrap">
-                        {formatDateTime(t.date)}
+                        <div>{formatDateTime(t.date)}</div>
+                        {t.fiscalYear != null &&
+                          t.fiscalYear !== getFiscalYearStartYearForDate(t.date, fiscalYearStart) && (
+                            <span
+                              className="inline-flex items-center mt-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold"
+                              title="Manually assigned to a different fiscal year than the transaction date"
+                            >
+                              {formatShortFiscalYearLabel(t.fiscalYear, fiscalYearStart)}
+                            </span>
+                          )}
                       </td>
                       <td className="px-5 py-3.5 font-semibold text-slate-800">
                         <button

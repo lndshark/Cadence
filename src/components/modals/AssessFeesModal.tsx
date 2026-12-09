@@ -17,9 +17,14 @@ import {
   CheckCircle2,
   Info,
 } from 'lucide-react';
-import { User, Student, SiteSettings } from '../../types/ledger';
+import { User, Student, SiteSettings, Transaction } from '../../types/ledger';
 import { formatCurrency } from '../../utils/formatters';
 import { getSchoolYearInfo, getStudentSchoolLevel } from '../../utils/schoolYear';
+import {
+  formatFiscalYearLabel,
+  getFiscalYearOptions,
+  getFiscalYearStartYearForDate,
+} from '../../utils/fiscalYear';
 
 interface EnrichedStudent extends Student {
   parentName: string;
@@ -31,6 +36,7 @@ interface EnrichedStudent extends Student {
 interface AssessFeesModalProps {
   isOpen: boolean;
   users: User[];
+  transactions?: Transaction[];
   siteSettings?: SiteSettings;
   categories?: string[];
   onClose: () => void;
@@ -43,12 +49,14 @@ interface AssessFeesModalProps {
     description: string;
     category?: string;
     date: string;
+    fiscalYear?: number | null;
   }) => Promise<void>;
 }
 
 export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
   isOpen,
   users,
+  transactions = [],
   siteSettings,
   categories = ['Fees', 'Uniform & Gear', 'Equipment', 'Travel'],
   onClose,
@@ -76,6 +84,36 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
     const d = new Date(date);
     return isNaN(d.getTime()) ? new Date() : d;
   }, [date]);
+
+  const fiscalYearStart = siteSettings?.fiscalYearStart || '07-01';
+
+  const dateDefaultFy = useMemo(
+    () => getFiscalYearStartYearForDate(date, fiscalYearStart),
+    [date, fiscalYearStart]
+  );
+  const [selectedFiscalYear, setSelectedFiscalYear] = useState<number>(() =>
+    getFiscalYearStartYearForDate(new Date(), fiscalYearStart)
+  );
+  const [hasManualFyOverride, setHasManualFyOverride] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!hasManualFyOverride) {
+      setSelectedFiscalYear(dateDefaultFy);
+    }
+  }, [dateDefaultFy, hasManualFyOverride]);
+
+  const fiscalYearOptions = useMemo(
+    () =>
+      getFiscalYearOptions({
+        fiscalYearStart,
+        dateDefaultFy,
+        selectedFy: selectedFiscalYear,
+        existingTransactions: transactions,
+      }),
+    [fiscalYearStart, dateDefaultFy, selectedFiscalYear, transactions]
+  );
+
+  const isFyOverridden = selectedFiscalYear !== dateDefaultFy;
 
   // School Year info evaluated as of the selected Assessment Date
   const schoolYearInfo = useMemo(() => {
@@ -288,6 +326,7 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
         description: description.trim() || 'Fee Assessment',
         category,
         date,
+        fiscalYear: selectedFiscalYear === dateDefaultFy ? null : selectedFiscalYear,
       });
       onClose();
     } finally {
@@ -546,11 +585,11 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
           </div>
 
           {/* Assessment Fee Details */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1">
                 <DollarSign className="w-3.5 h-3.5 text-slate-400" />
-                <span>Assessment Fee Amount ($ per student)</span>
+                <span>Amount ($ / student)</span>
               </label>
               <input
                 type="number"
@@ -577,7 +616,50 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
                 className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-purple-500 shadow-2xs"
               />
             </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-700">Fiscal Year</label>
+                {isFyOverridden && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHasManualFyOverride(false);
+                      setSelectedFiscalYear(dateDefaultFy);
+                    }}
+                    className="text-[10px] font-semibold text-purple-600 hover:text-purple-700 cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+              <select
+                value={selectedFiscalYear}
+                onChange={e => {
+                  const chosen = Number(e.target.value);
+                  setSelectedFiscalYear(chosen);
+                  setHasManualFyOverride(chosen !== dateDefaultFy);
+                }}
+                aria-label="Apply Assessment to Fiscal Year"
+                className={`w-full px-3 py-2 rounded-xl border text-xs outline-none bg-white font-medium focus:ring-2 focus:ring-purple-500 shadow-2xs cursor-pointer ${
+                  isFyOverridden
+                    ? 'border-purple-300 bg-purple-50/40 text-purple-900'
+                    : 'border-slate-200 text-slate-800'
+                }`}
+              >
+                {fiscalYearOptions.map(opt => (
+                  <option key={opt.year} value={opt.year}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
+          {isFyOverridden && (
+            <p className="text-[11px] text-purple-700 -mt-2">
+              Manually applied to {formatFiscalYearLabel(selectedFiscalYear, fiscalYearStart)} (assessment date falls in {formatFiscalYearLabel(dateDefaultFy, fiscalYearStart)}).
+            </p>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <div className="sm:col-span-1">
@@ -631,6 +713,7 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
                   {selectedStudentIds.length} student{selectedStudentIds.length === 1 ? '' : 's'} × {formatCurrency(numAmount)} per student
                   {targetCohort !== 'all' && ` • Class of ${targetCohort}`}
                   {targetSection !== 'all' && ` • ${targetSection === '__unassigned__' ? 'Unassigned Section' : targetSection}`}
+                  {isFyOverridden && ` • ${formatFiscalYearLabel(selectedFiscalYear, fiscalYearStart)}`}
                 </p>
               </div>
               <div className="text-right sm:pl-4 sm:border-l sm:border-purple-200">

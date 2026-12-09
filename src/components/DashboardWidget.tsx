@@ -25,6 +25,11 @@ import {
 } from 'lucide-react';
 import { Transaction, SiteSettings, User } from '../types/ledger';
 import { formatCurrency, exportCSV, formatDate } from '../utils/formatters';
+import {
+  getEffectiveFiscalYear,
+  formatFiscalYearLabel,
+  parseFiscalYearStart,
+} from '../utils/fiscalYear';
 
 export interface DashboardWidgetProps {
   transactions: Transaction[];
@@ -123,14 +128,13 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
 
   // Compute fiscal year boundaries
   const fiscalYearsList = useMemo(() => {
-    const [mStr, dStr] = fiscalYearStart.split('-');
-    const m = parseInt(mStr, 10) || 7;
-    const d = parseInt(dStr, 10) || 1;
+    const { startMonth: m, startDay: d } = parseFiscalYearStart(fiscalYearStart);
 
-    // Scan all transactions to find span of years
-    const currentYear = new Date().getFullYear();
-    const currentMonth = new Date().getMonth() + 1;
-    const currentDay = new Date().getDate();
+    // Scan all transactions to find span of years (honoring manual fiscal year overrides)
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const currentMonth = now.getMonth() + 1;
+    const currentDay = now.getDate();
 
     let currentFyStartYear = currentYear;
     if (currentMonth < m || (currentMonth === m && currentDay < d)) {
@@ -138,22 +142,17 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
     }
 
     const yearsSet = new Set<number>();
-    yearsSet.add(currentFyStartYear);
-    yearsSet.add(currentFyStartYear - 1);
+    yearsSet.add(currentFyStartYear + 1); // Next FY
+    yearsSet.add(currentFyStartYear);     // Current FY
+    yearsSet.add(currentFyStartYear - 1); // Previous FY
     yearsSet.add(currentFyStartYear - 2);
 
     transactions.forEach(tx => {
-      if (!tx.date) return;
-      const txDate = new Date(tx.date);
-      if (isNaN(txDate.getTime())) return;
-      const y = txDate.getFullYear();
-      const mo = txDate.getMonth() + 1;
-      const day = txDate.getDate();
-      let fyY = y;
-      if (mo < m || (mo === m && day < d)) {
-        fyY--;
+      if (!tx.date && tx.fiscalYear == null) return;
+      const fyY = getEffectiveFiscalYear(tx, fiscalYearStart);
+      if (Number.isInteger(fyY)) {
+        yearsSet.add(fyY);
       }
-      yearsSet.add(fyY);
     });
 
     const sortedYears = Array.from(yearsSet).sort((a, b) => b - a);
@@ -174,25 +173,27 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
     setSelectedFyStartYear(fiscalYearsList.currentFyStartYear);
   }, [fiscalYearsList.currentFyStartYear]);
 
-  // Compute defined date range
-  const { definedRangeStart, definedRangeEnd, rangeLabel } = useMemo(() => {
+  // Compute defined date range and FY bounds
+  const { definedRangeStart, definedRangeEnd, rangeLabel, fyStart, fyEnd } = useMemo(() => {
     const { startMonth, startDay } = fiscalYearsList;
-    const fyStart = new Date(selectedFyStartYear, startMonth - 1, startDay, 0, 0, 0, 0);
-    const fyEnd = new Date(selectedFyStartYear + 1, startMonth - 1, startDay, 0, 0, 0, 0);
-    fyEnd.setMilliseconds(fyEnd.getMilliseconds() - 1);
+    const fyStartDate = new Date(selectedFyStartYear, startMonth - 1, startDay, 0, 0, 0, 0);
+    const fyEndDate = new Date(selectedFyStartYear + 1, startMonth - 1, startDay, 0, 0, 0, 0);
+    fyEndDate.setMilliseconds(fyEndDate.getMilliseconds() - 1);
 
     if (rangePreset === 'ytd') {
       const now = new Date();
       const effectiveEnd =
-        now.getTime() > fyEnd.getTime()
-          ? fyEnd
-          : now.getTime() < fyStart.getTime()
-          ? fyStart
+        now.getTime() > fyEndDate.getTime()
+          ? fyEndDate
+          : now.getTime() < fyStartDate.getTime()
+          ? fyStartDate
           : now;
       return {
-        definedRangeStart: fyStart,
+        definedRangeStart: fyStartDate,
         definedRangeEnd: effectiveEnd,
         rangeLabel: 'Year to Date (YTD)',
+        fyStart: fyStartDate,
+        fyEnd: fyEndDate,
       };
     }
 
@@ -200,9 +201,11 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
       const q1End = new Date(selectedFyStartYear, startMonth - 1 + 3, startDay, 0, 0, 0, 0);
       q1End.setMilliseconds(q1End.getMilliseconds() - 1);
       return {
-        definedRangeStart: fyStart,
+        definedRangeStart: fyStartDate,
         definedRangeEnd: q1End,
         rangeLabel: 'Q1',
+        fyStart: fyStartDate,
+        fyEnd: fyEndDate,
       };
     }
 
@@ -214,6 +217,8 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
         definedRangeStart: q2Start,
         definedRangeEnd: q2End,
         rangeLabel: 'Q2',
+        fyStart: fyStartDate,
+        fyEnd: fyEndDate,
       };
     }
 
@@ -225,6 +230,8 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
         definedRangeStart: q3Start,
         definedRangeEnd: q3End,
         rangeLabel: 'Q3',
+        fyStart: fyStartDate,
+        fyEnd: fyEndDate,
       };
     }
 
@@ -232,40 +239,78 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
       const q4Start = new Date(selectedFyStartYear, startMonth - 1 + 9, startDay, 0, 0, 0, 0);
       return {
         definedRangeStart: q4Start,
-        definedRangeEnd: fyEnd,
+        definedRangeEnd: fyEndDate,
         rangeLabel: 'Q4',
+        fyStart: fyStartDate,
+        fyEnd: fyEndDate,
       };
     }
 
     if (rangePreset === 'custom') {
-      const cStart = customStartDate ? new Date(customStartDate + 'T00:00:00') : fyStart;
-      const cEnd = customEndDate ? new Date(customEndDate + 'T23:59:59.999') : fyEnd;
+      const cStart = customStartDate ? new Date(customStartDate + 'T00:00:00') : fyStartDate;
+      const cEnd = customEndDate ? new Date(customEndDate + 'T23:59:59.999') : fyEndDate;
       return {
-        definedRangeStart: isNaN(cStart.getTime()) ? fyStart : cStart,
-        definedRangeEnd: isNaN(cEnd.getTime()) ? fyEnd : cEnd,
+        definedRangeStart: isNaN(cStart.getTime()) ? fyStartDate : cStart,
+        definedRangeEnd: isNaN(cEnd.getTime()) ? fyEndDate : cEnd,
         rangeLabel: 'Custom Range',
+        fyStart: fyStartDate,
+        fyEnd: fyEndDate,
       };
     }
 
     return {
-      definedRangeStart: fyStart,
-      definedRangeEnd: fyEnd,
+      definedRangeStart: fyStartDate,
+      definedRangeEnd: fyEndDate,
       rangeLabel: 'Full Fiscal Year',
+      fyStart: fyStartDate,
+      fyEnd: fyEndDate,
     };
   }, [fiscalYearsList, selectedFyStartYear, rangePreset, customStartDate, customEndDate]);
 
-  // Master Account Credits within defined range
-  const masterCreditsInRange = useMemo(() => {
-    return scopedTransactions.filter(t => {
-      if (t.userId !== 'system_master_account') return false;
-      if (t.type !== 'credit') return false;
+  // Helper: determine whether a transaction belongs in the active Fiscal Year / Range filter.
+  // For FY-scoped presets (Full FY, YTD, Q1-Q4), manual tx.fiscalYear overrides take precedence over tx.date:
+  //   - Transactions assigned to another FY are excluded even if their calendar date falls in this FY.
+  //   - Transactions assigned to this FY whose calendar date precedes/follows the FY boundaries
+  //     are clamped to Month 1 (Q1) or Month 12 (Q4) so monthly bars always reconcile 100% with totals.
+  // For 'custom' date range, filtering is strictly by calendar transaction date.
+  const isTxInSelectedRange = React.useCallback(
+    (t: Transaction): boolean => {
       if (!t.date) return false;
       const txDate = new Date(t.date);
       if (isNaN(txDate.getTime())) return false;
       const txTime = txDate.getTime();
-      return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
-    });
-  }, [scopedTransactions, definedRangeStart, definedRangeEnd]);
+
+      if (rangePreset === 'custom') {
+        return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
+      }
+
+      const effectiveFy = getEffectiveFiscalYear(t, fiscalYearStart);
+      if (effectiveFy !== selectedFyStartYear) {
+        return false;
+      }
+
+      if (rangePreset === 'full') {
+        return true;
+      }
+
+      const clampedTime =
+        txTime < fyStart.getTime()
+          ? fyStart.getTime()
+          : txTime > fyEnd.getTime()
+          ? fyEnd.getTime()
+          : txTime;
+
+      return clampedTime >= definedRangeStart.getTime() && clampedTime <= definedRangeEnd.getTime();
+    },
+    [rangePreset, definedRangeStart, definedRangeEnd, fiscalYearStart, selectedFyStartYear, fyStart, fyEnd]
+  );
+
+  // Master Account Credits within defined range
+  const masterCreditsInRange = useMemo(() => {
+    return scopedTransactions.filter(
+      t => t.userId === 'system_master_account' && t.type === 'credit' && isTxInSelectedRange(t)
+    );
+  }, [scopedTransactions, isTxInSelectedRange]);
 
   const masterCreditsTotal = useMemo(() => {
     return masterCreditsInRange.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
@@ -274,16 +319,10 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
 
   // Master Account Debits within defined range
   const masterDebitsInRange = useMemo(() => {
-    return scopedTransactions.filter(t => {
-      if (t.userId !== 'system_master_account') return false;
-      if (t.type !== 'debit') return false;
-      if (!t.date) return false;
-      const txDate = new Date(t.date);
-      if (isNaN(txDate.getTime())) return false;
-      const txTime = txDate.getTime();
-      return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
-    });
-  }, [scopedTransactions, definedRangeStart, definedRangeEnd]);
+    return scopedTransactions.filter(
+      t => t.userId === 'system_master_account' && t.type === 'debit' && isTxInSelectedRange(t)
+    );
+  }, [scopedTransactions, isTxInSelectedRange]);
 
   const masterDebitsTotal = useMemo(() => {
     return masterDebitsInRange.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
@@ -292,16 +331,10 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
 
   // Student Account Credits within defined range
   const studentCreditsInRange = useMemo(() => {
-    return scopedTransactions.filter(t => {
-      if (t.userId === 'system_master_account') return false;
-      if (t.type !== 'credit') return false;
-      if (!t.date) return false;
-      const txDate = new Date(t.date);
-      if (isNaN(txDate.getTime())) return false;
-      const txTime = txDate.getTime();
-      return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
-    });
-  }, [scopedTransactions, definedRangeStart, definedRangeEnd]);
+    return scopedTransactions.filter(
+      t => t.userId !== 'system_master_account' && t.type === 'credit' && isTxInSelectedRange(t)
+    );
+  }, [scopedTransactions, isTxInSelectedRange]);
 
   const studentCreditsTotal = useMemo(() => {
     return studentCreditsInRange.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
@@ -310,16 +343,10 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
 
   // Student Account Debits within defined range
   const studentDebitsInRange = useMemo(() => {
-    return scopedTransactions.filter(t => {
-      if (t.userId === 'system_master_account') return false;
-      if (t.type !== 'debit') return false;
-      if (!t.date) return false;
-      const txDate = new Date(t.date);
-      if (isNaN(txDate.getTime())) return false;
-      const txTime = txDate.getTime();
-      return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
-    });
-  }, [scopedTransactions, definedRangeStart, definedRangeEnd]);
+    return scopedTransactions.filter(
+      t => t.userId !== 'system_master_account' && t.type === 'debit' && isTxInSelectedRange(t)
+    );
+  }, [scopedTransactions, isTxInSelectedRange]);
 
   const studentDebitsTotal = useMemo(() => {
     return studentDebitsInRange.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
@@ -335,13 +362,9 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
       if (accountScope === 'master' && t.userId !== 'system_master_account') {
         return false;
       }
-      if (!t.date) return false;
-      const txDate = new Date(t.date);
-      if (isNaN(txDate.getTime())) return false;
-      const txTime = txDate.getTime();
-      return txTime >= definedRangeStart.getTime() && txTime <= definedRangeEnd.getTime();
+      return isTxInSelectedRange(t);
     });
-  }, [scopedTransactions, accountScope, definedRangeStart, definedRangeEnd]);
+  }, [scopedTransactions, accountScope, isTxInSelectedRange]);
 
   // Compute the 12 months data points for the selected fiscal year
   const chartData = useMemo(() => {
@@ -401,17 +424,24 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
     const pointMap = new Map<string, MonthlyDataPoint>();
     points.forEach(p => pointMap.set(p.key, p));
 
-    // Aggregate transactions
+    // Aggregate transactions (clamping manual FY overrides outside calendar bounds to first/last month)
     filteredTxs.forEach(tx => {
       if (!tx.date) return;
       const d = new Date(tx.date);
       if (isNaN(d.getTime())) return;
 
-      const txYear = d.getFullYear();
-      const txMonth = d.getMonth() + 1;
-      const key = `${txYear}-${String(txMonth).padStart(2, '0')}`;
+      let point: MonthlyDataPoint | undefined;
+      if (rangePreset !== 'custom' && d.getTime() < fyStart.getTime()) {
+        point = points[0];
+      } else if (rangePreset !== 'custom' && d.getTime() > fyEnd.getTime()) {
+        point = points[points.length - 1];
+      } else {
+        const txYear = d.getFullYear();
+        const txMonth = d.getMonth() + 1;
+        const key = `${txYear}-${String(txMonth).padStart(2, '0')}`;
+        point = pointMap.get(key);
+      }
 
-      const point = pointMap.get(key);
       if (point) {
         const amt = Number(tx.amount) || 0;
         if (tx.type === 'credit') {
@@ -433,7 +463,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
       debits: Math.round(p.debits * 100) / 100,
       net: Math.round(p.net * 100) / 100,
     }));
-  }, [filteredTxs, selectedFyStartYear, fiscalYearsList]);
+  }, [filteredTxs, selectedFyStartYear, fiscalYearsList, rangePreset, fyStart, fyEnd]);
 
   // Overall FY summary stats: Total Credits reflects Master Account credits when mirroring is active or scope is 'master', otherwise Student credits
   const summaryTotals = useMemo(() => {
@@ -579,6 +609,7 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
   };
 
   const isCurrentFY = selectedFyStartYear === fiscalYearsList.currentFyStartYear;
+  const isNextFY = selectedFyStartYear === fiscalYearsList.currentFyStartYear + 1;
   const masterAccountName = siteSettings?.masterAccountName || 'Master Account';
 
   return (
@@ -601,11 +632,13 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
                   className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
                     isCurrentFY
                       ? 'bg-blue-100 text-blue-700 border border-blue-200'
+                      : isNextFY
+                      ? 'bg-indigo-100 text-indigo-700 border border-indigo-200'
                       : 'bg-slate-100 text-slate-600 border border-slate-200'
                   }`}
                 >
-                  FY {selectedFyStartYear}–{selectedFyStartYear + 1}
-                  {isCurrentFY ? ' (Current)' : ''}
+                  {formatFiscalYearLabel(selectedFyStartYear, fiscalYearStart)}
+                  {isCurrentFY ? ' (Current)' : isNextFY ? ' (Next)' : ''}
                 </span>
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
                   {rangeLabel}
@@ -645,7 +678,12 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({
             >
               {fiscalYearsList.sortedYears.map(year => (
                 <option key={year} value={year}>
-                  FY {year}–{year + 1} {year === fiscalYearsList.currentFyStartYear ? '• Current' : ''}
+                  {formatFiscalYearLabel(year, fiscalYearStart)}
+                  {year === fiscalYearsList.currentFyStartYear
+                    ? ' • Current'
+                    : year === fiscalYearsList.currentFyStartYear + 1
+                    ? ' • Next'
+                    : ''}
                 </option>
               ))}
             </select>

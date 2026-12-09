@@ -19,7 +19,10 @@ import {
   cancelPendingEmails,
   EMAIL_RATE_LIMIT_MAX_PER_MINUTE,
 } from './emailQueue';
-import { generateNaturalLanguageReport } from './nlReport';
+import {
+  generateNaturalLanguageReport,
+  isNaturalLanguageReportingAvailable,
+} from './nlReport';
 
 const router = Router();
 
@@ -519,6 +522,7 @@ router.get('/data', async (_req: Request, res: Response) => {
         type, 
         amount, 
         date, 
+        fiscal_year as fiscalYear,
         description, 
         category, 
         entity, 
@@ -587,6 +591,17 @@ function shouldMirrorToMaster(db: any): boolean {
   return mirrorSetting ? mirrorSetting.value === '1' : true;
 }
 
+function parseOptionalFiscalYear(val: unknown): { valid: boolean; value: number | null } {
+  if (val === undefined || val === null || val === '') {
+    return { valid: true, value: null };
+  }
+  const num = typeof val === 'number' ? val : Number(String(val).trim());
+  if (!Number.isInteger(num) || num < 1990 || num > 2150) {
+    return { valid: false, value: null };
+  }
+  return { valid: true, value: num };
+}
+
 router.post('/transactions', async (req: Request, res: Response) => {
   try {
     const {
@@ -595,6 +610,7 @@ router.post('/transactions', async (req: Request, res: Response) => {
       type,
       amount,
       date,
+      fiscalYear,
       description,
       category,
       entity,
@@ -605,6 +621,11 @@ router.post('/transactions', async (req: Request, res: Response) => {
     const numAmount = parseFloat(amount);
     if (!userId || !type || isNaN(numAmount) || numAmount <= 0) {
       return res.status(400).json({ status: 'error', message: 'Invalid transaction parameters' });
+    }
+
+    const parsedFy = parseOptionalFiscalYear(fiscalYear);
+    if (!parsedFy.valid) {
+      return res.status(400).json({ status: 'error', message: 'Invalid fiscal year value' });
     }
 
     const db = await getDb();
@@ -635,8 +656,8 @@ router.post('/transactions', async (req: Request, res: Response) => {
     try {
       db.run(
         `INSERT INTO transactions 
-         (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+         (id, user_id, student_id, type, amount, date, fiscal_year, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
         [
           txId,
           userId,
@@ -644,6 +665,7 @@ router.post('/transactions', async (req: Request, res: Response) => {
           type,
           numAmount,
           txDate,
+          parsedFy.value,
           description || 'Transaction',
           category || (type === 'credit' ? 'Payment' : 'General'),
           entity || null,
@@ -665,13 +687,14 @@ router.post('/transactions', async (req: Request, res: Response) => {
 
         db.run(
           `INSERT INTO transactions 
-           (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
-           VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, 'Fees', ?, NULL, ?, ?, ?, ?)`,
+           (id, user_id, student_id, type, amount, date, fiscal_year, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+           VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, ?, 'Fees', ?, NULL, ?, ?, ?, ?)`,
           [
             masterTxId,
             studentId || null,
             numAmount,
             txDate,
+            parsedFy.value,
             masterDesc,
             studentName,
             txId,
@@ -682,7 +705,8 @@ router.post('/transactions', async (req: Request, res: Response) => {
         );
       }
 
-      addAuditLog(db, 'ADD_TRANSACTION', actor, null, `Created ${type} of $${numAmount} for user ${userId}`);
+      const fyNote = parsedFy.value !== null ? ` [FY ${parsedFy.value}-${parsedFy.value + 1}]` : '';
+      addAuditLog(db, 'ADD_TRANSACTION', actor, null, `Created ${type} of $${numAmount} for user ${userId}${fyNote}`);
       db.run('COMMIT;');
       persistDb();
 
@@ -913,6 +937,7 @@ router.put('/transactions/:id', async (req: Request, res: Response) => {
       amount,
       studentId,
       date,
+      fiscalYear,
       description,
       category,
       entity,
@@ -929,6 +954,15 @@ router.put('/transactions/:id', async (req: Request, res: Response) => {
     const numAmount = parseFloat(amount);
     if (isNaN(numAmount) || numAmount <= 0) {
       return res.status(400).json({ status: 'error', message: 'Invalid transaction amount' });
+    }
+
+    let nextFiscalYear: number | null = existing.fiscal_year ?? null;
+    if (fiscalYear !== undefined) {
+      const parsedFy = parseOptionalFiscalYear(fiscalYear);
+      if (!parsedFy.valid) {
+        return res.status(400).json({ status: 'error', message: 'Invalid fiscal year value' });
+      }
+      nextFiscalYear = parsedFy.value;
     }
 
     if (existing.user_id !== 'system_master_account') {
@@ -961,6 +995,7 @@ router.put('/transactions/:id', async (req: Request, res: Response) => {
           amount = ?, 
           student_id = ?, 
           date = ?, 
+          fiscal_year = ?,
           description = ?, 
           category = ?, 
           entity = ?, 
@@ -974,6 +1009,7 @@ router.put('/transactions/:id', async (req: Request, res: Response) => {
           numAmount,
           existing.user_id === 'system_master_account' ? null : (studentId || null),
           date ? new Date(date).toISOString() : existing.date,
+          nextFiscalYear,
           description,
           category || existing.category,
           entity !== undefined ? entity : existing.entity,
@@ -999,6 +1035,7 @@ router.put('/transactions/:id', async (req: Request, res: Response) => {
               student_id = ?,
               entity = ?,
               date = ?, 
+              fiscal_year = ?,
               description = ?, 
               last_modified_by = ?, 
               last_modified_at = ?
@@ -1008,6 +1045,7 @@ router.put('/transactions/:id', async (req: Request, res: Response) => {
               studentId || null,
               studentName,
               date ? new Date(date).toISOString() : mirrored.date,
+              nextFiscalYear,
               masterDesc,
               actor,
               now,
@@ -1075,11 +1113,16 @@ router.delete('/transactions/:id', async (req: Request, res: Response) => {
 // Batch transactions
 router.post('/transactions/batch', async (req: Request, res: Response) => {
   try {
-    const { targets, type, amount, description, category, authorName } = req.body;
+    const { targets, type, amount, fiscalYear, description, category, authorName } = req.body;
     // targets = array of { userId, studentId }
     const numAmount = parseFloat(amount);
     if (!Array.isArray(targets) || targets.length === 0 || isNaN(numAmount) || numAmount <= 0) {
       return res.status(400).json({ status: 'error', message: 'Invalid batch targets or amount' });
+    }
+
+    const parsedFy = parseOptionalFiscalYear(fiscalYear);
+    if (!parsedFy.valid) {
+      return res.status(400).json({ status: 'error', message: 'Invalid fiscal year value' });
     }
 
     const db = await getDb();
@@ -1117,8 +1160,8 @@ router.post('/transactions/batch', async (req: Request, res: Response) => {
         const txId = `tx_batch_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`;
         db.run(
           `INSERT INTO transactions 
-           (id, user_id, student_id, type, amount, date, description, category, created_by, last_modified_by, last_modified_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, user_id, student_id, type, amount, date, fiscal_year, description, category, created_by, last_modified_by, last_modified_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             txId,
             t.userId,
@@ -1126,6 +1169,7 @@ router.post('/transactions/batch', async (req: Request, res: Response) => {
             type,
             numAmount,
             now,
+            parsedFy.value,
             `${description} (Batch)`,
             category || (type === 'credit' ? 'Payment' : 'General'),
             actor,
@@ -1141,13 +1185,14 @@ router.post('/transactions/batch', async (req: Request, res: Response) => {
           const masterDesc = `${description} from ${studentName}`;
           db.run(
             `INSERT INTO transactions 
-             (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
-             VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, 'Fees', ?, NULL, ?, ?, ?, ?)`,
+             (id, user_id, student_id, type, amount, date, fiscal_year, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+             VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, ?, 'Fees', ?, NULL, ?, ?, ?, ?)`,
             [
               masterTxId,
               t.studentId || null,
               numAmount,
               now,
+              parsedFy.value,
               masterDesc,
               studentName,
               txId,
@@ -1159,7 +1204,8 @@ router.post('/transactions/batch', async (req: Request, res: Response) => {
         }
       }
 
-      addAuditLog(db, 'BATCH_TRANSACTIONS', actor, null, `Applied batch ${type} of $${numAmount} to ${targets.length} targets`);
+      const fyNote = parsedFy.value !== null ? ` [FY ${parsedFy.value}-${parsedFy.value + 1}]` : '';
+      addAuditLog(db, 'BATCH_TRANSACTIONS', actor, null, `Applied batch ${type} of $${numAmount} to ${targets.length} targets${fyNote}`);
       db.run('COMMIT;');
       persistDb();
 
@@ -1185,12 +1231,18 @@ router.post('/transactions/assess-fees', async (req: Request, res: Response) => 
       description,
       category,
       date,
+      fiscalYear,
       authorName,
     } = req.body;
 
     const numAmount = parseFloat(amount);
     if (isNaN(numAmount) || numAmount <= 0) {
       return res.status(400).json({ status: 'error', message: 'Valid fee amount required' });
+    }
+
+    const parsedFy = parseOptionalFiscalYear(fiscalYear);
+    if (!parsedFy.valid) {
+      return res.status(400).json({ status: 'error', message: 'Invalid fiscal year value' });
     }
 
     const db = await getDb();
@@ -1249,14 +1301,15 @@ router.post('/transactions/assess-fees', async (req: Request, res: Response) => 
         const txId = `tx_fee_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
         db.run(
           `INSERT INTO transactions 
-           (id, user_id, student_id, type, amount, date, description, category, created_by, last_modified_by, last_modified_at)
-           VALUES (?, ?, ?, 'debit', ?, ?, ?, ?, ?, ?, ?)`,
+           (id, user_id, student_id, type, amount, date, fiscal_year, description, category, created_by, last_modified_by, last_modified_at)
+           VALUES (?, ?, ?, 'debit', ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             txId,
             s.user_id,
             s.id,
             numAmount,
             txDate,
+            parsedFy.value,
             description || `Assessed Fee`,
             txCategory,
             actor,
@@ -1270,6 +1323,7 @@ router.post('/transactions/assess-fees', async (req: Request, res: Response) => 
       if (targetCohort && targetCohort !== 'all') scopeDetails.push(`Class of ${targetCohort}`);
       if (targetSection && targetSection !== 'all') scopeDetails.push(`Section: ${targetSection}`);
       if (targetLevel && targetLevel !== 'Both' && targetLevel !== 'all') scopeDetails.push(targetLevel);
+      if (parsedFy.value !== null) scopeDetails.push(`FY ${parsedFy.value}-${parsedFy.value + 1}`);
 
       const scopeStr = scopeDetails.length > 0 ? ` [${scopeDetails.join(' • ')}]` : '';
       addAuditLog(
@@ -3110,6 +3164,13 @@ router.post('/backup/upload-restore', uploadBackup.single('backupFile'), async (
 // ==========================================
 // NATURAL-LANGUAGE REPORT GENERATOR (SERVER-SIDE GEMINI)
 // ==========================================
+
+router.get('/reports/nl-status', (_req: Request, res: Response) => {
+  return res.json({
+    status: 'success',
+    available: isNaturalLanguageReportingAvailable(),
+  });
+});
 
 router.post('/reports/nl-query', async (req: Request, res: Response) => {
   try {

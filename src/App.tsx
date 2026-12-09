@@ -626,6 +626,7 @@ export default function App() {
       amount: tx.amount,
       studentId: tx.studentId,
       date: tx.date,
+      fiscalYear: tx.fiscalYear ?? null,
       description: tx.description,
       category: newCat,
       entity: tx.entity,
@@ -772,6 +773,7 @@ export default function App() {
               users={users}
               transactions={transactions}
               grandTotal={grandTotal}
+              fiscalYearStart={siteSettings.fiscalYearStart}
               onOpenModal={(type, uid) => {
                 if (type === 'globalTransaction') setTxModal({ isOpen: true, type: 'global', userId: uid, studentId: null, editingTx: null });
                 else if (type === 'assessFees') setAssessModalOpen(true);
@@ -944,6 +946,7 @@ export default function App() {
           studentId={txModal.studentId}
           editingTransaction={txModal.editingTx}
           users={users}
+          transactions={transactions}
           creditCategories={creditCategories}
           debitCategories={debitCategories}
           siteSettings={siteSettings}
@@ -970,6 +973,7 @@ export default function App() {
           initialUserIds={batchModal.initialUserIds}
           initialTargets={batchModal.initialTargets}
           users={users}
+          transactions={transactions}
           siteSettings={siteSettings}
           onClose={() => setBatchModal(prev => ({ ...prev, isOpen: false }))}
           onSubmit={handleBatchTransactionsSubmit}
@@ -980,6 +984,7 @@ export default function App() {
         <AssessFeesModal
           isOpen={assessModalOpen}
           users={users}
+          transactions={transactions}
           siteSettings={siteSettings}
           categories={debitCategories}
           onClose={() => setAssessModalOpen(false)}
