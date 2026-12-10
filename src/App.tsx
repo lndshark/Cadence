@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { User, Transaction, SiteSettings } from './types/ledger';
 import { DEFAULT_LOGO_URL, DEFAULT_LOGO_DATA_URL } from './constants/logo';
 import {
@@ -24,6 +24,12 @@ import {
   apiImportTransactions,
 } from './services/api';
 import { Navigation } from './components/Navigation';
+import {
+  PageBreadcrumbs,
+  NavEntry,
+  getHomeEntry,
+  isSameNavEntry,
+} from './components/PageBreadcrumbs';
 import { AdminDashboard } from './components/AdminDashboard';
 import { MasterLedger } from './components/MasterLedger';
 import { StudentDirectory } from './components/StudentDirectory';
@@ -76,9 +82,73 @@ export default function App() {
 
   const [activeUser, setActiveUser] = useState<User | null>(null);
   const [mustChangePasswordUser, setMustChangePasswordUser] = useState<User | null>(null);
-  const [currentView, setCurrentView] = useState<string>('admin');
-  const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  const [navHistory, setNavHistory] = useState<NavEntry[]>([{ view: 'admin', userId: null }]);
   const [directoryNegativeOnly, setDirectoryNegativeOnly] = useState(false);
+  const mainRef = useRef<HTMLElement | null>(null);
+
+  const currentNavEntry: NavEntry = navHistory[navHistory.length - 1] || { view: 'admin', userId: null };
+  const previousNavEntry: NavEntry | null =
+    navHistory.length > 1 ? navHistory[navHistory.length - 2] : null;
+  const currentView = currentNavEntry.view;
+  const selectedUserId = currentNavEntry.userId ?? null;
+
+  const navigateTo = useCallback(
+    (view: string, options?: { userId?: string | null; resetHistory?: boolean }) => {
+      const nextEntry: NavEntry = {
+        view,
+        userId: view === 'user' ? (options?.userId ?? null) : null,
+      };
+      setNavHistory(prev => {
+        if (options?.resetHistory || prev.length === 0) {
+          return [nextEntry];
+        }
+        const top = prev[prev.length - 1];
+        const activeId = activeUser?.id || '';
+        if (isSameNavEntry(top, nextEntry, activeId)) {
+          return prev;
+        }
+        const updated = [...prev, nextEntry];
+        return updated.length > 30 ? updated.slice(updated.length - 30) : updated;
+      });
+    },
+    [activeUser?.id]
+  );
+
+  const navigateBack = useCallback(() => {
+    setNavHistory(prev => {
+      if (prev.length > 1) {
+        return prev.slice(0, -1);
+      }
+      if (!activeUser) return prev;
+      const home = getHomeEntry(activeUser);
+      const top = prev[0];
+      if (!top || !isSameNavEntry(top, home, activeUser.id)) {
+        return [home];
+      }
+      return prev;
+    });
+  }, [activeUser]);
+
+  const navigateToBreadcrumb = useCallback(
+    (target: NavEntry) => {
+      if (!activeUser) return;
+      setNavHistory(prev => {
+        // If target already exists earlier in the history stack, unwind cleanly to avoid back-button loops
+        for (let i = prev.length - 2; i >= 0; i--) {
+          if (isSameNavEntry(prev[i], target, activeUser.id)) {
+            return prev.slice(0, i + 1);
+          }
+        }
+        const top = prev[prev.length - 1];
+        if (top && isSameNavEntry(top, target, activeUser.id)) {
+          return prev;
+        }
+        const updated = [...prev, target];
+        return updated.length > 30 ? updated.slice(updated.length - 30) : updated;
+      });
+    },
+    [activeUser]
+  );
 
   // Notifications & confirmation
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -203,6 +273,32 @@ export default function App() {
     return false;
   }, [users]);
 
+  // Scroll main content back to top when navigating between pages
+  useEffect(() => {
+    if (mainRef.current) {
+      mainRef.current.scrollTo({ top: 0 });
+    }
+  }, [currentView, selectedUserId]);
+
+  // Keyboard shortcut: Alt + Left Arrow triggers consistent Back navigation
+  useEffect(() => {
+    if (!activeUser) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.key !== 'ArrowLeft') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.isContentEditable) {
+        return;
+      }
+      if (txModal.isOpen || userModal.isOpen || batchModal.isOpen || assessModalOpen || viewTxModalId || confirmProps) {
+        return;
+      }
+      e.preventDefault();
+      navigateBack();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeUser, navigateBack, txModal.isOpen, userModal.isOpen, batchModal.isOpen, assessModalOpen, viewTxModalId, confirmProps]);
+
   // Handle Login
   const handleLogin = async (email: string, pass: string) => {
     const user = await apiLogin(email, pass);
@@ -210,12 +306,7 @@ export default function App() {
       setMustChangePasswordUser(user);
     } else {
       setActiveUser(user);
-      if (user.isAdmin) {
-        setCurrentView('admin');
-      } else {
-        setCurrentView('user');
-        setSelectedUserId(user.id);
-      }
+      setNavHistory([getHomeEntry(user)]);
       showToast(`Welcome back, ${user.name}!`);
     }
   };
@@ -227,16 +318,14 @@ export default function App() {
     const user = refreshed.users.find(u => u.id === userId);
     if (user) {
       setActiveUser(user);
-      setCurrentView(user.isAdmin ? 'admin' : 'user');
-      setSelectedUserId(user.id);
+      setNavHistory([getHomeEntry(user)]);
     }
     showToast('Password updated successfully. Account unlocked.');
   };
 
   const handleLogout = () => {
     setActiveUser(null);
-    setCurrentView('admin');
-    setSelectedUserId(null);
+    setNavHistory([{ view: 'admin', userId: null }]);
     setMustChangePasswordUser(null);
     showToast('Signed out successfully.', 'info');
   };
@@ -371,9 +460,10 @@ export default function App() {
           await apiDeleteUser(userId);
           await loadData();
           showToast(isMirroringOn ? 'User account deleted. Master account revenue preserved.' : 'User account deleted.');
-          if (currentView === 'user' && selectedUserId === userId) {
-            setCurrentView('admin');
-          }
+          setNavHistory(prev => {
+            const filtered = prev.filter(entry => !(entry.view === 'user' && entry.userId === userId));
+            return filtered.length > 0 ? filtered : [{ view: 'admin', userId: null }];
+          });
         } catch (err: any) {
           showToast(err.message, 'error');
         }
@@ -675,8 +765,8 @@ export default function App() {
           <Navigation
             currentView={currentView}
             setCurrentView={v => {
-              setCurrentView(v);
-              if (v === 'user') setSelectedUserId(activeUser.id);
+              if (v === 'directory') setDirectoryNegativeOnly(false);
+              navigateTo(v, { userId: v === 'user' ? activeUser.id : null });
             }}
             activeUser={activeUser}
             siteSettings={siteSettings}
@@ -684,8 +774,20 @@ export default function App() {
           />
 
           {/* Main View Area */}
-          <main className="flex-1 overflow-x-hidden md:h-screen md:overflow-y-auto">
+          <main ref={mainRef} className="flex-1 overflow-x-hidden md:h-screen md:overflow-y-auto">
             <div className="max-w-7xl mx-auto p-4 md:p-8">
+              <PageBreadcrumbs
+                currentEntry={currentNavEntry}
+                previousEntry={previousNavEntry}
+                activeUser={activeUser}
+                users={users}
+                siteSettings={siteSettings}
+                onBack={navigateBack}
+                onNavigateCrumb={target => {
+                  if (target.view === 'directory') setDirectoryNegativeOnly(false);
+                  navigateToBreadcrumb(target);
+                }}
+              />
           {currentView === 'admin' && activeUser.isAdmin && (
             <AdminDashboard
               users={users}
@@ -700,11 +802,8 @@ export default function App() {
                 else if (type === 'assessFees') setAssessModalOpen(true);
                 else if (type === 'batchTransaction') setBatchModal({ isOpen: true });
               }}
-              onNavigateToUser={uid => {
-                setSelectedUserId(uid);
-                setCurrentView('user');
-              }}
-              onNavigateToView={setCurrentView}
+              onNavigateToUser={uid => navigateTo('user', { userId: uid })}
+              onNavigateToView={v => navigateTo(v)}
               onFilterDirectory={negOnly => setDirectoryNegativeOnly(negOnly)}
               onSendRemindersAll={handleRemindAllNegative}
               onViewTransaction={setViewTxModalId}
@@ -739,7 +838,7 @@ export default function App() {
               transactions={transactions}
               siteSettings={siteSettings}
               initialNegativeOnly={directoryNegativeOnly}
-              onNavigateToSettings={() => setCurrentView('settings')}
+              onNavigateToSettings={() => navigateTo('settings')}
               onOpenModal={(type, uid, sid) => {
                 if (type === 'newUser') setUserModal({ isOpen: true, type: 'newUser' });
                 else if (type === 'credit') setTxModal({ isOpen: true, type: 'credit', userId: uid, studentId: sid, editingTx: null });
@@ -749,10 +848,7 @@ export default function App() {
                   setUserModal({ isOpen: true, type: 'editUser', user: u });
                 }
               }}
-              onNavigateToUser={uid => {
-                setSelectedUserId(uid);
-                setCurrentView('user');
-              }}
+              onNavigateToUser={uid => navigateTo('user', { userId: uid })}
               onDeleteUser={handleDeleteUser}
               onDeleteStudent={handleDeleteStudent}
               onBatchCredit={targets =>
@@ -779,10 +875,7 @@ export default function App() {
                 else if (type === 'assessFees') setAssessModalOpen(true);
                 else if (type === 'batchTransaction') setBatchModal({ isOpen: true });
               }}
-              onNavigateToUser={uid => {
-                setSelectedUserId(uid);
-                setCurrentView('user');
-              }}
+              onNavigateToUser={uid => navigateTo('user', { userId: uid })}
               onEditTransaction={handleStartEditTransaction}
               onDeleteTransaction={handleDeleteTransaction}
               onBatchDeleteTransactions={handleBatchDeleteTransactions}
@@ -796,8 +889,7 @@ export default function App() {
               transactions={transactions}
               activeUser={activeUser}
               siteSettings={siteSettings}
-              onNavigateToSettings={() => setCurrentView('settings')}
-              onBackToAdmin={activeUser.isAdmin ? () => setCurrentView('admin') : undefined}
+              onNavigateToSettings={() => navigateTo('settings')}
               onOpenModal={(type, uid, sid) => {
                 if (type === 'credit') setTxModal({ isOpen: true, type: 'credit', userId: uid, studentId: sid, editingTx: null });
                 else if (type === 'debit') setTxModal({ isOpen: true, type: 'debit', userId: uid, studentId: sid, editingTx: null });
@@ -900,10 +992,7 @@ export default function App() {
               onAddCategory={handleAddCategory}
               onDeleteCategory={handleDeleteCategory}
               onCloseoutSeniorClass={handleSeniorCloseout}
-              onNavigateToUser={uid => {
-                setSelectedUserId(uid);
-                setCurrentView('user');
-              }}
+              onNavigateToUser={uid => navigateTo('user', { userId: uid })}
               onWriteOffSenior={handleWriteOffSenior}
               onBatchWriteOffSeniors={handleBatchWriteOffSeniors}
               activeUser={activeUser}
