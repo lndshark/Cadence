@@ -35,6 +35,7 @@ import {
   FileSpreadsheet,
   Calendar,
   UserX,
+  Scale,
 } from 'lucide-react';
 import { User, Student, Transaction, SiteSettings } from '../types/ledger';
 import { formatCurrency, exportCSV, parseCSV } from '../utils/formatters';
@@ -50,6 +51,7 @@ import {
   EmailQueueStatusResponse,
 } from '../services/api';
 import { BackupRestoreManager } from './BackupRestoreManager';
+import { BalanceReconciliation } from './BalanceReconciliation';
 import { TransactionCsvImportModal } from './modals/TransactionCsvImportModal';
 import { getSchoolYearInfo, getCohortGradYears, getStudentSchoolLevel } from '../utils/schoolYear';
 
@@ -113,7 +115,33 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   onReloadData,
   onShowToast,
 }) => {
-  const [activeTab, setActiveTab] = useState<'email' | 'data' | 'categories' | 'admins' | 'inactiveStudents'>('email');
+  type AdminToolsTab = 'email' | 'data' | 'reconcile' | 'categories' | 'admins' | 'inactiveStudents';
+  const [activeTab, setActiveTabState] = useState<AdminToolsTab>(() => {
+    try {
+      const saved = sessionStorage.getItem('ledger_admin_tools_tab');
+      if (
+        saved === 'email' ||
+        saved === 'data' ||
+        saved === 'reconcile' ||
+        saved === 'categories' ||
+        saved === 'admins' ||
+        saved === 'inactiveStudents'
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'email';
+  });
+  const setActiveTab = (tab: AdminToolsTab) => {
+    setActiveTabState(tab);
+    try {
+      sessionStorage.setItem('ledger_admin_tools_tab', tab);
+    } catch {
+      // ignore storage errors
+    }
+  };
   const [showTxImportModal, setShowTxImportModal] = useState(false);
   const [txImportInitialFile, setTxImportInitialFile] = useState<File | null>(null);
 
@@ -1189,6 +1217,17 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
             Data & Closeout
           </button>
           <button
+            onClick={() => setActiveTab('reconcile')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'reconcile'
+                ? 'bg-white text-slate-800 shadow-sm'
+                : 'text-slate-600 hover:text-slate-800'
+            }`}
+          >
+            <Scale className="w-3.5 h-3.5 text-blue-600" />
+            <span>Reconcile Balances</span>
+          </button>
+          <button
             onClick={() => setActiveTab('categories')}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
               activeTab === 'categories'
@@ -1236,6 +1275,18 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Tab: Reconcile Balances */}
+      {activeTab === 'reconcile' && (
+        <BalanceReconciliation
+          users={users}
+          transactions={transactions}
+          activeUser={activeUser}
+          onNavigateToUser={onNavigateToUser}
+          onReloadData={onReloadData}
+          onShowToast={onShowToast}
+        />
+      )}
 
       {/* Tab: Email */}
       {activeTab === 'email' && (

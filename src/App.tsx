@@ -324,6 +324,12 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    try {
+      sessionStorage.removeItem('ledger_balance_reconciliation_session_v1');
+      sessionStorage.removeItem('ledger_admin_tools_tab');
+    } catch {
+      // ignore storage errors
+    }
     setActiveUser(null);
     setNavHistory([{ view: 'admin', userId: null }]);
     setMustChangePasswordUser(null);
