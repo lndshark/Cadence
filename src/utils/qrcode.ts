@@ -30,9 +30,21 @@ export function resolvePaymentUrl(
 
   let url = paymentUrl.trim();
 
-  // Ensure scheme is present if missing
-  if (!url.startsWith('http://') && !url.startsWith('https://')) {
+  // Ensure scheme is present if missing, and strictly enforce http/https only
+  if (!/^https?:\/\//i.test(url)) {
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)) {
+      return '';
+    }
     url = `https://${url}`;
+  }
+
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+  } catch {
+    return '';
   }
 
   // If placeholders exist, replace them
@@ -55,6 +67,19 @@ export function resolvePaymentUrl(
   }
 
   return url;
+}
+
+/**
+ * Builds the publicly accessible, no-login payment portal URL where
+ * payers can select a student name and submit a payment.
+ */
+export function getPublicPaymentPortalUrl(studentId?: string | null): string {
+  if (typeof window === 'undefined') return '/pay';
+  const base = `${window.location.origin}/pay`;
+  if (studentId && studentId.trim()) {
+    return `${base}?studentId=${encodeURIComponent(studentId.trim())}`;
+  }
+  return base;
 }
 
 /**
@@ -95,6 +120,112 @@ export function downloadQrCode(dataUrl: string, filename: string): void {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+}
+
+/**
+ * Generates a crisp, printable branded PNG poster for the generic public payment QR code
+ * using HTML5 canvas (avoids window.open popups).
+ */
+export async function downloadBrandedQrPoster(options: {
+  qrCodeDataUrl: string;
+  paymentUrl: string;
+  orgTitle?: string;
+  subtitle?: string;
+  filename?: string;
+}): Promise<void> {
+  const {
+    qrCodeDataUrl,
+    paymentUrl,
+    orgTitle = 'Student Account Payments',
+    subtitle = 'Scan with your phone camera to pay — no login required',
+    filename = 'Public_Payment_QR_Poster.png',
+  } = options;
+
+  const canvas = document.createElement('canvas');
+  const width = 900;
+  const height = 1160;
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    downloadQrCode(qrCodeDataUrl, filename);
+    return;
+  }
+
+  // Background
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+
+  // Top accent bar
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(0, 0, width, 16);
+
+  // Outer frame
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(36, 44, width - 72, height - 88);
+
+  // Title
+  ctx.fillStyle = '#0f172a';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 42px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText(orgTitle.slice(0, 38), width / 2, 130);
+
+  // Badge label
+  ctx.fillStyle = '#4f46e5';
+  ctx.font = 'bold 24px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText('QUICK STUDENT PAYMENT PORTAL', width / 2, 178);
+
+  // Subtitle
+  ctx.fillStyle = '#475569';
+  ctx.font = '500 22px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText(subtitle.slice(0, 65), width / 2, 224);
+
+  // Load and draw QR image centered
+  await new Promise<void>(resolve => {
+    const img = new Image();
+    img.onload = () => {
+      const qrSize = 540;
+      const qrX = (width - qrSize) / 2;
+      const qrY = 270;
+
+      // Subtle card shadow/border around QR
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(qrX - 24, qrY - 24, qrSize + 48, qrSize + 48);
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(qrX - 24, qrY - 24, qrSize + 48, qrSize + 48);
+
+      ctx.drawImage(img, qrX, qrY, qrSize, qrSize);
+      resolve();
+    };
+    img.onerror = () => resolve();
+    img.src = qrCodeDataUrl;
+  });
+
+  // Steps / instructions
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 26px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText('1. Scan QR Code   •   2. Select Student   •   3. Pay Securely', width / 2, 900);
+
+  // URL pill
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(80, 938, width - 160, 74);
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(80, 938, width - 160, 74);
+
+  ctx.fillStyle = '#334155';
+  ctx.font = '600 21px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+  const displayUrl = paymentUrl.length > 56 ? `${paymentUrl.slice(0, 53)}...` : paymentUrl;
+  ctx.fillText(displayUrl, width / 2, 983);
+
+  // Footer
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '500 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText('No account login required • Payments credit directly to the selected student', width / 2, 1072);
+
+  downloadQrCode(canvas.toDataURL('image/png'), filename);
 }
 
 /**

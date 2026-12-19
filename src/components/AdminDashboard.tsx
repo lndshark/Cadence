@@ -16,6 +16,7 @@ import { User, Transaction, SiteSettings } from '../types/ledger';
 import { formatCurrency, formatDateTime } from '../utils/formatters';
 import { DashboardWidget } from './DashboardWidget';
 import { TransactionGlobalSearch } from './TransactionGlobalSearch';
+import { GenericPaymentQrCard } from './GenericPaymentQrCard';
 
 export { DashboardWidget, TransactionGlobalSearch };
 
@@ -31,6 +32,7 @@ interface AdminDashboardProps {
   onFilterDirectory: (negativeOnly: boolean) => void;
   onSendRemindersAll: () => void;
   onViewTransaction: (txId: string) => void;
+  onOpenPublicPayment?: () => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -45,6 +47,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onFilterDirectory,
   onSendRemindersAll,
   onViewTransaction,
+  onOpenPublicPayment,
 }) => {
   const masterUser = users.find(u => u.id === 'system_master_account');
   const masterTxs = useMemo(() => {
@@ -234,6 +237,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <span>Batch Credit / Debit</span>
         </button>
       </div>
+
+      {/* Generic Public Payment QR Code & Shareable URL */}
+      {onOpenPublicPayment && (
+        <GenericPaymentQrCard
+          siteSettings={siteSettings}
+          variant="admin"
+          onOpenPublicPayment={onOpenPublicPayment}
+          onNavigateToSettings={() => onNavigateToView('settings')}
+        />
+      )}
 
       {/* Overdue Accounts Alert Banner */}
       {negativeUsers.length > 0 && (

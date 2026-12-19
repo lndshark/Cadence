@@ -41,6 +41,7 @@ import { AuditLogView } from './components/AuditLogView';
 import { SettingsView } from './components/SettingsView';
 import { CalendarView } from './components/CalendarView';
 import { LoginView } from './components/LoginView';
+import { PublicPaymentPortal } from './components/PublicPaymentPortal';
 import { TransactionModal } from './components/modals/TransactionModal';
 import { UserModal } from './components/modals/UserModal';
 import { BatchTransactionModal } from './components/modals/BatchTransactionModal';
@@ -85,6 +86,51 @@ export default function App() {
   const [navHistory, setNavHistory] = useState<NavEntry[]>([{ view: 'admin', userId: null }]);
   const [directoryNegativeOnly, setDirectoryNegativeOnly] = useState(false);
   const mainRef = useRef<HTMLElement | null>(null);
+
+  const readPublicPayRoute = () => {
+    if (typeof window === 'undefined') {
+      return { isPublic: false, studentId: null as string | null };
+    }
+    const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+    const params = new URLSearchParams(window.location.search);
+    const payParam = (params.get('pay') || '').toLowerCase();
+    const isPublic = pathname === '/pay' || payParam === 'public' || payParam === 'square';
+    return {
+      isPublic,
+      studentId: params.get('studentId'),
+    };
+  };
+
+  const [publicPayRoute, setPublicPayRoute] = useState<{ isPublic: boolean; studentId: string | null }>(() =>
+    readPublicPayRoute()
+  );
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setPublicPayRoute(readPublicPayRoute());
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const openPublicPaymentPortal = useCallback((studentId?: string | null) => {
+    const targetUrl = studentId ? `/pay?studentId=${encodeURIComponent(studentId)}` : '/pay';
+    try {
+      window.history.pushState({}, '', targetUrl);
+    } catch {
+      // ignore history errors in sandboxed iframes
+    }
+    setPublicPayRoute({ isPublic: true, studentId: studentId || null });
+  }, []);
+
+  const closePublicPaymentPortal = useCallback(() => {
+    try {
+      window.history.pushState({}, '', '/');
+    } catch {
+      // ignore history errors
+    }
+    setPublicPayRoute({ isPublic: false, studentId: null });
+  }, []);
 
   const currentNavEntry: NavEntry = navHistory[navHistory.length - 1] || { view: 'admin', userId: null };
   const previousNavEntry: NavEntry | null =
@@ -757,13 +803,25 @@ export default function App() {
         titleFont={siteSettings.titleFont}
         themeStyle={siteSettings.themeStyle}
       />
-      {!activeUser ? (
+      {publicPayRoute.isPublic ? (
+        <PublicPaymentPortal
+          initialStudentId={publicPayRoute.studentId}
+          isSignedIn={Boolean(activeUser)}
+          onBackToApp={closePublicPaymentPortal}
+          onPaymentRecorded={() => {
+            if (activeUser) {
+              loadData();
+            }
+          }}
+        />
+      ) : !activeUser ? (
         <LoginView
           siteSettings={siteSettings}
           onLogin={handleLogin}
           mustChangePasswordUser={mustChangePasswordUser}
           onForcePasswordChange={handleForcePasswordChange}
           hasOtherAdmin={hasOtherAdmin}
+          onOpenPublicPayment={() => openPublicPaymentPortal()}
         />
       ) : (
         <div className="min-h-screen bg-slate-50 font-sans text-slate-900 flex flex-col md:flex-row relative">
@@ -813,6 +871,7 @@ export default function App() {
               onFilterDirectory={negOnly => setDirectoryNegativeOnly(negOnly)}
               onSendRemindersAll={handleRemindAllNegative}
               onViewTransaction={setViewTxModalId}
+              onOpenPublicPayment={() => openPublicPaymentPortal()}
             />
           )}
 

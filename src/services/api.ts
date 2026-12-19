@@ -842,6 +842,79 @@ export async function apiProcessSquarePayment(payload: {
   return data;
 }
 
+export interface PublicPaymentStudent {
+  id: string;
+  name: string;
+  section?: string;
+  graduationYear?: number;
+  schoolLevel?: string;
+}
+
+export interface PublicPaymentConfig {
+  branding: {
+    title: string;
+    logo: string;
+    titleFont: string;
+    colorTheme: string;
+    themeStyle: string;
+  };
+  payment: {
+    paymentMethod: 'square' | 'url';
+    paymentUrl: string;
+    squareEnabled: boolean;
+    squareApplicationId: string;
+    squareLocationId: string;
+    squareEnvironment: 'sandbox' | 'production';
+    squareCurrency: string;
+  };
+  students: PublicPaymentStudent[];
+}
+
+export async function apiFetchPublicPaymentConfig(): Promise<PublicPaymentConfig> {
+  const res = await fetch(`${API_BASE}/payments/public-config`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to load public payment portal');
+  }
+  return {
+    branding: data.branding,
+    payment: data.payment,
+    students: data.students || [],
+  };
+}
+
+export async function apiProcessPublicSquarePayment(payload: {
+  studentId: string;
+  description: string;
+  amount: number;
+  sourceId: string;
+  buyerEmail?: string;
+  buyerName?: string;
+}): Promise<{
+  status: string;
+  transactionId: string;
+  squarePaymentId: string;
+  receiptUrl?: string | null;
+  amount: number;
+  studentId: string;
+  studentName: string;
+  description: string;
+  date: string;
+  cardDetails?: { brand?: string; last4?: string };
+  message: string;
+}> {
+  const res = await fetch(`${API_BASE}/payments/public/process`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to process payment');
+  }
+  return data;
+}
+
 export async function apiFetchCalendarEvents(forceRefresh?: boolean): Promise<{
   status: string;
   configured: boolean;

@@ -15,6 +15,7 @@ import {
 import { SiteSettings } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
 import { apiForgotPassword, apiResetPassword } from '../services/api';
+import { GenericPaymentQrCard } from './GenericPaymentQrCard';
 
 interface LoginViewProps {
   siteSettings: SiteSettings;
@@ -22,6 +23,7 @@ interface LoginViewProps {
   mustChangePasswordUser?: { id: string } | null;
   onForcePasswordChange: (userId: string, newPass: string) => Promise<void>;
   hasOtherAdmin?: boolean;
+  onOpenPublicPayment?: () => void;
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({
@@ -30,6 +32,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   mustChangePasswordUser,
   onForcePasswordChange,
   hasOtherAdmin = false,
+  onOpenPublicPayment,
 }) => {
   // Modes: 'login' | 'forgot' | 'reset'
   const [viewMode, setViewMode] = useState<'login' | 'forgot' | 'reset'>('login');
@@ -238,8 +241,20 @@ export const LoginView: React.FC<LoginViewProps> = ({
   // ----------------------------------------------------
   return (
     <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-8 border border-slate-100 animate-in fade-in zoom-in-95">
-        {/* Brand / Logo Header */}
+      <div
+        className={`bg-white rounded-2xl shadow-xl w-full ${
+          viewMode === 'login' && onOpenPublicPayment ? 'max-w-4xl' : 'max-w-md'
+        } p-6 sm:p-8 border border-slate-100 animate-in fade-in zoom-in-95`}
+      >
+        <div
+          className={
+            viewMode === 'login' && onOpenPublicPayment
+              ? 'grid grid-cols-1 md:grid-cols-2 gap-8 items-stretch'
+              : ''
+          }
+        >
+          <div>
+            {/* Brand / Logo Header */}
         <div className="flex flex-col items-center mb-6 text-center">
           <img
             src={siteSettings.logo || DEFAULT_LOGO_URL}
@@ -562,6 +577,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </button>
           </form>
         )}
+          </div>
+
+          {viewMode === 'login' && onOpenPublicPayment && (
+            <GenericPaymentQrCard
+              siteSettings={siteSettings}
+              variant="login"
+              onOpenPublicPayment={onOpenPublicPayment}
+            />
+          )}
+        </div>
       </div>
     </div>
   );

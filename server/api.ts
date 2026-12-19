@@ -2762,6 +2762,448 @@ router.post('/payments/square/process', async (req: Request, res: Response) => {
   }
 });
 
+// ==========================================
+// PUBLIC PAYMENT PORTAL (NO LOGIN REQUIRED)
+// ==========================================
+
+const PUBLIC_PAY_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const PUBLIC_PAY_RATE_LIMIT_MAX = 15;
+const publicPayRateBuckets = new Map<string, number[]>();
+
+function checkPublicPaymentRateLimit(clientKey: string): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const cutoff = now - PUBLIC_PAY_RATE_LIMIT_WINDOW_MS;
+
+  // Periodic cleanup to keep memory bounded
+  if (publicPayRateBuckets.size > 500) {
+    for (const [k, timestamps] of publicPayRateBuckets.entries()) {
+      const kept = timestamps.filter(ts => ts > cutoff);
+      if (kept.length === 0) publicPayRateBuckets.delete(k);
+      else publicPayRateBuckets.set(k, kept);
+    }
+  }
+
+  const recent = (publicPayRateBuckets.get(clientKey) || []).filter(ts => ts > cutoff);
+  if (recent.length >= PUBLIC_PAY_RATE_LIMIT_MAX) {
+    const oldest = recent[0];
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + PUBLIC_PAY_RATE_LIMIT_WINDOW_MS - now) / 1000));
+    publicPayRateBuckets.set(clientKey, recent);
+    return { allowed: false, retryAfterSec };
+  }
+
+  recent.push(now);
+  publicPayRateBuckets.set(clientKey, recent);
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+function sanitizePublicPaymentUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+router.get('/payments/public-config', async (_req: Request, res: Response) => {
+  try {
+    const db = await getDb();
+
+    const settingRows = queryAll(
+      db,
+      `SELECT key, value FROM settings WHERE key IN (
+        'title', 'logo', 'titleFont', 'colorTheme', 'themeStyle', 'schoolYearStart',
+        'paymentMethod', 'paymentUrl',
+        'squareApplicationId', 'squareLocationId', 'squareAccessToken', 'squareEnvironment', 'squareCurrency'
+      )`
+    );
+    const settingsMap: Record<string, string> = {};
+    for (const row of settingRows) {
+      settingsMap[row.key] = row.value;
+    }
+
+    // Resolve safe logo path (never expose filesystem errors)
+    let logoUrl = '/default-logo.svg';
+    const rawLogo = settingsMap['logo'];
+    if (rawLogo && typeof rawLogo === 'string') {
+      if (rawLogo.startsWith('/api/logo/')) {
+        const fn = path.basename(rawLogo.replace('/api/logo/', ''));
+        const resolved = path.resolve(LOGOS_DIR, fn);
+        if (resolved.startsWith(LOGOS_DIR + path.sep) && fs.existsSync(resolved)) {
+          logoUrl = `/api/logo/${encodeURIComponent(fn)}`;
+        }
+      } else if (rawLogo === '/default-logo.svg') {
+        logoUrl = '/default-logo.svg';
+      }
+    }
+
+    const paymentMethod = settingsMap['paymentMethod'] === 'square' ? 'square' : 'url';
+    const squareApplicationId = (settingsMap['squareApplicationId'] || '').trim();
+    const squareLocationId = (settingsMap['squareLocationId'] || '').trim();
+    const hasSquareAccessToken = Boolean((settingsMap['squareAccessToken'] || '').trim());
+    const squareEnvironment = settingsMap['squareEnvironment'] === 'production' ? 'production' : 'sandbox';
+    const squareCurrency = (settingsMap['squareCurrency'] || 'USD').trim() || 'USD';
+    const squareEnabled =
+      paymentMethod === 'square' &&
+      Boolean(squareApplicationId) &&
+      Boolean(squareLocationId) &&
+      hasSquareAccessToken;
+
+    const safePaymentUrl = sanitizePublicPaymentUrl(settingsMap['paymentUrl'] || '');
+    const currentSchoolYearStart = settingsMap['schoolYearStart'] || '08-01';
+
+    // Data minimization: return ONLY active student identifiers/names/school metadata (no balances, emails, phones, or parent info)
+    const rawStudents = queryAll(
+      db,
+      `SELECT
+        s.id,
+        s.name,
+        s.section,
+        s.graduation_year as graduationYear
+      FROM students s
+      INNER JOIN users u ON u.id = s.user_id
+      WHERE COALESCE(s.is_inactive, 0) = 0
+        AND s.user_id != 'system_master_account'
+      ORDER BY LOWER(s.name) ASC`
+    );
+
+    const students = rawStudents.map(s => ({
+      id: String(s.id),
+      name: String(s.name),
+      section: s.section ? String(s.section) : undefined,
+      graduationYear: s.graduationYear ? Number(s.graduationYear) : undefined,
+      schoolLevel: computeStudentSchoolLevel(s.graduationYear, undefined, currentSchoolYearStart),
+    }));
+
+    return res.json({
+      status: 'success',
+      branding: {
+        title: settingsMap['title'] || 'LedgerSystem',
+        logo: logoUrl,
+        titleFont: settingsMap['titleFont'] || 'Inter',
+        colorTheme: settingsMap['colorTheme'] || 'blue',
+        themeStyle: settingsMap['themeStyle'] || 'classic',
+      },
+      payment: {
+        paymentMethod,
+        paymentUrl: paymentMethod === 'url' ? safePaymentUrl : '',
+        squareEnabled,
+        squareApplicationId: squareEnabled ? squareApplicationId : '',
+        squareLocationId: squareEnabled ? squareLocationId : '',
+        squareEnvironment,
+        squareCurrency,
+      },
+      students,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      status: 'error',
+      message: `Failed to load public payment configuration: ${err.message}`,
+    });
+  }
+});
+
+router.post('/payments/public/process', async (req: Request, res: Response) => {
+  try {
+    const clientIp =
+      (typeof req.headers['x-forwarded-for'] === 'string'
+        ? req.headers['x-forwarded-for'].split(',')[0].trim()
+        : '') ||
+      req.ip ||
+      'unknown';
+
+    const rateCheck = checkPublicPaymentRateLimit(clientIp);
+    if (!rateCheck.allowed) {
+      return res.status(429).json({
+        status: 'error',
+        message: `Too many payment attempts. Please try again in ${Math.ceil(rateCheck.retryAfterSec / 60)} minute(s).`,
+      });
+    }
+
+    const {
+      studentId,
+      description,
+      amount,
+      sourceId,
+      buyerEmail,
+      buyerName,
+    } = req.body || {};
+
+    if (
+      !studentId ||
+      typeof studentId !== 'string' ||
+      !studentId.trim() ||
+      studentId === 'unknown' ||
+      studentId === 'null' ||
+      studentId === 'undefined'
+    ) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Please select a valid student before submitting payment.',
+      });
+    }
+
+    const trimmedDescription = typeof description === 'string' ? description.trim() : '';
+    if (!trimmedDescription || trimmedDescription.length > 200) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'A payment description (1–200 characters) is required so the treasurer can allocate your payment.',
+      });
+    }
+
+    const parsedAmount = typeof amount === 'number' ? amount : parseFloat(String(amount));
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 0.5 || parsedAmount > 25000) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Payment amount must be between $0.50 and $25,000.00.',
+      });
+    }
+    const numAmount = Math.round(parsedAmount * 100) / 100;
+
+    if (!sourceId || typeof sourceId !== 'string' || !sourceId.trim() || sourceId.length > 500) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'A valid payment card token is required.',
+      });
+    }
+
+    const cleanBuyerName =
+      typeof buyerName === 'string' ? buyerName.trim().slice(0, 120) : '';
+    const cleanBuyerEmail =
+      typeof buyerEmail === 'string' ? buyerEmail.trim().slice(0, 160) : '';
+    if (cleanBuyerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanBuyerEmail)) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Please enter a valid receipt email address or leave it blank.',
+      });
+    }
+
+    const db = await getDb();
+
+    // Server-authoritative student lookup (never trust a client-supplied userId)
+    const studentRow = queryOne(
+      db,
+      `SELECT id, name, user_id, COALESCE(is_inactive, 0) as is_inactive
+       FROM students
+       WHERE id = ?`,
+      [studentId.trim()]
+    );
+
+    if (!studentRow || studentRow.is_inactive === 1 || !studentRow.user_id || studentRow.user_id === 'system_master_account') {
+      return res.status(404).json({
+        status: 'error',
+        message: 'The selected student account could not be found or is inactive.',
+      });
+    }
+
+    const userRow = queryOne(db, 'SELECT id, name, email FROM users WHERE id = ?', [studentRow.user_id]);
+    if (!userRow) {
+      return res.status(404).json({
+        status: 'error',
+        message: 'The associated family ledger account was not found.',
+      });
+    }
+
+    const settingRows = queryAll(
+      db,
+      `SELECT key, value FROM settings WHERE key IN (
+        'paymentMethod', 'squareAccessToken', 'squareLocationId', 'squareEnvironment',
+        'squareCurrency', 'masterAccountEnabled', 'masterAccountMirroring'
+      )`
+    );
+    const settingsMap: Record<string, string> = {};
+    settingRows.forEach(r => {
+      settingsMap[r.key] = r.value;
+    });
+
+    if (settingsMap['paymentMethod'] !== 'square') {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Direct card checkout is not currently enabled. Please use the configured payment link.',
+      });
+    }
+
+    const squareAccessToken = (settingsMap['squareAccessToken'] || '').trim();
+    const squareLocationId = (settingsMap['squareLocationId'] || '').trim();
+    const squareEnvironment = settingsMap['squareEnvironment'] === 'production' ? 'production' : 'sandbox';
+    const squareCurrency = (settingsMap['squareCurrency'] || 'USD').trim() || 'USD';
+    const isMasterEnabled = settingsMap['masterAccountEnabled'] === '1';
+    const isMirroringEnabled =
+      settingsMap['masterAccountMirroring'] !== undefined
+        ? settingsMap['masterAccountMirroring'] === '1'
+        : true;
+
+    if (!squareAccessToken || !squareLocationId) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Square Payments API credentials are not configured yet. Please contact the treasurer.',
+      });
+    }
+
+    const baseUrl =
+      squareEnvironment === 'production'
+        ? 'https://connect.squareup.com'
+        : 'https://connect.squareupsandbox.com';
+
+    let squarePaymentId = `sq_pub_${Date.now()}`;
+    let receiptUrl: string | null = null;
+    let cardBrand = 'Card';
+    let last4 = '1111';
+
+    const effectiveStudentName = String(studentRow.name);
+    const isSimulatedSandbox =
+      squareEnvironment === 'sandbox' &&
+      (squareAccessToken.includes('demo') ||
+        squareLocationId.includes('demo') ||
+        sourceId === 'cnon:card-nonce-ok-demo');
+
+    if (!isSimulatedSandbox) {
+      const idempotencyKey = crypto.randomUUID();
+      const amountInCents = Math.round(numAmount * 100);
+      const note = `Public Payment | Student: ${effectiveStudentName} | ${trimmedDescription}`.substring(0, 500);
+
+      const squareRes = await fetch(`${baseUrl}/v2/payments`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${squareAccessToken}`,
+          'Square-Version': '2024-01-18',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          source_id: sourceId.trim(),
+          amount_money: {
+            amount: amountInCents,
+            currency: squareCurrency,
+          },
+          location_id: squareLocationId,
+          autocomplete: true,
+          buyer_email_address: cleanBuyerEmail || undefined,
+          note,
+          reference_id: `STU_${studentRow.id}`,
+        }),
+      });
+
+      const squareData = await squareRes.json();
+
+      if (!squareRes.ok) {
+        if (
+          squareEnvironment === 'sandbox' &&
+          squareData.errors?.some((e: any) => e.code === 'UNAUTHORIZED' || e.code === 'NOT_FOUND') &&
+          sourceId.startsWith('cnon:')
+        ) {
+          squarePaymentId = `sq_sandbox_${Date.now()}`;
+          receiptUrl = `https://squareup.com/receipt/preview/${squarePaymentId}`;
+          cardBrand = 'VISA (Sandbox)';
+          last4 = '1111';
+        } else {
+          const errMsg =
+            squareData.errors?.map((e: any) => e.detail || e.category || e.code).join('; ') ||
+            'Square payment processing failed';
+          return res.status(400).json({ status: 'error', message: errMsg });
+        }
+      } else {
+        const payment = squareData.payment;
+        squarePaymentId = payment?.id || squarePaymentId;
+        receiptUrl = payment?.receipt_url || null;
+        cardBrand = payment?.card_details?.card?.card_brand || 'Card';
+        last4 = payment?.card_details?.card?.last_4 || 'XXXX';
+      }
+    } else {
+      squarePaymentId = `sq_demo_${Date.now()}`;
+      receiptUrl = `https://squareup.com/receipt/preview/${squarePaymentId}`;
+      cardBrand = 'VISA (Sandbox Demo)';
+      last4 = '1111';
+    }
+
+    const txId = `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const now = new Date().toISOString();
+    const payerSuffix = cleanBuyerName ? ` [Payer: ${cleanBuyerName}]` : '';
+    const txDesc = `Public Online Payment: ${trimmedDescription} (Student: ${effectiveStudentName})${payerSuffix}`;
+    const entity = `Square Ref: ${squarePaymentId}`;
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(
+        `INSERT INTO transactions
+         (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+         VALUES (?, ?, ?, 'credit', ?, ?, ?, 'Payment', ?, ?, NULL, 'Public Payment Portal', 'Public Payment Portal', ?)`,
+        [
+          txId,
+          userRow.id,
+          studentRow.id,
+          numAmount,
+          now,
+          txDesc,
+          entity,
+          receiptUrl,
+          now,
+        ]
+      );
+
+      if (isMasterEnabled && isMirroringEnabled) {
+        const masterTxId = `${txId}_master`;
+        const masterDesc = `Public Online Payment: ${trimmedDescription} from ${effectiveStudentName}`;
+        db.run(
+          `INSERT INTO transactions
+           (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+           VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, 'Fees', ?, NULL, ?, 'Public Payment Portal', 'Public Payment Portal', ?)`,
+          [
+            masterTxId,
+            studentRow.id,
+            numAmount,
+            now,
+            masterDesc,
+            effectiveStudentName,
+            txId,
+            now,
+          ]
+        );
+      }
+
+      const actorName = cleanBuyerName || 'Public Payer';
+      addAuditLog(
+        db,
+        'PUBLIC_SQUARE_PAYMENT',
+        actorName,
+        userRow.id,
+        `Public Payment Portal credit of $${numAmount.toFixed(2)} for student ${effectiveStudentName} (Student ID: ${studentRow.id}, ${trimmedDescription}). Square Payment ID: ${squarePaymentId}${cleanBuyerEmail ? ` | Receipt Email: ${cleanBuyerEmail}` : ''}`
+      );
+
+      db.run('COMMIT;');
+      persistDb();
+
+      return res.json({
+        status: 'success',
+        transactionId: txId,
+        squarePaymentId,
+        receiptUrl,
+        amount: numAmount,
+        studentId: studentRow.id,
+        studentName: effectiveStudentName,
+        description: trimmedDescription,
+        date: now,
+        cardDetails: { brand: cardBrand, last4 },
+        message: `Payment of $${numAmount.toFixed(2)} for ${effectiveStudentName} processed successfully.`,
+      });
+    } catch (dbErr: any) {
+      db.run('ROLLBACK;');
+      throw dbErr;
+    }
+  } catch (err: any) {
+    return res.status(500).json({
+      status: 'error',
+      message: `Failed to process public payment: ${err.message}`,
+    });
+  }
+});
+
 router.post('/categories', async (req: Request, res: Response) => {
   try {
     const { name, type } = req.body;
