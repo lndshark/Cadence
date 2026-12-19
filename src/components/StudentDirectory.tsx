@@ -17,6 +17,7 @@ import {
   AlertCircle,
   MailX,
   UserX,
+  Search,
 } from 'lucide-react';
 import { User, Student, Transaction, SiteSettings } from '../types/ledger';
 import { formatCurrency } from '../utils/formatters';
@@ -90,11 +91,7 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
   const [togglingInactiveId, setTogglingInactiveId] = useState<string | null>(null);
 
   const [filters, setFilters] = useState({
-    user: '',
-    student: '',
-    section: '',
-    graduation: '',
-    schoolLevel: '',
+    query: '',
     negativeOnly: initialNegativeOnly,
     reviewOnly: false,
     noEmailOnly: false,
@@ -166,23 +163,25 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
   // Build visible student rows:
   // - Each student is listed individually, even when sharing a Parent account
   // - Default listings exclude inactive students
-  // - Inactive students appear ONLY when `filters.inactiveOnly` is toggled ON or in a directed search for their name (`filters.student`)
+  // - Inactive students appear ONLY when `filters.inactiveOnly` is toggled ON or in a directed search matching their name
   const filteredRows = useMemo(() => {
-    const studentQuery = filters.student.trim().toLowerCase();
-    const userQuery = filters.user.trim().toLowerCase();
-    const sectionQuery = filters.section.trim().toLowerCase();
-    const gradQuery = filters.graduation.trim();
+    const tokens = filters.query
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
 
     return allStudentRows.filter(row => {
       const { user, student, studentBalance } = row;
       const isStudentInactive = Boolean(student.isInactive);
+      const studentNameLower = student.name.toLowerCase();
 
       // Inactive visibility rules
       if (filters.inactiveOnly) {
         if (!isStudentInactive) return false;
-      } else if (studentQuery.length > 0) {
-        // Directed search for student name: include matching inactive students
-        if (isStudentInactive && !student.name.toLowerCase().includes(studentQuery)) {
+      } else if (tokens.length > 0) {
+        // Directed search for student name: include inactive students only when query tokens match their name
+        if (isStudentInactive && !tokens.every(tok => studentNameLower.includes(tok))) {
           return false;
         }
       } else {
@@ -193,24 +192,31 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
       if (filters.reviewOnly && !user.needsReview) return false;
       if (filters.noEmailOnly && user.email && user.email.trim().length > 0) return false;
 
-      const matchesUser =
-        !userQuery ||
-        user.name.toLowerCase().includes(userQuery) ||
-        (user.email ? user.email.toLowerCase().includes(userQuery) : false);
+      if (tokens.length === 0) return true;
 
-      const matchesStudent =
-        !studentQuery || student.name.toLowerCase().includes(studentQuery);
+      const levelLower = (student.schoolLevel || '').toLowerCase();
+      const levelAliases =
+        levelLower === 'high school'
+          ? 'high school hs'
+          : levelLower === 'middle school'
+          ? 'middle school ms'
+          : levelLower;
 
-      const matchesSection =
-        !sectionQuery || (student.section || '').toLowerCase().includes(sectionQuery);
+      const searchableText = [
+        student.name,
+        student.id,
+        student.section || '',
+        levelAliases,
+        student.graduationYear ? `${student.graduationYear} class of ${student.graduationYear}` : '',
+        user.name,
+        user.email || '',
+        user.phoneNumber || '',
+        user.reviewReason || '',
+      ]
+        .join(' ')
+        .toLowerCase();
 
-      const matchesGrad =
-        !gradQuery || String(student.graduationYear || '').includes(gradQuery);
-
-      const matchesLevel =
-        !filters.schoolLevel || student.schoolLevel === filters.schoolLevel;
-
-      return matchesUser && matchesStudent && matchesSection && matchesGrad && matchesLevel;
+      return tokens.every(tok => searchableText.includes(tok));
     });
   }, [allStudentRows, filters]);
 
@@ -549,46 +555,29 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
           </button>
         </div>
 
-        {/* Filters */}
+        {/* Filters & Omni-Searchbar */}
         <div className="p-5 bg-white border-b border-slate-100 space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
-              placeholder="Search Parent / Email..."
-              value={filters.user}
-              onChange={e => setFilters(prev => ({ ...prev, user: e.target.value }))}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-blue-500"
+              value={filters.query}
+              onChange={e => setFilters(prev => ({ ...prev, query: e.target.value }))}
+              placeholder="Search student, parent, email, phone, section, school level, or grad year..."
+              aria-label="Search student directory"
+              className="w-full pl-10 pr-9 py-2.5 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white text-sm text-slate-800 placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all"
             />
-            <input
-              type="text"
-              placeholder="Search Student..."
-              value={filters.student}
-              onChange={e => setFilters(prev => ({ ...prev, student: e.target.value }))}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            <input
-              type="text"
-              placeholder="Section (e.g. Band)..."
-              value={filters.section}
-              onChange={e => setFilters(prev => ({ ...prev, section: e.target.value }))}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            <input
-              type="text"
-              placeholder="Grad Year..."
-              value={filters.graduation}
-              onChange={e => setFilters(prev => ({ ...prev, graduation: e.target.value }))}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            <select
-              value={filters.schoolLevel}
-              onChange={e => setFilters(prev => ({ ...prev, schoolLevel: e.target.value }))}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-blue-500 bg-white"
-            >
-              <option value="">All School Levels</option>
-              <option value="High School">High School</option>
-              <option value="Middle School">Middle School</option>
-            </select>
+            {filters.query && (
+              <button
+                type="button"
+                onClick={() => setFilters(prev => ({ ...prev, query: '' }))}
+                aria-label="Clear search"
+                title="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -685,16 +674,21 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
               </button>
             </div>
 
-            {(filters.reviewOnly || filters.noEmailOnly || filters.inactiveOnly) && (
+            {(filters.query.trim() ||
+              filters.negativeOnly ||
+              filters.reviewOnly ||
+              filters.noEmailOnly ||
+              filters.inactiveOnly) && (
               <button
                 type="button"
                 onClick={() =>
-                  setFilters(prev => ({
-                    ...prev,
+                  setFilters({
+                    query: '',
+                    negativeOnly: false,
                     reviewOnly: false,
                     noEmailOnly: false,
                     inactiveOnly: false,
-                  }))
+                  })
                 }
                 className="text-xs text-slate-500 hover:text-blue-600 font-medium cursor-pointer"
               >
