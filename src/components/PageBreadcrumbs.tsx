@@ -27,6 +27,8 @@ export function getViewLabel(
       return siteSettings.masterAccountName?.trim() || 'Master Account';
     case 'directory':
       return 'Student Directory';
+    case 'assets':
+      return 'Asset Management';
     case 'ledger':
       return 'Student Ledger';
     case 'reports':
@@ -101,7 +103,8 @@ export function buildBreadcrumbs(params: {
       previousEntry &&
       (previousEntry.view === 'ledger' ||
         previousEntry.view === 'adminFunctions' ||
-        previousEntry.view === 'directory')
+        previousEntry.view === 'directory' ||
+        previousEntry.view === 'assets')
         ? previousEntry.view
         : 'directory';
 

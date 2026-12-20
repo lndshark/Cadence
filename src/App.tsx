@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { User, Transaction, SiteSettings } from './types/ledger';
+import { User, Transaction, SiteSettings, Asset } from './types/ledger';
 import { DEFAULT_LOGO_URL, DEFAULT_LOGO_DATA_URL } from './constants/logo';
 import {
   apiFetchData,
@@ -40,6 +40,7 @@ import { AdminFunctions } from './components/AdminFunctions';
 import { AuditLogView } from './components/AuditLogView';
 import { SettingsView } from './components/SettingsView';
 import { CalendarView } from './components/CalendarView';
+import { AssetManagementView } from './components/AssetManagementView';
 import { LoginView } from './components/LoginView';
 import { PublicPaymentPortal } from './components/PublicPaymentPortal';
 import { TransactionModal } from './components/modals/TransactionModal';
@@ -55,6 +56,7 @@ import { getSchoolYearInfo } from './utils/schoolYear';
 export default function App() {
   const [users, setUsers] = useState<User[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [assets, setAssets] = useState<Asset[]>([]);
   const [creditCategories, setCreditCategories] = useState<string[]>(['Fees', 'Fundraiser', 'Donation']);
   const [debitCategories, setDebitCategories] = useState<string[]>(['Uniform & Gear', 'Travel', 'Equipment']);
   const [siteSettings, setSiteSettings] = useState<SiteSettings>({
@@ -79,6 +81,7 @@ export default function App() {
     masterAccountName: 'Master Account',
     calendarFeedUrl: '',
     calendarName: '',
+    assetManagementEnabled: true,
   });
 
   const [activeUser, setActiveUser] = useState<User | null>(null);
@@ -248,6 +251,7 @@ export default function App() {
       const data = await apiFetchData();
       setUsers(data.users);
       setTransactions(data.transactions);
+      setAssets(data.assets || []);
       setSiteSettings(prev => ({ ...prev, ...data.settings }));
       if (data.categories) {
         setCreditCategories(data.categories.credit);
@@ -268,6 +272,16 @@ export default function App() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // If Asset Management is turned off in Settings while on the assets view, navigate cleanly back to home
+  useEffect(() => {
+    if (siteSettings.assetManagementEnabled === false && currentView === 'assets' && activeUser) {
+      navigateTo(activeUser.isAdmin ? 'admin' : 'user', {
+        userId: activeUser.isAdmin ? null : activeUser.id,
+        resetHistory: true,
+      });
+    }
+  }, [siteSettings.assetManagementEnabled, currentView, activeUser, navigateTo]);
 
   // Synchronize document title and browser favicon with uploaded site logo or default logo
   useEffect(() => {
@@ -940,6 +954,19 @@ export default function App() {
             />
           )}
 
+          {currentView === 'assets' &&
+            activeUser.isAdmin &&
+            siteSettings.assetManagementEnabled !== false && (
+              <AssetManagementView
+                assets={assets}
+                users={users}
+                activeUser={activeUser}
+                onReloadData={loadData}
+                onNavigateToUser={uid => navigateTo('user', { userId: uid })}
+                showToast={showToast}
+              />
+            )}
+
           {currentView === 'ledger' && activeUser.isAdmin && (
             <StudentLedger
               users={users}
@@ -963,9 +990,11 @@ export default function App() {
             <UserDashboard
               user={viewingUser}
               transactions={transactions}
+              assets={assets}
               activeUser={activeUser}
               siteSettings={siteSettings}
               onNavigateToSettings={() => navigateTo('settings')}
+              onOpenAssetManagement={() => navigateTo('assets')}
               onOpenModal={(type, uid, sid) => {
                 if (type === 'credit') setTxModal({ isOpen: true, type: 'credit', userId: uid, studentId: sid, editingTx: null });
                 else if (type === 'debit') setTxModal({ isOpen: true, type: 'debit', userId: uid, studentId: sid, editingTx: null });

@@ -1,10 +1,11 @@
-import { User, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent } from '../types/ledger';
+import { User, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, Asset, AssetHistoryEntry, AssetStatus } from '../types/ledger';
 
 const API_BASE = '/api';
 
 export async function apiFetchData(): Promise<{
   users: User[];
   transactions: Transaction[];
+  assets: Asset[];
   settings: SiteSettings;
   categories: { credit: string[]; debit: string[] };
 }> {
@@ -17,6 +18,7 @@ export async function apiFetchData(): Promise<{
   return {
     users: json.users || [],
     transactions: json.transactions || [],
+    assets: json.assets || [],
     settings: json.settings || {},
     categories: json.categories || { credit: [], debit: [] },
   };
@@ -1002,6 +1004,145 @@ export async function apiGenerateNaturalLanguageReport(
     throw new Error(data.message || 'Failed to generate report');
   }
   return data.report;
+}
+
+// ==========================================
+// ASSET MANAGEMENT API
+// ==========================================
+
+export async function apiFetchAssets(filters?: {
+  status?: AssetStatus;
+  location?: string;
+  category?: string;
+  studentId?: string;
+  userId?: string;
+}): Promise<Asset[]> {
+  const params = new URLSearchParams();
+  if (filters?.status) params.set('status', filters.status);
+  if (filters?.location) params.set('location', filters.location);
+  if (filters?.category) params.set('category', filters.category);
+  if (filters?.studentId) params.set('studentId', filters.studentId);
+  if (filters?.userId) params.set('userId', filters.userId);
+  const qs = params.toString();
+  const res = await fetch(`${API_BASE}/assets${qs ? `?${qs}` : ''}`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to load assets');
+  }
+  return data.assets || [];
+}
+
+export async function apiFetchAssetHistory(assetId: string): Promise<AssetHistoryEntry[]> {
+  const res = await fetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}/history`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to load asset history');
+  }
+  return data.history || [];
+}
+
+export async function apiCreateAsset(payload: {
+  assetTag: string;
+  name: string;
+  category: string;
+  description?: string;
+  location?: string;
+  serialNumber?: string;
+  condition?: string;
+  status?: 'available' | 'maintenance' | 'retired';
+  authorName?: string;
+}): Promise<Asset> {
+  const res = await fetch(`${API_BASE}/assets`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to create asset');
+  }
+  return data.asset;
+}
+
+export async function apiUpdateAsset(
+  assetId: string,
+  payload: {
+    assetTag: string;
+    name: string;
+    category: string;
+    description?: string;
+    location?: string;
+    serialNumber?: string;
+    condition?: string;
+    status?: 'available' | 'maintenance' | 'retired';
+    authorName?: string;
+  }
+): Promise<Asset> {
+  const res = await fetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update asset');
+  }
+  return data.asset;
+}
+
+export async function apiDeleteAsset(assetId: string, authorName?: string): Promise<void> {
+  const qs = authorName ? `?authorName=${encodeURIComponent(authorName)}` : '';
+  const res = await fetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}${qs}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to delete asset');
+  }
+}
+
+export async function apiCheckoutAsset(
+  assetId: string,
+  payload: {
+    studentId: string;
+    dueDate?: string;
+    notes?: string;
+    condition?: string;
+    authorName?: string;
+  }
+): Promise<Asset> {
+  const res = await fetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}/checkout`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to check out asset');
+  }
+  return data.asset;
+}
+
+export async function apiCheckinAsset(
+  assetId: string,
+  payload: {
+    condition?: string;
+    location?: string;
+    notes?: string;
+    returnStatus?: 'available' | 'maintenance';
+    authorName?: string;
+  }
+): Promise<Asset> {
+  const res = await fetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}/checkin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to check in asset');
+  }
+  return data.asset;
 }
 
 

@@ -544,7 +544,12 @@ router.get('/data', async (_req: Request, res: Response) => {
     const settingRows = queryAll(db, 'SELECT key, value FROM settings');
     const settings: Record<string, any> = {};
     for (const row of settingRows) {
-      if (row.key === 'masterAccountEnabled' || row.key === 'masterAccountMirroring' || row.key === 'smtpSecure') {
+      if (
+        row.key === 'masterAccountEnabled' ||
+        row.key === 'masterAccountMirroring' ||
+        row.key === 'smtpSecure' ||
+        row.key === 'assetManagementEnabled'
+      ) {
         settings[row.key] = row.value === '1';
       } else {
         settings[row.key] = row.value;
@@ -553,6 +558,12 @@ router.get('/data', async (_req: Request, res: Response) => {
     if (settings.masterAccountMirroring === undefined) {
       settings.masterAccountMirroring = true;
     }
+    if (settings.assetManagementEnabled === undefined) {
+      settings.assetManagementEnabled = true;
+    }
+
+    // 6. Fetch assets with student & parent context
+    const assets = queryAssetsWithDetails(db);
 
     // Use default logo if user logo is not found on disk or not set
     if (settings.logo && typeof settings.logo === 'string') {
@@ -571,6 +582,7 @@ router.get('/data', async (_req: Request, res: Response) => {
       status: 'success',
       users,
       transactions,
+      assets,
       settings,
       categories: { credit: creditCategories, debit: debitCategories }
     });
@@ -1439,6 +1451,9 @@ router.delete(['/students/:id', '/users/:userId/students/:id'], async (req: Requ
         db.run('UPDATE user_notes SET student_id = NULL WHERE student_id = ?', [id]);
       }
 
+      // Release any assets checked out to this student back to available
+      releaseAssetsForStudentIds(db, [id], `Automatically checked in because student ${student.name} was deleted`, actor);
+
       // Delete the student record
       db.run('DELETE FROM students WHERE id = ?', [id]);
 
@@ -1803,9 +1818,11 @@ router.put('/users/:id', async (req: Request, res: Response) => {
         const schoolYearStartSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'schoolYearStart'");
         const currentSchoolYearStart = (schoolYearStartSetting?.value as string) || '08-01';
 
+        const keptStudentIds = new Set<string>();
         for (const s of students) {
           if (s.name && s.name.trim()) {
             const stId = s.id || `st_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+            keptStudentIds.add(stId);
             const derivedLevel = computeStudentSchoolLevel(s.graduationYear, undefined, currentSchoolYearStart);
             let isInactiveVal = 0;
             if (s.isInactive !== undefined) {
@@ -1829,6 +1846,18 @@ router.put('/users/:id', async (req: Request, res: Response) => {
               ]
             );
           }
+        }
+
+        const removedStudentIds = oldStudents
+          .map(os => String(os.id))
+          .filter(oldId => !keptStudentIds.has(oldId));
+        if (removedStudentIds.length > 0) {
+          releaseAssetsForStudentIds(
+            db,
+            removedStudentIds,
+            `Automatically checked in because student was removed from account ${name.trim()}`,
+            'Admin'
+          );
         }
       }
 
@@ -1873,6 +1902,33 @@ router.delete('/users/:id', async (req: Request, res: Response) => {
            SET original_tx_id = NULL, student_id = NULL 
            WHERE original_tx_id = ? AND user_id = 'system_master_account'`,
           [txId]
+        );
+      }
+
+      // Release any assets checked out to this user or their students
+      const userStudentIds = queryAll(db, 'SELECT id FROM students WHERE user_id = ?', [id]).map(r => String(r.id));
+      releaseAssetsForStudentIds(db, userStudentIds, `Automatically checked in because account ${existing.name} was deleted`, 'Admin');
+      const remainingUserAssets = queryAll(db, "SELECT id, asset_tag, location, condition FROM assets WHERE checked_out_user_id = ? AND status = 'checked_out'", [id]);
+      const releaseNow = new Date().toISOString();
+      for (const a of remainingUserAssets) {
+        db.run(
+          `UPDATE assets
+           SET status = 'available', checked_out_student_id = NULL, checked_out_user_id = NULL, checked_out_at = NULL, due_date = NULL, checkout_notes = NULL, updated_at = ?
+           WHERE id = ?`,
+          [releaseNow, a.id]
+        );
+        db.run(
+          `INSERT INTO asset_history (id, asset_id, action, student_id, student_name, user_id, actor_name, notes, condition, location, timestamp)
+           VALUES (?, ?, 'checked_in', NULL, NULL, ?, 'Admin', ?, ?, ?, ?)`,
+          [
+            `ah_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+            a.id,
+            id,
+            `Automatically checked in because account ${existing.name} was deleted`,
+            a.condition || null,
+            a.location || null,
+            releaseNow
+          ]
         );
       }
 
@@ -3745,6 +3801,649 @@ router.post('/reports/nl-query', async (req: Request, res: Response) => {
       status: 'error',
       message: err?.message || 'Failed to generate natural-language report.',
     });
+  }
+});
+
+// ==========================================
+// ASSET MANAGEMENT (INSTRUMENTS, EQUIPMENT, MUSIC, ETC.)
+// ==========================================
+
+const VALID_ASSET_STATUSES = new Set(['available', 'checked_out', 'maintenance', 'retired']);
+const VALID_NON_CHECKED_OUT_STATUSES = new Set(['available', 'maintenance', 'retired']);
+
+function queryAssetsWithDetails(db: any, whereClause = '', params: any[] = []) {
+  return queryAll(
+    db,
+    `SELECT
+      a.id,
+      a.asset_tag as assetTag,
+      a.name,
+      a.category,
+      a.description,
+      a.location,
+      a.serial_number as serialNumber,
+      a.condition,
+      a.status,
+      a.checked_out_student_id as checkedOutStudentId,
+      a.checked_out_user_id as checkedOutUserId,
+      s.name as checkedOutStudentName,
+      s.section as checkedOutStudentSection,
+      u.name as checkedOutParentName,
+      a.checked_out_at as checkedOutAt,
+      a.due_date as dueDate,
+      a.checkout_notes as checkoutNotes,
+      a.created_at as createdAt,
+      a.updated_at as updatedAt
+    FROM assets a
+    LEFT JOIN students s ON s.id = a.checked_out_student_id
+    LEFT JOIN users u ON u.id = COALESCE(a.checked_out_user_id, s.user_id)
+    ${whereClause}
+    ORDER BY LOWER(a.asset_tag) ASC, LOWER(a.name) ASC`,
+    params
+  );
+}
+
+function releaseAssetsForStudentIds(db: any, studentIds: string[], reason: string, actorName: string) {
+  if (!studentIds || studentIds.length === 0) return;
+  const now = new Date().toISOString();
+  for (const studentId of studentIds) {
+    const heldAssets = queryAll(
+      db,
+      `SELECT a.id, a.location, a.condition, a.checked_out_user_id, s.name as student_name
+       FROM assets a
+       LEFT JOIN students s ON s.id = a.checked_out_student_id
+       WHERE a.checked_out_student_id = ?`,
+      [studentId]
+    );
+    for (const a of heldAssets) {
+      db.run(
+        `UPDATE assets
+         SET status = 'available',
+             checked_out_student_id = NULL,
+             checked_out_user_id = NULL,
+             checked_out_at = NULL,
+             due_date = NULL,
+             checkout_notes = NULL,
+             updated_at = ?
+         WHERE id = ?`,
+        [now, a.id]
+      );
+      db.run(
+        `INSERT INTO asset_history (id, asset_id, action, student_id, student_name, user_id, actor_name, notes, condition, location, timestamp)
+         VALUES (?, ?, 'checked_in', ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          `ah_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          a.id,
+          studentId,
+          a.student_name || null,
+          a.checked_out_user_id || null,
+          actorName || 'Admin',
+          reason,
+          a.condition || null,
+          a.location || null,
+          now
+        ]
+      );
+    }
+  }
+}
+
+function cleanOptionalText(val: unknown, maxLen: number): string | null {
+  if (val === undefined || val === null) return null;
+  const str = String(val).trim();
+  if (!str) return null;
+  return str.slice(0, maxLen);
+}
+
+function isValidIsoDateOnly(val: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(val);
+}
+
+router.get('/assets', async (req: Request, res: Response) => {
+  try {
+    const db = await getDb();
+    const conditions: string[] = [];
+    const params: any[] = [];
+
+    const { status, location, category, studentId, userId } = req.query;
+    if (typeof status === 'string' && VALID_ASSET_STATUSES.has(status)) {
+      conditions.push('a.status = ?');
+      params.push(status);
+    }
+    if (typeof location === 'string' && location.trim()) {
+      if (location === '__unassigned__') {
+        conditions.push("(a.location IS NULL OR TRIM(a.location) = '')");
+      } else {
+        conditions.push('a.location = ?');
+        params.push(location.trim());
+      }
+    }
+    if (typeof category === 'string' && category.trim()) {
+      conditions.push('a.category = ?');
+      params.push(category.trim());
+    }
+    if (typeof studentId === 'string' && studentId.trim()) {
+      conditions.push('a.checked_out_student_id = ?');
+      params.push(studentId.trim());
+    }
+    if (typeof userId === 'string' && userId.trim()) {
+      conditions.push('a.checked_out_user_id = ?');
+      params.push(userId.trim());
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const assets = queryAssetsWithDetails(db, whereClause, params);
+    return res.json({ status: 'success', assets });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.get('/assets/:id/history', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const db = await getDb();
+    const asset = queryOne(db, 'SELECT id FROM assets WHERE id = ?', [id]);
+    if (!asset) {
+      return res.status(404).json({ status: 'error', message: 'Asset not found' });
+    }
+    const history = queryAll(
+      db,
+      `SELECT
+        id,
+        asset_id as assetId,
+        action,
+        student_id as studentId,
+        student_name as studentName,
+        user_id as userId,
+        actor_name as actorName,
+        notes,
+        condition,
+        location,
+        timestamp
+      FROM asset_history
+      WHERE asset_id = ?
+      ORDER BY timestamp DESC`,
+      [id]
+    );
+    return res.json({ status: 'success', history });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.post('/assets', async (req: Request, res: Response) => {
+  try {
+    const {
+      assetTag,
+      name,
+      category,
+      description,
+      location,
+      serialNumber,
+      condition,
+      status,
+      authorName,
+    } = req.body || {};
+
+    const cleanTag = cleanOptionalText(assetTag, 64);
+    const cleanName = cleanOptionalText(name, 160);
+    if (!cleanTag) {
+      return res.status(400).json({ status: 'error', message: 'Asset ID is required.' });
+    }
+    if (!cleanName) {
+      return res.status(400).json({ status: 'error', message: 'Asset name is required.' });
+    }
+
+    const cleanCategory = cleanOptionalText(category, 64) || 'Instrument';
+    const cleanDescription = cleanOptionalText(description, 1000);
+    const cleanLocation = cleanOptionalText(location, 120);
+    const cleanSerial = cleanOptionalText(serialNumber, 100);
+    const cleanCondition = cleanOptionalText(condition, 40) || 'Good';
+    const cleanStatus = typeof status === 'string' && VALID_NON_CHECKED_OUT_STATUSES.has(status)
+      ? status
+      : 'available';
+    const actor = cleanOptionalText(authorName, 100) || 'Admin';
+
+    const db = await getDb();
+    const duplicate = queryOne(
+      db,
+      'SELECT id FROM assets WHERE LOWER(asset_tag) = LOWER(?)',
+      [cleanTag]
+    );
+    if (duplicate) {
+      return res.status(409).json({
+        status: 'error',
+        message: `An asset with Asset ID "${cleanTag}" already exists.`,
+      });
+    }
+
+    const assetId = `asset_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const now = new Date().toISOString();
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(
+        `INSERT INTO assets (
+          id, asset_tag, name, category, description, location, serial_number,
+          condition, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          assetId,
+          cleanTag,
+          cleanName,
+          cleanCategory,
+          cleanDescription,
+          cleanLocation,
+          cleanSerial,
+          cleanCondition,
+          cleanStatus,
+          now,
+          now,
+        ]
+      );
+
+      db.run(
+        `INSERT INTO asset_history (id, asset_id, action, actor_name, notes, condition, location, timestamp)
+         VALUES (?, ?, 'created', ?, ?, ?, ?, ?)`,
+        [
+          `ah_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          assetId,
+          actor,
+          `Created ${cleanCategory}: ${cleanName} (${cleanTag})`,
+          cleanCondition,
+          cleanLocation,
+          now,
+        ]
+      );
+
+      addAuditLog(
+        db,
+        'CREATE_ASSET',
+        actor,
+        null,
+        `Created asset ${cleanTag} - ${cleanName} (${cleanCategory})${cleanLocation ? ` at ${cleanLocation}` : ''}`
+      );
+
+      db.run('COMMIT;');
+      persistDb();
+
+      const created = queryAssetsWithDetails(db, 'WHERE a.id = ?', [assetId])[0];
+      return res.status(201).json({ status: 'success', asset: created });
+    } catch (innerErr: any) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.put('/assets/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const {
+      assetTag,
+      name,
+      category,
+      description,
+      location,
+      serialNumber,
+      condition,
+      status,
+      authorName,
+    } = req.body || {};
+
+    const db = await getDb();
+    const existing = queryOne(db, 'SELECT * FROM assets WHERE id = ?', [id]);
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Asset not found.' });
+    }
+
+    const cleanTag = cleanOptionalText(assetTag, 64);
+    const cleanName = cleanOptionalText(name, 160);
+    if (!cleanTag) {
+      return res.status(400).json({ status: 'error', message: 'Asset ID is required.' });
+    }
+    if (!cleanName) {
+      return res.status(400).json({ status: 'error', message: 'Asset name is required.' });
+    }
+
+    const duplicate = queryOne(
+      db,
+      'SELECT id FROM assets WHERE LOWER(asset_tag) = LOWER(?) AND id != ?',
+      [cleanTag, id]
+    );
+    if (duplicate) {
+      return res.status(409).json({
+        status: 'error',
+        message: `Another asset already uses Asset ID "${cleanTag}".`,
+      });
+    }
+
+    const cleanCategory = cleanOptionalText(category, 64) || existing.category || 'Instrument';
+    const cleanDescription = cleanOptionalText(description, 1000);
+    const cleanLocation = cleanOptionalText(location, 120);
+    const cleanSerial = cleanOptionalText(serialNumber, 100);
+    const cleanCondition = cleanOptionalText(condition, 40) || existing.condition || 'Good';
+    const actor = cleanOptionalText(authorName, 100) || 'Admin';
+
+    // Preserve checked_out status until explicitly checked in
+    let nextStatus = existing.status;
+    if (existing.status !== 'checked_out' && typeof status === 'string' && VALID_NON_CHECKED_OUT_STATUSES.has(status)) {
+      nextStatus = status;
+    }
+
+    const now = new Date().toISOString();
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(
+        `UPDATE assets
+         SET asset_tag = ?,
+             name = ?,
+             category = ?,
+             description = ?,
+             location = ?,
+             serial_number = ?,
+             condition = ?,
+             status = ?,
+             updated_at = ?
+         WHERE id = ?`,
+        [
+          cleanTag,
+          cleanName,
+          cleanCategory,
+          cleanDescription,
+          cleanLocation,
+          cleanSerial,
+          cleanCondition,
+          nextStatus,
+          now,
+          id,
+        ]
+      );
+
+      db.run(
+        `INSERT INTO asset_history (id, asset_id, action, actor_name, notes, condition, location, timestamp)
+         VALUES (?, ?, 'updated', ?, ?, ?, ?, ?)`,
+        [
+          `ah_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          id,
+          actor,
+          `Updated asset details (${cleanTag} - ${cleanName})`,
+          cleanCondition,
+          cleanLocation,
+          now,
+        ]
+      );
+
+      addAuditLog(
+        db,
+        'UPDATE_ASSET',
+        actor,
+        null,
+        `Updated asset ${cleanTag} - ${cleanName} (${nextStatus})`
+      );
+
+      db.run('COMMIT;');
+      persistDb();
+
+      const updated = queryAssetsWithDetails(db, 'WHERE a.id = ?', [id])[0];
+      return res.json({ status: 'success', asset: updated });
+    } catch (innerErr: any) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.delete('/assets/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const actor = cleanOptionalText(req.query.authorName, 100) || 'Admin';
+    const db = await getDb();
+
+    const existing = queryOne(db, 'SELECT * FROM assets WHERE id = ?', [id]);
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Asset not found.' });
+    }
+
+    if (existing.status === 'checked_out') {
+      return res.status(400).json({
+        status: 'error',
+        message: 'This asset is currently checked out. Please check it in before deleting it.',
+      });
+    }
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run('DELETE FROM asset_history WHERE asset_id = ?', [id]);
+      db.run('DELETE FROM assets WHERE id = ?', [id]);
+      addAuditLog(
+        db,
+        'DELETE_ASSET',
+        actor,
+        null,
+        `Deleted asset ${existing.asset_tag} - ${existing.name}`
+      );
+      db.run('COMMIT;');
+      persistDb();
+      return res.json({ status: 'success' });
+    } catch (innerErr: any) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.post('/assets/:id/checkout', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { studentId, dueDate, notes, condition, authorName } = req.body || {};
+
+    const cleanStudentId = cleanOptionalText(studentId, 100);
+    if (!cleanStudentId) {
+      return res.status(400).json({ status: 'error', message: 'Please select a student to check this asset out to.' });
+    }
+
+    const cleanDueDate = cleanOptionalText(dueDate, 20);
+    if (cleanDueDate && !isValidIsoDateOnly(cleanDueDate)) {
+      return res.status(400).json({ status: 'error', message: 'Due date must be in YYYY-MM-DD format.' });
+    }
+
+    const db = await getDb();
+    const asset = queryOne(db, 'SELECT * FROM assets WHERE id = ?', [id]);
+    if (!asset) {
+      return res.status(404).json({ status: 'error', message: 'Asset not found.' });
+    }
+
+    if (asset.status === 'checked_out') {
+      return res.status(400).json({
+        status: 'error',
+        message: 'This asset is already checked out. Check it in first before reassigning.',
+      });
+    }
+    if (asset.status !== 'available') {
+      return res.status(400).json({
+        status: 'error',
+        message: `This asset is marked as "${asset.status}" and cannot be checked out until marked available.`,
+      });
+    }
+
+    const student = queryOne(
+      db,
+      `SELECT s.id, s.name, s.user_id, s.is_inactive, u.name as parent_name
+       FROM students s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.id = ?`,
+      [cleanStudentId]
+    );
+    if (!student) {
+      return res.status(404).json({ status: 'error', message: 'Selected student was not found.' });
+    }
+
+    const cleanNotes = cleanOptionalText(notes, 500);
+    const cleanCondition = cleanOptionalText(condition, 40) || asset.condition || 'Good';
+    const actor = cleanOptionalText(authorName, 100) || 'Admin';
+    const now = new Date().toISOString();
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(
+        `UPDATE assets
+         SET status = 'checked_out',
+             checked_out_student_id = ?,
+             checked_out_user_id = ?,
+             checked_out_at = ?,
+             due_date = ?,
+             checkout_notes = ?,
+             condition = ?,
+             updated_at = ?
+         WHERE id = ?`,
+        [
+          student.id,
+          student.user_id,
+          now,
+          cleanDueDate,
+          cleanNotes,
+          cleanCondition,
+          now,
+          id,
+        ]
+      );
+
+      db.run(
+        `INSERT INTO asset_history (id, asset_id, action, student_id, student_name, user_id, actor_name, notes, condition, location, timestamp)
+         VALUES (?, ?, 'checked_out', ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          `ah_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          id,
+          student.id,
+          student.name,
+          student.user_id,
+          actor,
+          cleanNotes || `Checked out to ${student.name}${cleanDueDate ? ` (due ${cleanDueDate})` : ''}`,
+          cleanCondition,
+          asset.location || null,
+          now,
+        ]
+      );
+
+      addAuditLog(
+        db,
+        'CHECKOUT_ASSET',
+        actor,
+        null,
+        `Checked out ${asset.asset_tag} (${asset.name}) to ${student.name}${cleanDueDate ? ` (due ${cleanDueDate})` : ''}`
+      );
+
+      db.run('COMMIT;');
+      persistDb();
+
+      const updated = queryAssetsWithDetails(db, 'WHERE a.id = ?', [id])[0];
+      return res.json({ status: 'success', asset: updated });
+    } catch (innerErr: any) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.post('/assets/:id/checkin', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { condition, location, notes, returnStatus, authorName } = req.body || {};
+
+    const db = await getDb();
+    const asset = queryOne(
+      db,
+      `SELECT a.*, s.name as student_name
+       FROM assets a
+       LEFT JOIN students s ON s.id = a.checked_out_student_id
+       WHERE a.id = ?`,
+      [id]
+    );
+    if (!asset) {
+      return res.status(404).json({ status: 'error', message: 'Asset not found.' });
+    }
+
+    if (asset.status !== 'checked_out') {
+      return res.status(400).json({ status: 'error', message: 'This asset is not currently checked out.' });
+    }
+
+    const nextStatus = returnStatus === 'maintenance' ? 'maintenance' : 'available';
+    const cleanCondition = cleanOptionalText(condition, 40) || asset.condition || 'Good';
+    const cleanLocation = location !== undefined ? cleanOptionalText(location, 120) : asset.location;
+    const cleanNotes = cleanOptionalText(notes, 500);
+    const actor = cleanOptionalText(authorName, 100) || 'Admin';
+    const now = new Date().toISOString();
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(
+        `UPDATE assets
+         SET status = ?,
+             checked_out_student_id = NULL,
+             checked_out_user_id = NULL,
+             checked_out_at = NULL,
+             due_date = NULL,
+             checkout_notes = NULL,
+             condition = ?,
+             location = ?,
+             updated_at = ?
+         WHERE id = ?`,
+        [
+          nextStatus,
+          cleanCondition,
+          cleanLocation,
+          now,
+          id,
+        ]
+      );
+
+      db.run(
+        `INSERT INTO asset_history (id, asset_id, action, student_id, student_name, user_id, actor_name, notes, condition, location, timestamp)
+         VALUES (?, ?, 'checked_in', ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          `ah_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          id,
+          asset.checked_out_student_id || null,
+          asset.student_name || null,
+          asset.checked_out_user_id || null,
+          actor,
+          cleanNotes || `Checked in from ${asset.student_name || 'student'}${nextStatus === 'maintenance' ? ' (flagged for maintenance)' : ''}`,
+          cleanCondition,
+          cleanLocation,
+          now,
+        ]
+      );
+
+      addAuditLog(
+        db,
+        'CHECKIN_ASSET',
+        actor,
+        null,
+        `Checked in ${asset.asset_tag} (${asset.name})${asset.student_name ? ` from ${asset.student_name}` : ''} → ${nextStatus}`
+      );
+
+      db.run('COMMIT;');
+      persistDb();
+
+      const updated = queryAssetsWithDetails(db, 'WHERE a.id = ?', [id])[0];
+      return res.json({ status: 'success', asset: updated });
+    } catch (innerErr: any) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
   }
 });
 

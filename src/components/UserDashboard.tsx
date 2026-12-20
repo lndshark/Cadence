@@ -29,9 +29,13 @@ import {
   TrendingUp,
   TrendingDown,
   Flag,
+  Package,
+  ArrowDownLeft,
+  MapPin,
+  Tag,
 } from 'lucide-react';
-import { apiToggleUserReview, apiToggleStudentInactive } from '../services/api';
-import { User, Student, Transaction, SiteSettings } from '../types/ledger';
+import { apiToggleUserReview, apiToggleStudentInactive, apiCheckinAsset } from '../services/api';
+import { User, Student, Transaction, SiteSettings, Asset } from '../types/ledger';
 import {
   formatCurrency,
   formatDate,
@@ -54,10 +58,12 @@ import {
 interface UserDashboardProps {
   user: User;
   transactions: Transaction[];
+  assets?: Asset[];
   activeUser: User;
   siteSettings: SiteSettings;
   onBackToAdmin?: () => void;
   onNavigateToSettings?: () => void;
+  onOpenAssetManagement?: () => void;
   onOpenModal: (type: string, userId?: string | null, studentId?: string | null, txId?: string | null) => void;
   onDeleteUser: (userId: string) => void;
   onDeleteStudent?: (userId: string, studentId: string) => void;
@@ -72,6 +78,7 @@ interface UserDashboardProps {
 export const UserDashboard: React.FC<UserDashboardProps> = ({
   user,
   transactions,
+  assets = [],
   activeUser,
   siteSettings,
   onBackToAdmin,
@@ -85,6 +92,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   onReloadData,
   showToast,
   onNavigateToSettings,
+  onOpenAssetManagement,
 }) => {
   const isAdmin = activeUser.isAdmin;
   const isOwnProfile = activeUser.id === user.id;
@@ -107,6 +115,58 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   // Quick Notes Modal state
   const [isNotesModalOpen, setIsNotesModalOpen] = useState(false);
   const notesCount = user.notes?.length || 0;
+
+  // Quick Asset Check-In Modal state (admin-only)
+  const [quickCheckinAsset, setQuickCheckinAsset] = useState<Asset | null>(null);
+  const [quickCheckinCondition, setQuickCheckinCondition] = useState('Good');
+  const [quickCheckinNotes, setQuickCheckinNotes] = useState('');
+  const [quickCheckinStatus, setQuickCheckinStatus] = useState<'available' | 'maintenance'>('available');
+  const [isCheckingInAsset, setIsCheckingInAsset] = useState(false);
+
+  const assetManagementEnabled = siteSettings.assetManagementEnabled !== false;
+
+  const checkedOutAssets = useMemo(() => {
+    if (!assetManagementEnabled) return [];
+    const studentIdSet = new Set((user.students || []).map(s => s.id));
+    return assets.filter(
+      a =>
+        a.status === 'checked_out' &&
+        (a.checkedOutUserId === user.id ||
+          (a.checkedOutStudentId && studentIdSet.has(a.checkedOutStudentId)))
+    );
+  }, [assets, user.id, user.students, assetManagementEnabled]);
+
+  const handleOpenQuickCheckin = (asset: Asset) => {
+    setQuickCheckinAsset(asset);
+    setQuickCheckinCondition(asset.condition || 'Good');
+    setQuickCheckinNotes('');
+    setQuickCheckinStatus('available');
+  };
+
+  const handleConfirmQuickCheckin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickCheckinAsset) return;
+    setIsCheckingInAsset(true);
+    try {
+      await apiCheckinAsset(quickCheckinAsset.id, {
+        condition: quickCheckinCondition,
+        notes: quickCheckinNotes.trim() || undefined,
+        returnStatus: quickCheckinStatus,
+        authorName: activeUser.name,
+      });
+      setQuickCheckinAsset(null);
+      if (onReloadData) await onReloadData();
+      if (showToast) {
+        showToast(`Checked in ${quickCheckinAsset.assetTag} (${quickCheckinAsset.name}).`);
+      }
+    } catch (err: any) {
+      if (showToast) {
+        showToast(err.message || 'Failed to check in asset', 'error');
+      }
+    } finally {
+      setIsCheckingInAsset(false);
+    }
+  };
 
   // Auto-open Square Payment Modal if ?pay=square is in URL
   React.useEffect(() => {
@@ -1009,8 +1069,152 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           </div>
         </div>
 
-        {/* Right Column: Transaction History */}
+        {/* Right Column: Checked Out Assets & Transaction History */}
         <div className="lg:col-span-2 space-y-5">
+
+          {/* Checked Out Assets & Equipment Panel */}
+          {assetManagementEnabled && (checkedOutAssets.length > 0 || isAdmin) && (
+            <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4 pb-3 border-b border-slate-100">
+                <div>
+                  <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
+                    <Package className="w-4 h-4 text-indigo-600" />
+                    <span>Checked Out Assets</span>
+                    {checkedOutAssets.length > 0 && (
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        {checkedOutAssets.length}
+                      </span>
+                    )}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Instruments, equipment, music, and gear currently assigned to this account
+                  </p>
+                </div>
+
+                {isAdmin && onOpenAssetManagement && (
+                  <button
+                    type="button"
+                    onClick={onOpenAssetManagement}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    <Package className="w-3.5 h-3.5" />
+                    <span>Manage Assets</span>
+                  </button>
+                )}
+              </div>
+
+              {checkedOutAssets.length === 0 ? (
+                <div className="text-xs text-slate-500 py-3 flex items-center justify-between gap-3">
+                  <span>No assets are currently checked out to students on this account.</span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {checkedOutAssets.map(asset => {
+                    const todayStr = new Date().toISOString().slice(0, 10);
+                    const isOverdue = Boolean(asset.dueDate && asset.dueDate < todayStr);
+                    const matchedStudent =
+                      asset.checkedOutStudentName ||
+                      user.students?.find(s => s.id === asset.checkedOutStudentId)?.name;
+
+                    return (
+                      <div
+                        key={asset.id}
+                        className={`p-3.5 rounded-xl border transition-colors ${
+                          isOverdue
+                            ? 'bg-rose-50/40 border-rose-200'
+                            : 'bg-slate-50/70 border-slate-200/80'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-800">
+                                {asset.assetTag}
+                              </span>
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700">
+                                <Tag className="w-2.5 h-2.5" />
+                                {asset.category}
+                              </span>
+                              {isOverdue && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700">
+                                  Overdue
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-bold text-sm text-slate-900 mt-1.5 leading-snug">
+                              {asset.name}
+                            </div>
+                          </div>
+
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenQuickCheckin(asset)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold shrink-0 transition-colors cursor-pointer"
+                              title="Check this asset back in"
+                            >
+                              <ArrowDownLeft className="w-3 h-3" />
+                              <span>Check In</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {asset.description && (
+                          <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">
+                            {asset.description}
+                          </p>
+                        )}
+
+                        <div className="mt-2.5 pt-2 border-t border-slate-200/70 space-y-1 text-[11px] text-slate-600">
+                          {matchedStudent && (
+                            <div className="flex items-center justify-between">
+                              <span className="text-slate-400">Student</span>
+                              <span className="font-semibold text-slate-800">{matchedStudent}</span>
+                            </div>
+                          )}
+                          {asset.checkedOutAt && (
+                            <div className="flex items-center justify-between">
+                              <span className="text-slate-400">Checked Out</span>
+                              <span>{formatDate(asset.checkedOutAt)}</span>
+                            </div>
+                          )}
+                          {asset.dueDate && (
+                            <div className="flex items-center justify-between">
+                              <span className="text-slate-400">Due Back</span>
+                              <span
+                                className={
+                                  isOverdue ? 'font-bold text-rose-600' : 'font-medium text-slate-700'
+                                }
+                              >
+                                {formatDate(asset.dueDate)}
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-400">Condition</span>
+                            <span>{asset.condition || 'Good'}</span>
+                          </div>
+                          {asset.location && (
+                            <div className="flex items-center justify-between">
+                              <span className="text-slate-400 flex items-center gap-1">
+                                <MapPin className="w-3 h-3" /> Home Location
+                              </span>
+                              <span>{asset.location}</span>
+                            </div>
+                          )}
+                          {asset.checkoutNotes && (
+                            <div className="text-[11px] text-slate-500 italic pt-1">
+                              Note: {asset.checkoutNotes}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 flex flex-col">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-5 pb-4 border-b border-slate-100">
@@ -1572,6 +1776,107 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           onReloadData={onReloadData}
           showToast={showToast}
         />
+      )}
+
+      {/* Quick Asset Check-In Modal (Admin) */}
+      {isAdmin && quickCheckinAsset && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <ArrowDownLeft className="w-4 h-4 text-emerald-600" />
+                <h2 className="text-base font-bold text-slate-900">Check In Asset</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickCheckinAsset(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmQuickCheckin} className="p-5 space-y-4">
+              <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-white border border-emerald-200 text-slate-800">
+                    {quickCheckinAsset.assetTag}
+                  </span>
+                  <span className="font-bold text-slate-900">{quickCheckinAsset.name}</span>
+                </div>
+                {quickCheckinAsset.checkedOutStudentName && (
+                  <div className="text-[11px] text-emerald-900 mt-1">
+                    Returning from <strong>{quickCheckinAsset.checkedOutStudentName}</strong>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Return Condition
+                  </label>
+                  <select
+                    value={quickCheckinCondition}
+                    onChange={e => setQuickCheckinCondition(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none bg-white"
+                  >
+                    <option value="Excellent">Excellent</option>
+                    <option value="Good">Good</option>
+                    <option value="Fair">Fair</option>
+                    <option value="Needs Repair">Needs Repair</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Status After Return
+                  </label>
+                  <select
+                    value={quickCheckinStatus}
+                    onChange={e =>
+                      setQuickCheckinStatus(e.target.value as 'available' | 'maintenance')
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none bg-white"
+                  >
+                    <option value="available">Available</option>
+                    <option value="maintenance">Needs Maintenance</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Return Notes (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={quickCheckinNotes}
+                  onChange={e => setQuickCheckinNotes(e.target.value)}
+                  placeholder="Optional inspection notes..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none resize-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setQuickCheckinAsset(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isCheckingInAsset}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold shadow-sm cursor-pointer"
+                >
+                  {isCheckingInAsset ? 'Checking In...' : 'Confirm Check In'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

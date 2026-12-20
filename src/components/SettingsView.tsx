@@ -26,6 +26,7 @@ import {
   RefreshCw,
   AlertCircle,
   CheckCircle2,
+  Package,
 } from 'lucide-react';
 import { SiteSettings, User } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -1361,6 +1362,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onChange={e => setFormData({ ...formData, masterAccountName: e.target.value })}
                 className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none"
               />
+            </div>
+          </div>
+
+          {/* Asset Management Module Configuration */}
+          <div className="space-y-4 pt-4 border-t border-slate-100">
+            <h3 className="font-bold text-sm text-slate-800 flex items-center gap-2">
+              <Package className="w-4 h-4 text-indigo-600" />
+              <span>Asset Management Module</span>
+            </h3>
+
+            {formData.assetManagementEnabled !== false ? (
+              <div className="p-3.5 bg-indigo-50/70 border border-indigo-200 rounded-xl text-xs text-indigo-950 leading-relaxed">
+                <strong className="font-bold block mb-0.5">Asset Tracking Active:</strong>
+                Admins can catalog instruments, equipment, sheet music, uniforms, and gear by Asset ID and location, check items in and out to students, and display checked-out items directly on each student&rsquo;s dashboard.
+              </div>
+            ) : (
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 leading-relaxed">
+                Asset Management is currently disabled. The Asset Management menu and checked-out asset panels on student dashboards are hidden. Existing asset records remain safely stored if you re-enable this feature later.
+              </div>
+            )}
+
+            <div className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/60">
+              <input
+                type="checkbox"
+                id="assetManagementEnabled"
+                checked={formData.assetManagementEnabled !== false}
+                onChange={e =>
+                  setFormData({ ...formData, assetManagementEnabled: e.target.checked })
+                }
+                className="w-4 h-4 mt-0.5 text-indigo-600 rounded border-slate-300 cursor-pointer"
+              />
+              <div>
+                <label
+                  htmlFor="assetManagementEnabled"
+                  className="text-xs font-semibold text-slate-800 cursor-pointer block"
+                >
+                  Enable Asset Management (Instruments, Equipment, Music &amp; Checkout)
+                </label>
+                <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                  Toggle this feature on or off for your organization. Turning it off hides Asset Management from the admin sidebar and hides checked-out asset listings from user dashboards without deleting stored inventory data.
+                </p>
+              </div>
             </div>
           </div>
 

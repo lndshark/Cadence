@@ -1,0 +1,1672 @@
+import React, { useState, useMemo } from 'react';
+import {
+  Package,
+  Plus,
+  Search,
+  MapPin,
+  Filter,
+  ArrowUpRight,
+  ArrowDownLeft,
+  Edit,
+  Trash2,
+  History,
+  CheckCircle2,
+  AlertTriangle,
+  Wrench,
+  LayoutList,
+  FolderKanban,
+  X,
+  Download,
+  User as UserIcon,
+  Calendar,
+  Tag,
+} from 'lucide-react';
+import { Asset, AssetHistoryEntry, AssetStatus, User } from '../types/ledger';
+import {
+  apiCreateAsset,
+  apiUpdateAsset,
+  apiDeleteAsset,
+  apiCheckoutAsset,
+  apiCheckinAsset,
+  apiFetchAssetHistory,
+} from '../services/api';
+import { formatDate, formatDateTime, exportCSV } from '../utils/formatters';
+
+const DEFAULT_CATEGORIES = [
+  'Instrument',
+  'Equipment',
+  'Music',
+  'Uniform',
+  'Electronics',
+  'Percussion',
+  'Case / Accessory',
+  'Other',
+];
+
+const CONDITIONS = ['Excellent', 'Good', 'Fair', 'Needs Repair'];
+
+interface AssetManagementViewProps {
+  assets: Asset[];
+  users: User[];
+  activeUser: User;
+  onReloadData: () => Promise<void>;
+  onNavigateToUser: (userId: string) => void;
+  showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
+}
+
+interface FlattenedStudent {
+  id: string;
+  userId: string;
+  name: string;
+  parentName: string;
+  section?: string;
+  graduationYear?: number | string;
+  schoolLevel?: string;
+  isInactive?: boolean;
+}
+
+function isAssetOverdue(asset: Asset): boolean {
+  if (asset.status !== 'checked_out' || !asset.dueDate) return false;
+  const today = new Date().toISOString().slice(0, 10);
+  return asset.dueDate < today;
+}
+
+function getStatusBadge(status: AssetStatus, overdue = false) {
+  if (status === 'checked_out') {
+    return overdue
+      ? {
+          label: 'Overdue',
+          className: 'bg-rose-50 text-rose-700 border-rose-200',
+        }
+      : {
+          label: 'Checked Out',
+          className: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+        };
+  }
+  if (status === 'available') {
+    return {
+      label: 'Available',
+      className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    };
+  }
+  if (status === 'maintenance') {
+    return {
+      label: 'Maintenance',
+      className: 'bg-amber-50 text-amber-700 border-amber-200',
+    };
+  }
+  return {
+    label: 'Retired',
+    className: 'bg-slate-100 text-slate-600 border-slate-200',
+  };
+}
+
+export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
+  assets,
+  users,
+  activeUser,
+  onReloadData,
+  onNavigateToUser,
+  showToast,
+}) => {
+  // Search, filter & view mode
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | AssetStatus | 'overdue'>('all');
+  const [locationFilter, setLocationFilter] = useState<string>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [viewMode, setViewMode] = useState<'table' | 'location'>('table');
+
+  // Create / Edit modal state
+  const [isEditorOpen, setIsEditorOpen] = useState(false);
+  const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
+  const [formState, setFormState] = useState({
+    assetTag: '',
+    name: '',
+    category: 'Instrument',
+    customCategory: '',
+    description: '',
+    location: '',
+    serialNumber: '',
+    condition: 'Good',
+    status: 'available' as 'available' | 'maintenance' | 'retired',
+  });
+  const [isSaving, setIsSaving] = useState(false);
+
+  // Checkout modal state
+  const [checkoutAsset, setCheckoutAsset] = useState<Asset | null>(null);
+  const [studentSearch, setStudentSearch] = useState('');
+  const [includeInactiveStudents, setIncludeInactiveStudents] = useState(false);
+  const [selectedStudentId, setSelectedStudentId] = useState('');
+  const [checkoutDueDate, setCheckoutDueDate] = useState('');
+  const [checkoutCondition, setCheckoutCondition] = useState('Good');
+  const [checkoutNotes, setCheckoutNotes] = useState('');
+
+  // Checkin modal state
+  const [checkinAsset, setCheckinAsset] = useState<Asset | null>(null);
+  const [checkinCondition, setCheckinCondition] = useState('Good');
+  const [checkinLocation, setCheckinLocation] = useState('');
+  const [checkinNotes, setCheckinNotes] = useState('');
+  const [checkinReturnStatus, setCheckinReturnStatus] = useState<'available' | 'maintenance'>('available');
+
+  // History modal state
+  const [historyAsset, setHistoryAsset] = useState<Asset | null>(null);
+  const [historyEntries, setHistoryEntries] = useState<AssetHistoryEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  // Delete confirmation modal state
+  const [deletingAsset, setDeletingAsset] = useState<Asset | null>(null);
+
+  // Flatten all students across non-master accounts
+  const allStudents = useMemo<FlattenedStudent[]>(() => {
+    const list: FlattenedStudent[] = [];
+    for (const u of users) {
+      if (u.id === 'system_master_account') continue;
+      for (const s of u.students || []) {
+        list.push({
+          id: s.id,
+          userId: u.id,
+          name: s.name,
+          parentName: u.name,
+          section: s.section,
+          graduationYear: s.graduationYear,
+          schoolLevel: s.schoolLevel,
+          isInactive: Boolean(s.isInactive),
+        });
+      }
+    }
+    return list.sort((a, b) => a.name.localeCompare(b.name));
+  }, [users]);
+
+  // Distinct locations & categories from existing assets
+  const distinctLocations = useMemo(() => {
+    const set = new Set<string>();
+    for (const a of assets) {
+      if (a.location && a.location.trim()) set.add(a.location.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [assets]);
+
+  const hasUnassignedLocation = useMemo(
+    () => assets.some(a => !a.location || !a.location.trim()),
+    [assets]
+  );
+
+  const distinctCategories = useMemo(() => {
+    const set = new Set<string>(DEFAULT_CATEGORIES);
+    for (const a of assets) {
+      if (a.category && a.category.trim()) set.add(a.category.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [assets]);
+
+  // Summary metrics
+  const stats = useMemo(() => {
+    let available = 0;
+    let checkedOut = 0;
+    let overdue = 0;
+    let maintenance = 0;
+    let retired = 0;
+    for (const a of assets) {
+      if (a.status === 'available') available++;
+      else if (a.status === 'checked_out') {
+        checkedOut++;
+        if (isAssetOverdue(a)) overdue++;
+      } else if (a.status === 'maintenance') maintenance++;
+      else if (a.status === 'retired') retired++;
+    }
+    return {
+      total: assets.length,
+      available,
+      checkedOut,
+      overdue,
+      maintenance,
+      retired,
+      locations: distinctLocations.length,
+    };
+  }, [assets, distinctLocations.length]);
+
+  // Filtered assets
+  const filteredAssets = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return assets.filter(a => {
+      if (statusFilter === 'overdue') {
+        if (!isAssetOverdue(a)) return false;
+      } else if (statusFilter !== 'all' && a.status !== statusFilter) {
+        return false;
+      }
+
+      if (locationFilter !== 'all') {
+        if (locationFilter === '__unassigned__') {
+          if (a.location && a.location.trim()) return false;
+        } else if ((a.location || '').trim() !== locationFilter) {
+          return false;
+        }
+      }
+
+      if (categoryFilter !== 'all' && a.category !== categoryFilter) {
+        return false;
+      }
+
+      if (q) {
+        const haystack = [
+          a.assetTag,
+          a.name,
+          a.category,
+          a.description,
+          a.location,
+          a.serialNumber,
+          a.condition,
+          a.checkedOutStudentName,
+          a.checkedOutParentName,
+          a.checkedOutStudentSection,
+          a.checkoutNotes,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [assets, searchQuery, statusFilter, locationFilter, categoryFilter]);
+
+  // Group filtered assets by location for Location View
+  const groupedByLocation = useMemo(() => {
+    const map = new Map<string, Asset[]>();
+    for (const a of filteredAssets) {
+      const key = a.location && a.location.trim() ? a.location.trim() : 'Unassigned Location';
+      const bucket = map.get(key) || [];
+      bucket.push(a);
+      map.set(key, bucket);
+    }
+    return Array.from(map.entries()).sort((a, b) => {
+      if (a[0] === 'Unassigned Location') return 1;
+      if (b[0] === 'Unassigned Location') return -1;
+      return a[0].localeCompare(b[0]);
+    });
+  }, [filteredAssets]);
+
+  // Filter students in Checkout modal
+  const checkoutStudentOptions = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    return allStudents.filter(s => {
+      if (!includeInactiveStudents && s.isInactive) return false;
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.parentName.toLowerCase().includes(q) ||
+        (s.section || '').toLowerCase().includes(q) ||
+        String(s.graduationYear || '').includes(q)
+      );
+    });
+  }, [allStudents, studentSearch, includeInactiveStudents]);
+
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    statusFilter !== 'all' ||
+    locationFilter !== 'all' ||
+    categoryFilter !== 'all';
+
+  const clearFilters = () => {
+    setSearchQuery('');
+    setStatusFilter('all');
+    setLocationFilter('all');
+    setCategoryFilter('all');
+  };
+
+  // Modal openers
+  const openCreateModal = () => {
+    setEditingAsset(null);
+    setFormState({
+      assetTag: '',
+      name: '',
+      category: 'Instrument',
+      customCategory: '',
+      description: '',
+      location: '',
+      serialNumber: '',
+      condition: 'Good',
+      status: 'available',
+    });
+    setIsEditorOpen(true);
+  };
+
+  const openEditModal = (asset: Asset) => {
+    const isPreset = DEFAULT_CATEGORIES.includes(asset.category);
+    setEditingAsset(asset);
+    setFormState({
+      assetTag: asset.assetTag,
+      name: asset.name,
+      category: isPreset ? asset.category : '__custom__',
+      customCategory: isPreset ? '' : asset.category,
+      description: asset.description || '',
+      location: asset.location || '',
+      serialNumber: asset.serialNumber || '',
+      condition: asset.condition || 'Good',
+      status:
+        asset.status === 'maintenance' || asset.status === 'retired'
+          ? asset.status
+          : 'available',
+    });
+    setIsEditorOpen(true);
+  };
+
+  const openCheckoutModal = (asset: Asset) => {
+    setCheckoutAsset(asset);
+    setStudentSearch('');
+    setIncludeInactiveStudents(false);
+    setSelectedStudentId('');
+    setCheckoutDueDate('');
+    setCheckoutCondition(asset.condition || 'Good');
+    setCheckoutNotes('');
+  };
+
+  const openCheckinModal = (asset: Asset) => {
+    setCheckinAsset(asset);
+    setCheckinCondition(asset.condition || 'Good');
+    setCheckinLocation(asset.location || '');
+    setCheckinNotes('');
+    setCheckinReturnStatus('available');
+  };
+
+  const openHistoryModal = async (asset: Asset) => {
+    setHistoryAsset(asset);
+    setHistoryEntries([]);
+    setHistoryLoading(true);
+    try {
+      const entries = await apiFetchAssetHistory(asset.id);
+      setHistoryEntries(entries);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to load asset history', 'error');
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  // Mutations
+  const handleSaveAsset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const resolvedCategory =
+      formState.category === '__custom__'
+        ? formState.customCategory.trim() || 'Other'
+        : formState.category;
+
+    if (!formState.assetTag.trim() || !formState.name.trim()) {
+      showToast('Asset ID and Name are required.', 'error');
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const payload = {
+        assetTag: formState.assetTag.trim(),
+        name: formState.name.trim(),
+        category: resolvedCategory,
+        description: formState.description.trim(),
+        location: formState.location.trim(),
+        serialNumber: formState.serialNumber.trim(),
+        condition: formState.condition,
+        status: formState.status,
+        authorName: activeUser.name,
+      };
+
+      if (editingAsset) {
+        await apiUpdateAsset(editingAsset.id, payload);
+        showToast(`Updated asset ${payload.assetTag}.`);
+      } else {
+        await apiCreateAsset(payload);
+        showToast(`Created asset ${payload.assetTag}.`);
+      }
+      setIsEditorOpen(false);
+      await onReloadData();
+    } catch (err: any) {
+      showToast(err.message || 'Failed to save asset', 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleConfirmCheckout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!checkoutAsset || !selectedStudentId) {
+      showToast('Please select a student first.', 'error');
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const updated = await apiCheckoutAsset(checkoutAsset.id, {
+        studentId: selectedStudentId,
+        dueDate: checkoutDueDate || undefined,
+        condition: checkoutCondition,
+        notes: checkoutNotes.trim() || undefined,
+        authorName: activeUser.name,
+      });
+      showToast(
+        `Checked out ${updated.assetTag} to ${updated.checkedOutStudentName || 'student'}.`
+      );
+      setCheckoutAsset(null);
+      await onReloadData();
+    } catch (err: any) {
+      showToast(err.message || 'Checkout failed', 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleConfirmCheckin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!checkinAsset) return;
+    setIsSaving(true);
+    try {
+      const updated = await apiCheckinAsset(checkinAsset.id, {
+        condition: checkinCondition,
+        location: checkinLocation.trim(),
+        notes: checkinNotes.trim() || undefined,
+        returnStatus: checkinReturnStatus,
+        authorName: activeUser.name,
+      });
+      showToast(
+        `Checked in ${updated.assetTag} (${
+          updated.status === 'maintenance' ? 'flagged for maintenance' : 'now available'
+        }).`
+      );
+      setCheckinAsset(null);
+      await onReloadData();
+    } catch (err: any) {
+      showToast(err.message || 'Check-in failed', 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingAsset) return;
+    setIsSaving(true);
+    try {
+      await apiDeleteAsset(deletingAsset.id, activeUser.name);
+      showToast(`Deleted asset ${deletingAsset.assetTag}.`);
+      setDeletingAsset(null);
+      await onReloadData();
+    } catch (err: any) {
+      showToast(err.message || 'Failed to delete asset', 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleExportCSV = () => {
+    const headers = [
+      'Asset ID',
+      'Name',
+      'Category',
+      'Status',
+      'Location',
+      'Condition',
+      'Serial Number',
+      'Checked Out To (Student)',
+      'Account / Parent',
+      'Checked Out Date',
+      'Due Date',
+      'Description',
+      'Checkout Notes',
+    ];
+    const rows = filteredAssets.map(a => [
+      a.assetTag,
+      a.name,
+      a.category,
+      a.status === 'checked_out' ? 'Checked Out' : a.status,
+      a.location || '',
+      a.condition || '',
+      a.serialNumber || '',
+      a.checkedOutStudentName || '',
+      a.checkedOutParentName || '',
+      a.checkedOutAt ? formatDate(a.checkedOutAt) : '',
+      a.dueDate ? formatDate(a.dueDate) : '',
+      a.description || '',
+      a.checkoutNotes || '',
+    ]);
+    exportCSV(`asset-inventory-${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+    showToast(`Exported ${filteredAssets.length} asset(s) to CSV.`, 'info');
+  };
+
+  const renderAssetTable = (rows: Asset[], hideLocationCol = false) => (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left border-collapse">
+        <thead>
+          <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            <th className="py-3 px-4">Asset ID &amp; Item</th>
+            <th className="py-3 px-4">Category</th>
+            {!hideLocationCol && <th className="py-3 px-4">Location</th>}
+            <th className="py-3 px-4">Condition</th>
+            <th className="py-3 px-4">Status</th>
+            <th className="py-3 px-4">Assigned Student</th>
+            <th className="py-3 px-4 text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100 text-xs">
+          {rows.map(asset => {
+            const overdue = isAssetOverdue(asset);
+            const badge = getStatusBadge(asset.status, overdue);
+            return (
+              <tr key={asset.id} className="hover:bg-slate-50/80 transition-colors">
+                <td className="py-3.5 px-4 align-top">
+                  <div className="flex items-start gap-2.5">
+                    <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 border border-slate-200 shrink-0 mt-0.5">
+                      {asset.assetTag}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 leading-snug">{asset.name}</div>
+                      {asset.description && (
+                        <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-2 max-w-xs">
+                          {asset.description}
+                        </div>
+                      )}
+                      {asset.serialNumber && (
+                        <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                          S/N: {asset.serialNumber}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </td>
+                <td className="py-3.5 px-4 align-top">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100/80 text-slate-700 font-medium text-[11px]">
+                    <Tag className="w-3 h-3 text-slate-400" />
+                    {asset.category}
+                  </span>
+                </td>
+                {!hideLocationCol && (
+                  <td className="py-3.5 px-4 align-top">
+                    {asset.location ? (
+                      <span className="inline-flex items-center gap-1 text-slate-700 font-medium">
+                        <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span>{asset.location}</span>
+                      </span>
+                    ) : (
+                      <span className="text-slate-400 italic">Unassigned</span>
+                    )}
+                  </td>
+                )}
+                <td className="py-3.5 px-4 align-top">
+                  <span
+                    className={`text-[11px] font-medium ${
+                      asset.condition === 'Needs Repair'
+                        ? 'text-rose-600 font-semibold'
+                        : asset.condition === 'Fair'
+                        ? 'text-amber-700'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    {asset.condition || 'Good'}
+                  </span>
+                </td>
+                <td className="py-3.5 px-4 align-top">
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${badge.className}`}
+                  >
+                    {badge.label}
+                  </span>
+                </td>
+                <td className="py-3.5 px-4 align-top">
+                  {asset.status === 'checked_out' && asset.checkedOutStudentName ? (
+                    <div className="space-y-0.5">
+                      {asset.checkedOutUserId ? (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateToUser(asset.checkedOutUserId!)}
+                          className="font-semibold text-blue-600 hover:text-blue-800 hover:underline text-left flex items-center gap-1 cursor-pointer"
+                        >
+                          <UserIcon className="w-3 h-3 shrink-0" />
+                          <span>{asset.checkedOutStudentName}</span>
+                        </button>
+                      ) : (
+                        <div className="font-semibold text-slate-800">
+                          {asset.checkedOutStudentName}
+                        </div>
+                      )}
+                      {asset.checkedOutParentName && (
+                        <div className="text-[11px] text-slate-500">
+                          Acct: {asset.checkedOutParentName}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-400">
+                        {asset.checkedOutAt && <span>Out {formatDate(asset.checkedOutAt)}</span>}
+                        {asset.dueDate && (
+                          <span
+                            className={
+                              overdue ? 'text-rose-600 font-semibold' : 'text-slate-500'
+                            }
+                          >
+                            Due {formatDate(asset.dueDate)}
+                          </span>
+                        )}
+                      </div>
+                      {asset.checkoutNotes && (
+                        <div className="text-[10px] text-slate-500 italic max-w-[200px] truncate" title={asset.checkoutNotes}>
+                          &ldquo;{asset.checkoutNotes}&rdquo;
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <span className="text-slate-400">—</span>
+                  )}
+                </td>
+                <td className="py-3.5 px-4 align-top text-right">
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    {asset.status === 'available' && (
+                      <button
+                        type="button"
+                        onClick={() => openCheckoutModal(asset)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                        title="Check out to a student"
+                      >
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                        <span>Check Out</span>
+                      </button>
+                    )}
+                    {asset.status === 'checked_out' && (
+                      <button
+                        type="button"
+                        onClick={() => openCheckinModal(asset)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                        title="Check asset back in"
+                      >
+                        <ArrowDownLeft className="w-3.5 h-3.5" />
+                        <span>Check In</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openHistoryModal(asset)}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
+                      title="Custody history"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(asset)}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors cursor-pointer"
+                      title="Edit asset"
+                    >
+                      <Edit className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingAsset(asset)}
+                      disabled={asset.status === 'checked_out'}
+                      className={`p-1.5 rounded-lg transition-colors ${
+                        asset.status === 'checked_out'
+                          ? 'text-slate-300 cursor-not-allowed'
+                          : 'text-slate-500 hover:text-rose-600 hover:bg-rose-50 cursor-pointer'
+                      }`}
+                      title={
+                        asset.status === 'checked_out'
+                          ? 'Check asset in before deleting'
+                          : 'Delete asset'
+                      }
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Page Header */}
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2.5">
+            <Package className="w-6 h-6 text-indigo-600" />
+            <span>Asset Management</span>
+          </h1>
+          <p className="text-sm text-slate-500 mt-0.5">
+            Catalog instruments, equipment, sheet music, and gear, track storage locations, and manage student check-in/check-out.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {assets.length > 0 && (
+            <button
+              type="button"
+              onClick={handleExportCSV}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add Asset</span>
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Summary Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+        <button
+          type="button"
+          onClick={() => setStatusFilter('all')}
+          className={`text-left bg-white rounded-2xl p-4 border shadow-2xs transition-all cursor-pointer ${
+            statusFilter === 'all'
+              ? 'border-blue-300 ring-2 ring-blue-100'
+              : 'border-slate-200/80 hover:border-slate-300'
+          }`}
+        >
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            Total Assets
+          </div>
+          <div className="text-2xl font-bold text-slate-900 mt-1">{stats.total}</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">All cataloged items</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStatusFilter(statusFilter === 'available' ? 'all' : 'available')}
+          className={`text-left bg-white rounded-2xl p-4 border shadow-2xs transition-all cursor-pointer ${
+            statusFilter === 'available'
+              ? 'border-emerald-400 ring-2 ring-emerald-100'
+              : 'border-slate-200/80 hover:border-emerald-200'
+          }`}
+        >
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 flex items-center gap-1">
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            <span>Available</span>
+          </div>
+          <div className="text-2xl font-bold text-emerald-700 mt-1">{stats.available}</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Ready for checkout</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStatusFilter(statusFilter === 'checked_out' ? 'all' : 'checked_out')}
+          className={`text-left bg-white rounded-2xl p-4 border shadow-2xs transition-all cursor-pointer ${
+            statusFilter === 'checked_out'
+              ? 'border-indigo-400 ring-2 ring-indigo-100'
+              : 'border-slate-200/80 hover:border-indigo-200'
+          }`}
+        >
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-700 flex items-center gap-1">
+            <ArrowUpRight className="w-3.5 h-3.5" />
+            <span>Checked Out</span>
+          </div>
+          <div className="flex items-baseline gap-2 mt-1">
+            <span className="text-2xl font-bold text-indigo-700">{stats.checkedOut}</span>
+            {stats.overdue > 0 && (
+              <span className="text-[11px] font-semibold text-rose-600">
+                ({stats.overdue} overdue)
+              </span>
+            )}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Assigned to students</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStatusFilter(statusFilter === 'maintenance' ? 'all' : 'maintenance')}
+          className={`text-left bg-white rounded-2xl p-4 border shadow-2xs transition-all cursor-pointer ${
+            statusFilter === 'maintenance'
+              ? 'border-amber-400 ring-2 ring-amber-100'
+              : 'border-slate-200/80 hover:border-amber-200'
+          }`}
+        >
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-700 flex items-center gap-1">
+            <Wrench className="w-3.5 h-3.5" />
+            <span>Maintenance</span>
+          </div>
+          <div className="text-2xl font-bold text-amber-700 mt-1">{stats.maintenance}</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            {stats.retired > 0 ? `${stats.retired} retired` : 'Needs repair / service'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setViewMode(prev => (prev === 'location' ? 'table' : 'location'))}
+          className={`text-left bg-white rounded-2xl p-4 border shadow-2xs transition-all cursor-pointer col-span-2 lg:col-span-1 ${
+            viewMode === 'location'
+              ? 'border-slate-800 ring-2 ring-slate-200'
+              : 'border-slate-200/80 hover:border-slate-300'
+          }`}
+        >
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 flex items-center gap-1">
+            <MapPin className="w-3.5 h-3.5" />
+            <span>Locations</span>
+          </div>
+          <div className="text-2xl font-bold text-slate-900 mt-1">{stats.locations}</div>
+          <div className="text-[11px] text-blue-600 font-medium mt-0.5">
+            {viewMode === 'location' ? 'Showing grouped view' : 'Click to group by location'}
+          </div>
+        </button>
+      </div>
+
+      {/* Search, Filters & View Mode Bar */}
+      <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs space-y-3">
+        <div className="flex flex-col lg:flex-row gap-3">
+          {/* Omni-Search */}
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              placeholder="Search by Asset ID, name, serial #, location, category, or student..."
+              className="w-full pl-10 pr-9 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Filter Dropdowns */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
+              <Filter className="w-3.5 h-3.5 text-slate-400" />
+              <select
+                value={statusFilter}
+                onChange={e => setStatusFilter(e.target.value as any)}
+                className="bg-transparent text-xs font-medium text-slate-700 outline-none cursor-pointer"
+                aria-label="Filter by status"
+              >
+                <option value="all">All Statuses</option>
+                <option value="available">Available</option>
+                <option value="checked_out">Checked Out</option>
+                {stats.overdue > 0 && <option value="overdue">Overdue Only</option>}
+                <option value="maintenance">Maintenance</option>
+                <option value="retired">Retired</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
+              <MapPin className="w-3.5 h-3.5 text-slate-400" />
+              <select
+                value={locationFilter}
+                onChange={e => setLocationFilter(e.target.value)}
+                className="bg-transparent text-xs font-medium text-slate-700 outline-none cursor-pointer max-w-[160px]"
+                aria-label="Filter by location"
+              >
+                <option value="all">All Locations</option>
+                {distinctLocations.map(loc => (
+                  <option key={loc} value={loc}>
+                    {loc}
+                  </option>
+                ))}
+                {hasUnassignedLocation && <option value="__unassigned__">Unassigned Location</option>}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
+              <Tag className="w-3.5 h-3.5 text-slate-400" />
+              <select
+                value={categoryFilter}
+                onChange={e => setCategoryFilter(e.target.value)}
+                className="bg-transparent text-xs font-medium text-slate-700 outline-none cursor-pointer"
+                aria-label="Filter by category"
+              >
+                <option value="all">All Categories</option>
+                {distinctCategories.map(cat => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* View Toggle */}
+            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  viewMode === 'table'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <LayoutList className="w-3.5 h-3.5" />
+                <span>List</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('location')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  viewMode === 'location'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <FolderKanban className="w-3.5 h-3.5" />
+                <span>By Location</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+          <span>
+            Showing <strong className="text-slate-800">{filteredAssets.length}</strong> of{' '}
+            <strong className="text-slate-800">{assets.length}</strong> asset
+            {assets.length === 1 ? '' : 's'}
+          </span>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="text-blue-600 hover:text-blue-800 font-semibold cursor-pointer"
+            >
+              Clear Filters
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Content: Empty / Table View / Location Grouped View */}
+      {assets.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-12 text-center shadow-2xs">
+          <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto mb-3">
+            <Package className="w-6 h-6" />
+          </div>
+          <h3 className="text-base font-bold text-slate-900">No assets cataloged yet</h3>
+          <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 leading-relaxed">
+            Add instruments, equipment, sheet music, uniforms, or other organization items to track storage locations and student checkouts.
+          </p>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add Your First Asset</span>
+          </button>
+        </div>
+      ) : filteredAssets.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-10 text-center shadow-2xs">
+          <p className="text-sm font-semibold text-slate-700">No assets match your current filters.</p>
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="mt-3 text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
+          >
+            Reset all filters
+          </button>
+        </div>
+      ) : viewMode === 'table' ? (
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
+          {renderAssetTable(filteredAssets, false)}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {groupedByLocation.map(([locName, locAssets]) => {
+            const locAvail = locAssets.filter(a => a.status === 'available').length;
+            const locOut = locAssets.filter(a => a.status === 'checked_out').length;
+            return (
+              <div
+                key={locName}
+                className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden"
+              >
+                <div className="px-4 py-3 bg-slate-50 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <MapPin className="w-4 h-4 text-indigo-600" />
+                    <h3 className="text-sm font-bold text-slate-900">{locName}</h3>
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700">
+                      {locAssets.length} item{locAssets.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3 text-[11px] font-semibold">
+                    <span className="text-emerald-700">{locAvail} available</span>
+                    <span className="text-indigo-700">{locOut} checked out</span>
+                  </div>
+                </div>
+                {renderAssetTable(locAssets, true)}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* ========================================= */}
+      {/* CREATE / EDIT ASSET MODAL                 */}
+      {/* ========================================= */}
+      {isEditorOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <Package className="w-4 h-4 text-indigo-600" />
+                <h2 className="text-base font-bold text-slate-900">
+                  {editingAsset ? `Edit Asset (${editingAsset.assetTag})` : 'Create New Asset'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsEditorOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveAsset} className="p-5 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Asset ID <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={64}
+                    value={formState.assetTag}
+                    onChange={e => setFormState({ ...formState, assetTag: e.target.value })}
+                    placeholder="e.g., INST-001, MUS-042"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono focus:border-blue-500 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Category <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    value={formState.category}
+                    onChange={e => setFormState({ ...formState, category: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none bg-white"
+                  >
+                    {DEFAULT_CATEGORIES.map(cat => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                    <option value="__custom__">Custom Category...</option>
+                  </select>
+                </div>
+              </div>
+
+              {formState.category === '__custom__' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Custom Category Name <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={64}
+                    value={formState.customCategory}
+                    onChange={e => setFormState({ ...formState, customCategory: e.target.value })}
+                    placeholder="e.g., Guard Flag, Sound System"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Asset Name <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={160}
+                  value={formState.name}
+                  onChange={e => setFormState({ ...formState, name: e.target.value })}
+                  placeholder="e.g., Yamaha YAS-280 Alto Saxophone"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Storage Location
+                  </label>
+                  <input
+                    type="text"
+                    list="asset-location-suggestions"
+                    maxLength={120}
+                    value={formState.location}
+                    onChange={e => setFormState({ ...formState, location: e.target.value })}
+                    placeholder="e.g., Band Room A, Music Library"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none"
+                  />
+                  <datalist id="asset-location-suggestions">
+                    {distinctLocations.map(loc => (
+                      <option key={loc} value={loc} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Serial Number
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={formState.serialNumber}
+                    onChange={e => setFormState({ ...formState, serialNumber: e.target.value })}
+                    placeholder="Optional manufacturer serial #"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono focus:border-blue-500 outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Condition
+                  </label>
+                  <select
+                    value={formState.condition}
+                    onChange={e => setFormState({ ...formState, condition: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none bg-white"
+                  >
+                    {CONDITIONS.map(c => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Availability Status
+                  </label>
+                  {editingAsset?.status === 'checked_out' ? (
+                    <div className="px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-semibold">
+                      Checked Out (use Check In to change)
+                    </div>
+                  ) : (
+                    <select
+                      value={formState.status}
+                      onChange={e =>
+                        setFormState({
+                          ...formState,
+                          status: e.target.value as 'available' | 'maintenance' | 'retired',
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none bg-white"
+                    >
+                      <option value="available">Available</option>
+                      <option value="maintenance">Maintenance</option>
+                      <option value="retired">Retired</option>
+                    </select>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Description / Accessories Included
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={1000}
+                  value={formState.description}
+                  onChange={e => setFormState({ ...formState, description: e.target.value })}
+                  placeholder="Describe model details, case contents, accessories, or special notes..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none resize-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsEditorOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold shadow-sm cursor-pointer"
+                >
+                  {isSaving ? 'Saving...' : editingAsset ? 'Save Changes' : 'Create Asset'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================= */}
+      {/* CHECK OUT ASSET MODAL                     */}
+      {/* ========================================= */}
+      {checkoutAsset && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <ArrowUpRight className="w-4 h-4 text-blue-600" />
+                <h2 className="text-base font-bold text-slate-900">Check Out Asset</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckoutAsset(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmCheckout} className="p-5 space-y-4">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5">
+                <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-800 shrink-0">
+                  {checkoutAsset.assetTag}
+                </span>
+                <div className="text-xs min-w-0">
+                  <div className="font-bold text-slate-900">{checkoutAsset.name}</div>
+                  <div className="text-[11px] text-slate-500">
+                    {checkoutAsset.category}
+                    {checkoutAsset.location ? ` • ${checkoutAsset.location}` : ''}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Assign to Student <span className="text-rose-500">*</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeInactiveStudents}
+                      onChange={e => setIncludeInactiveStudents(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <span>Include inactive</span>
+                  </label>
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={studentSearch}
+                    onChange={e => setStudentSearch(e.target.value)}
+                    placeholder="Filter students by name, parent, section, or grad year..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none"
+                  />
+                </div>
+
+                <div className="max-h-44 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
+                  {checkoutStudentOptions.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-slate-400">
+                      No matching students found.
+                    </div>
+                  ) : (
+                    checkoutStudentOptions.map(st => {
+                      const isSelected = selectedStudentId === st.id;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setSelectedStudentId(st.id)}
+                          className={`w-full text-left px-3 py-2 text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-blue-50 text-blue-900 font-semibold'
+                              : 'hover:bg-slate-50 text-slate-700'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate flex items-center gap-1.5">
+                              <span>{st.name}</span>
+                              {st.isInactive && (
+                                <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-200 text-slate-600">
+                                  Inactive
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-500 truncate">
+                              Acct: {st.parentName}
+                              {st.section ? ` • ${st.section}` : ''}
+                              {st.graduationYear ? ` • Class of ${st.graduationYear}` : ''}
+                            </div>
+                          </div>
+                          {isSelected && (
+                            <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Return Due Date (Optional)
+                  </label>
+                  <input
+                    type="date"
+                    value={checkoutDueDate}
+                    onChange={e => setCheckoutDueDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Condition at Checkout
+                  </label>
+                  <select
+                    value={checkoutCondition}
+                    onChange={e => setCheckoutCondition(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none bg-white"
+                  >
+                    {CONDITIONS.map(c => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Checkout Notes
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={checkoutNotes}
+                  onChange={e => setCheckoutNotes(e.target.value)}
+                  placeholder="Optional notes (e.g., mouthpiece, neck strap, lock combination)..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none resize-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setCheckoutAsset(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving || !selectedStudentId}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold shadow-sm cursor-pointer"
+                >
+                  {isSaving ? 'Checking Out...' : 'Confirm Check Out'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================= */}
+      {/* CHECK IN ASSET MODAL                      */}
+      {/* ========================================= */}
+      {checkinAsset && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <ArrowDownLeft className="w-4 h-4 text-emerald-600" />
+                <h2 className="text-base font-bold text-slate-900">Check In Asset</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckinAsset(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmCheckin} className="p-5 space-y-4">
+              <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200 text-xs space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-white border border-emerald-200 text-slate-800">
+                    {checkinAsset.assetTag}
+                  </span>
+                  <span className="font-bold text-slate-900">{checkinAsset.name}</span>
+                </div>
+                {checkinAsset.checkedOutStudentName && (
+                  <div className="text-[11px] text-emerald-900">
+                    Returning from <strong>{checkinAsset.checkedOutStudentName}</strong>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Return Condition
+                  </label>
+                  <select
+                    value={checkinCondition}
+                    onChange={e => setCheckinCondition(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none bg-white"
+                  >
+                    {CONDITIONS.map(c => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Status After Check-In
+                  </label>
+                  <select
+                    value={checkinReturnStatus}
+                    onChange={e =>
+                      setCheckinReturnStatus(e.target.value as 'available' | 'maintenance')
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none bg-white"
+                  >
+                    <option value="available">Available</option>
+                    <option value="maintenance">Needs Maintenance</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Return Storage Location
+                </label>
+                <input
+                  type="text"
+                  list="asset-location-suggestions"
+                  maxLength={120}
+                  value={checkinLocation}
+                  onChange={e => setCheckinLocation(e.target.value)}
+                  placeholder="Confirm or update storage location"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Check-In Notes
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={checkinNotes}
+                  onChange={e => setCheckinNotes(e.target.value)}
+                  placeholder="Optional inspection notes upon return..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none resize-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setCheckinAsset(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold shadow-sm cursor-pointer"
+                >
+                  {isSaving ? 'Checking In...' : 'Confirm Check In'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================= */}
+      {/* ASSET HISTORY MODAL                       */}
+      {/* ========================================= */}
+      {historyAsset && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <History className="w-4 h-4 text-slate-600 shrink-0" />
+                <div className="truncate">
+                  <h2 className="text-sm font-bold text-slate-900 truncate">
+                    Custody History — {historyAsset.assetTag}
+                  </h2>
+                  <p className="text-[11px] text-slate-500 truncate">{historyAsset.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryAsset(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto flex-1 space-y-3">
+              {historyLoading ? (
+                <div className="py-8 text-center text-xs text-slate-400">Loading history...</div>
+              ) : historyEntries.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-400">
+                  No custody records logged yet.
+                </div>
+              ) : (
+                historyEntries.map(entry => {
+                  const isOut = entry.action === 'checked_out';
+                  const isIn = entry.action === 'checked_in';
+                  return (
+                    <div
+                      key={entry.id}
+                      className="p-3 rounded-xl border border-slate-200/80 bg-slate-50/60 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide ${
+                            isOut
+                              ? 'bg-indigo-100 text-indigo-700'
+                              : isIn
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {entry.action.replace('_', ' ')}
+                        </span>
+                        <span className="text-[10px] text-slate-400 flex items-center gap-1">
+                          <Calendar className="w-3 h-3" />
+                          {formatDateTime(entry.timestamp)}
+                        </span>
+                      </div>
+                      {entry.studentName && (
+                        <div className="text-slate-800 font-medium">
+                          Student: <strong>{entry.studentName}</strong>
+                        </div>
+                      )}
+                      {entry.notes && <p className="text-slate-600 leading-relaxed">{entry.notes}</p>}
+                      <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-400 pt-0.5">
+                        {entry.actorName && <span>By {entry.actorName}</span>}
+                        {entry.condition && <span>Condition: {entry.condition}</span>}
+                        {entry.location && <span>Location: {entry.location}</span>}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-100 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setHistoryAsset(null)}
+                className="px-4 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================= */}
+      {/* DELETE CONFIRMATION MODAL                 */}
+      {/* ========================================= */}
+      {deletingAsset && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-sm p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Delete Asset?</h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Are you sure you want to permanently delete{' '}
+                  <strong>
+                    {deletingAsset.assetTag} ({deletingAsset.name})
+                  </strong>{' '}
+                  and its custody history?
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeletingAsset(null)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={handleConfirmDelete}
+                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+              >
+                {isSaving ? 'Deleting...' : 'Delete Asset'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

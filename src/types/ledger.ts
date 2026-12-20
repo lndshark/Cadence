@@ -87,6 +87,46 @@ export interface SiteSettings {
   csvExportDetailMode?: 'detail' | 'summary';
   calendarFeedUrl?: string;
   calendarName?: string;
+  assetManagementEnabled?: boolean;
+}
+
+export type AssetStatus = 'available' | 'checked_out' | 'maintenance' | 'retired';
+export type AssetCondition = 'Excellent' | 'Good' | 'Fair' | 'Needs Repair' | string;
+
+export interface Asset {
+  id: string;
+  assetTag: string;
+  name: string;
+  category: string;
+  description?: string | null;
+  location?: string | null;
+  serialNumber?: string | null;
+  condition?: AssetCondition | null;
+  status: AssetStatus;
+  checkedOutStudentId?: string | null;
+  checkedOutUserId?: string | null;
+  checkedOutStudentName?: string | null;
+  checkedOutParentName?: string | null;
+  checkedOutStudentSection?: string | null;
+  checkedOutAt?: string | null;
+  dueDate?: string | null;
+  checkoutNotes?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AssetHistoryEntry {
+  id: string;
+  assetId: string;
+  action: 'created' | 'checked_out' | 'checked_in' | 'updated' | string;
+  studentId?: string | null;
+  studentName?: string | null;
+  userId?: string | null;
+  actorName?: string | null;
+  notes?: string | null;
+  condition?: string | null;
+  location?: string | null;
+  timestamp: string;
 }
 
 export interface CalendarEvent {

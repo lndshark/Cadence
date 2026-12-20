@@ -288,6 +288,52 @@ function initSchema(db: Database) {
   db.run(`CREATE INDEX IF NOT EXISTS idx_email_queue_status_priority ON email_queue(status, priority DESC, created_at ASC);`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_email_queue_sent_at ON email_queue(sent_at);`);
 
+  // 10. Assets table (Instruments, Equipment, Music, Uniforms, etc.)
+  db.run(`
+    CREATE TABLE IF NOT EXISTS assets (
+      id TEXT PRIMARY KEY,
+      asset_tag TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'Instrument',
+      description TEXT,
+      location TEXT,
+      serial_number TEXT,
+      condition TEXT DEFAULT 'Good',
+      status TEXT NOT NULL DEFAULT 'available' CHECK(status IN ('available', 'checked_out', 'maintenance', 'retired')),
+      checked_out_student_id TEXT,
+      checked_out_user_id TEXT,
+      checked_out_at TEXT,
+      due_date TEXT,
+      checkout_notes TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_assets_status ON assets(status);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_assets_location ON assets(location);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_assets_category ON assets(category);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_assets_student ON assets(checked_out_student_id);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_assets_user ON assets(checked_out_user_id);`);
+
+  // 11. Asset Custody History table
+  db.run(`
+    CREATE TABLE IF NOT EXISTS asset_history (
+      id TEXT PRIMARY KEY,
+      asset_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      student_id TEXT,
+      student_name TEXT,
+      user_id TEXT,
+      actor_name TEXT,
+      notes TEXT,
+      condition TEXT,
+      location TEXT,
+      timestamp TEXT NOT NULL,
+      FOREIGN KEY (asset_id) REFERENCES assets(id) ON DELETE CASCADE
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_asset_history_asset_id ON asset_history(asset_id, timestamp DESC);`);
+
   // Seed default admin if no users exist
   const adminCheck = db.exec("SELECT COUNT(*) as count FROM users WHERE is_admin = 1 AND id != 'system_master_account'");
   const adminCount = adminCheck.length > 0 && adminCheck[0].values.length > 0 ? (adminCheck[0].values[0][0] as number) : 0;
@@ -375,7 +421,8 @@ function initSchema(db: Database) {
     masterAccountName: 'Master Account',
     csvExportDetailMode: 'detail',
     calendarFeedUrl: '',
-    calendarName: ''
+    calendarName: '',
+    assetManagementEnabled: '1'
   };
 
   for (const [k, v] of Object.entries(defaultSettings)) {
