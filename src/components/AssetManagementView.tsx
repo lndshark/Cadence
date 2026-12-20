@@ -25,6 +25,7 @@ import {
   MessageSquare,
   RotateCcw,
   Clock,
+  Sparkles,
 } from 'lucide-react';
 import { Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus, SiteSettings, User } from '../types/ledger';
 import {
@@ -45,6 +46,7 @@ import {
   DEFAULT_ASSET_REMINDER_TEMPLATE,
   renderAssetReminderEmail,
 } from '../utils/assetReminders';
+import { generateNextAssetTag } from '../utils/assetId';
 
 const DEFAULT_CATEGORIES = [
   'Instrument',
@@ -161,6 +163,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
     condition: 'Good',
     status: 'available' as 'available' | 'maintenance' | 'retired',
   });
+  const [isAssetTagManual, setIsAssetTagManual] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
   // Checkout modal state
@@ -391,11 +394,30 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
     setCategoryFilter('all');
   };
 
+  const resolvedEditorCategory =
+    formState.category === '__custom__'
+      ? formState.customCategory.trim() || 'Other'
+      : formState.category;
+
+  const suggestedAssetTag = useMemo(
+    () => generateNextAssetTag(resolvedEditorCategory, assets),
+    [resolvedEditorCategory, assets]
+  );
+
+  const isDuplicateAssetTag = useMemo(() => {
+    const clean = formState.assetTag.trim().toLowerCase();
+    if (!clean) return false;
+    return assets.some(
+      a => a.id !== editingAsset?.id && a.assetTag.trim().toLowerCase() === clean
+    );
+  }, [formState.assetTag, assets, editingAsset]);
+
   // Modal openers
   const openCreateModal = () => {
     setEditingAsset(null);
+    setIsAssetTagManual(false);
     setFormState({
-      assetTag: '',
+      assetTag: generateNextAssetTag('Instrument', assets),
       name: '',
       category: 'Instrument',
       customCategory: '',
@@ -411,6 +433,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
   const openEditModal = (asset: Asset) => {
     const isPreset = DEFAULT_CATEGORIES.includes(asset.category);
     setEditingAsset(asset);
+    setIsAssetTagManual(true);
     setFormState({
       assetTag: asset.assetTag,
       name: asset.name,
@@ -1384,18 +1407,64 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
             <form onSubmit={handleSaveAsset} className="p-5 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Asset ID <span className="text-rose-500">*</span>
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Asset ID <span className="text-rose-500">*</span>
+                    </label>
+                    {(!editingAsset || isDuplicateAssetTag) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsAssetTagManual(false);
+                          setFormState(prev => ({ ...prev, assetTag: suggestedAssetTag }));
+                        }}
+                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                        title={`Auto-fill next unique ID (${suggestedAssetTag})`}
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>Suggest</span>
+                      </button>
+                    )}
+                  </div>
                   <input
                     type="text"
                     required
                     maxLength={64}
                     value={formState.assetTag}
-                    onChange={e => setFormState({ ...formState, assetTag: e.target.value })}
-                    placeholder="e.g., INST-001, MUS-042"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono focus:border-blue-500 outline-none"
+                    onChange={e => {
+                      setIsAssetTagManual(true);
+                      setFormState({ ...formState, assetTag: e.target.value });
+                    }}
+                    placeholder={`e.g., ${suggestedAssetTag}`}
+                    className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${
+                      isDuplicateAssetTag
+                        ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                        : 'border-slate-200 focus:border-blue-500'
+                    }`}
                   />
+                  {isDuplicateAssetTag ? (
+                    <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-rose-600 font-medium">
+                      <span>ID already in use.</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsAssetTagManual(false);
+                          setFormState(prev => ({ ...prev, assetTag: suggestedAssetTag }));
+                        }}
+                        className="underline font-semibold hover:text-rose-800 cursor-pointer"
+                      >
+                        Use {suggestedAssetTag}
+                      </button>
+                    </div>
+                  ) : (
+                    !editingAsset && (
+                      <div className="mt-1 text-[10px] text-slate-400">
+                        {isAssetTagManual
+                          ? 'Custom ID entered (verified unique)'
+                          : 'Auto-suggested unique ID — type to customize'}
+                      </div>
+                    )
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1403,7 +1472,23 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                   </label>
                   <select
                     value={formState.category}
-                    onChange={e => setFormState({ ...formState, category: e.target.value })}
+                    onChange={e => {
+                      const nextCat = e.target.value;
+                      setFormState(prev => {
+                        const resolved =
+                          nextCat === '__custom__'
+                            ? prev.customCategory.trim() || 'Other'
+                            : nextCat;
+                        return {
+                          ...prev,
+                          category: nextCat,
+                          assetTag:
+                            !editingAsset && !isAssetTagManual
+                              ? generateNextAssetTag(resolved, assets)
+                              : prev.assetTag,
+                        };
+                      });
+                    }}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none bg-white"
                   >
                     {DEFAULT_CATEGORIES.map(cat => (
@@ -1426,7 +1511,17 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                     required
                     maxLength={64}
                     value={formState.customCategory}
-                    onChange={e => setFormState({ ...formState, customCategory: e.target.value })}
+                    onChange={e => {
+                      const nextCustom = e.target.value;
+                      setFormState(prev => ({
+                        ...prev,
+                        customCategory: nextCustom,
+                        assetTag:
+                          !editingAsset && !isAssetTagManual
+                            ? generateNextAssetTag(nextCustom.trim() || 'Other', assets)
+                            : prev.assetTag,
+                      }));
+                    }}
                     placeholder="e.g., Guard Flag, Sound System"
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none"
                   />
@@ -1553,7 +1648,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSaving}
+                  disabled={isSaving || isDuplicateAssetTag}
                   className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold shadow-sm cursor-pointer"
                 >
                   {isSaving ? 'Saving...' : editingAsset ? 'Save Changes' : 'Create Asset'}
