@@ -884,7 +884,8 @@ export async function apiFetchPublicPaymentConfig(): Promise<PublicPaymentConfig
 }
 
 export async function apiProcessPublicSquarePayment(payload: {
-  studentId: string;
+  paymentType?: 'student' | 'donation';
+  studentId?: string | null;
   description: string;
   amount: number;
   sourceId: string;
@@ -892,12 +893,14 @@ export async function apiProcessPublicSquarePayment(payload: {
   buyerName?: string;
 }): Promise<{
   status: string;
-  transactionId: string;
+  paymentType?: 'student' | 'donation';
+  transactionId: string | null;
+  recordedToMasterAccount?: boolean;
   squarePaymentId: string;
   receiptUrl?: string | null;
   amount: number;
-  studentId: string;
-  studentName: string;
+  studentId: string | null;
+  studentName: string | null;
   description: string;
   date: string;
   cardDetails?: { brand?: string; last4?: string };

@@ -19,6 +19,8 @@ import {
   Copy,
   RefreshCw,
   LogIn,
+  Heart,
+  Info,
 } from 'lucide-react';
 import {
   apiFetchPublicPaymentConfig,
@@ -36,14 +38,17 @@ declare global {
   }
 }
 
+export type PublicPaymentType = 'student' | 'donation';
+
 interface PublicPaymentPortalProps {
   initialStudentId?: string | null;
+  initialPaymentType?: PublicPaymentType;
   isSignedIn?: boolean;
   onBackToApp: () => void;
   onPaymentRecorded?: () => void;
 }
 
-const COMMON_DESCRIPTIONS = [
+const STUDENT_COMMON_DESCRIPTIONS = [
   'Annual Student Dues',
   'Uniform & Gear Fee',
   'Fall Activity Fee',
@@ -53,8 +58,19 @@ const COMMON_DESCRIPTIONS = [
   'Account Balance Payment',
 ];
 
+const DONATION_COMMON_DESCRIPTIONS = [
+  'General Donation',
+  'Scholarship & Student Aid Fund',
+  'Equipment & Instrument Fund',
+  'Travel & Competition Support',
+  'Annual Booster Contribution',
+];
+
+const DONATION_QUICK_AMOUNTS = [25, 50, 100, 250];
+
 export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
   initialStudentId,
+  initialPaymentType = 'student',
   isSignedIn = false,
   onBackToApp,
   onPaymentRecorded,
@@ -63,6 +79,12 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [configError, setConfigError] = useState<string | null>(null);
 
+  // Payment type toggle: Student Payment vs General Donation
+  const [paymentType, setPaymentType] = useState<PublicPaymentType>(() =>
+    initialStudentId ? 'student' : initialPaymentType
+  );
+  const isDonation = paymentType === 'donation';
+
   // Student dropdown state
   const [selectedStudentId, setSelectedStudentId] = useState<string>(initialStudentId || '');
   const [studentSearch, setStudentSearch] = useState<string>('');
@@ -70,7 +92,9 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Payment form fields
-  const [description, setDescription] = useState<string>('');
+  const [description, setDescription] = useState<string>(() =>
+    !initialStudentId && initialPaymentType === 'donation' ? 'General Donation' : ''
+  );
   const [amountStr, setAmountStr] = useState<string>('');
   const [payerName, setPayerName] = useState<string>('');
   const [payerEmail, setPayerEmail] = useState<string>('');
@@ -97,6 +121,7 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
         setConfig(data);
         if (initialStudentId && data.students.some(s => s.id === initialStudentId)) {
           setSelectedStudentId(initialStudentId);
+          setPaymentType('student');
         }
       } catch (err: any) {
         if (!active) return;
@@ -141,9 +166,35 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
   const isUrlMode = Boolean(config?.payment.paymentMethod !== 'square' && config?.payment.paymentUrl);
   const isSandbox = config?.payment.squareEnvironment !== 'production';
 
-  // Keep description synced smoothly when student changes if it was auto-generated or empty
+  const handleSelectPaymentType = (nextType: PublicPaymentType) => {
+    if (nextType === paymentType) return;
+    setPaymentType(nextType);
+    setErrorMessage(null);
+    setDropdownOpen(false);
+    if (nextType === 'donation') {
+      setDescription(prev => {
+        if (
+          !prev ||
+          prev.startsWith('Student Activity Fee - ') ||
+          STUDENT_COMMON_DESCRIPTIONS.includes(prev)
+        ) {
+          return 'General Donation';
+        }
+        return prev;
+      });
+    } else {
+      setDescription(prev => {
+        if (DONATION_COMMON_DESCRIPTIONS.includes(prev)) {
+          return selectedStudent ? `Student Activity Fee - ${selectedStudent.name}` : '';
+        }
+        return prev;
+      });
+    }
+  };
+
+  // Keep description synced smoothly when student changes in student payment mode
   useEffect(() => {
-    if (selectedStudent) {
+    if (!isDonation && selectedStudent) {
       setDescription(prev => {
         if (!prev || prev.startsWith('Student Activity Fee - ')) {
           return `Student Activity Fee - ${selectedStudent.name}`;
@@ -151,7 +202,7 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
         return prev;
       });
     }
-  }, [selectedStudent]);
+  }, [selectedStudent, isDonation]);
 
   // Load and attach Square Web Payments SDK when Square checkout is active
   useEffect(() => {
@@ -255,24 +306,30 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
   const resolvedExternalUrl = useMemo(() => {
     if (!isUrlMode || !config?.payment.paymentUrl) return '';
     const parsedAmt = parseFloat(amountStr);
+    const targetRef = isDonation
+      ? { id: 'DONATION', name: 'General Donation' }
+      : selectedStudent
+      ? { id: selectedStudent.id, name: selectedStudent.name }
+      : null;
+
     return resolvePaymentUrl(
       config.payment.paymentUrl,
-      selectedStudent ? { id: selectedStudent.id, name: selectedStudent.name } : null,
+      targetRef,
       !isNaN(parsedAmt) && parsedAmt > 0 ? parsedAmt : null,
       null
     );
-  }, [isUrlMode, config?.payment.paymentUrl, selectedStudent, amountStr]);
+  }, [isUrlMode, config?.payment.paymentUrl, isDonation, selectedStudent, amountStr]);
 
   const handleSquareSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
 
-    if (!selectedStudent) {
+    if (!isDonation && !selectedStudent) {
       setErrorMessage('Please select a student from the dropdown list before submitting payment.');
       return;
     }
 
-    const trimmedDesc = description.trim();
+    const trimmedDesc = description.trim() || (isDonation ? 'General Donation' : '');
     if (!trimmedDesc) {
       setErrorMessage('Please enter a description so the treasurer knows how to apply your payment.');
       return;
@@ -280,12 +337,12 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
 
     const parsedAmount = parseFloat(amountStr);
     if (!Number.isFinite(parsedAmount) || parsedAmount < 0.5) {
-      setErrorMessage('Please enter a valid payment amount of at least $0.50.');
+      setErrorMessage('Please enter a valid amount of at least $0.50.');
       return;
     }
 
     if (parsedAmount > 25000) {
-      setErrorMessage('Single online payments cannot exceed $25,000.00.');
+      setErrorMessage('Single online transactions cannot exceed $25,000.00.');
       return;
     }
 
@@ -315,7 +372,8 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
       }
 
       const result = await apiProcessPublicSquarePayment({
-        studentId: selectedStudent.id,
+        paymentType,
+        studentId: isDonation ? null : selectedStudent!.id,
         description: trimmedDesc,
         amount: Math.round(parsedAmount * 100) / 100,
         sourceId,
@@ -335,10 +393,13 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
   };
 
   const handleCopyMemo = async () => {
-    if (!selectedStudent) return;
-    const text = description.trim()
-      ? `${selectedStudent.name} - ${description.trim()}`
-      : selectedStudent.name;
+    const label = isDonation ? 'General Donation' : selectedStudent?.name || '';
+    if (!label) return;
+    const trimmedDesc = description.trim();
+    const text =
+      trimmedDesc && trimmedDesc.toLowerCase() !== label.toLowerCase()
+        ? `${label} - ${trimmedDesc}`
+        : label;
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -352,14 +413,20 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
     setPaymentResult(null);
     setErrorMessage(null);
     setAmountStr('');
-    setSelectedStudentId('');
-    setStudentSearch('');
-    setDescription('');
+    if (!isDonation) {
+      setSelectedStudentId('');
+      setStudentSearch('');
+      setDescription('');
+    } else {
+      setDescription('General Donation');
+    }
   };
 
   const orgTitle = config?.branding.title || 'LedgerSystem';
   const orgLogo = config?.branding.logo || DEFAULT_LOGO_URL;
   const titleFont = config?.branding.titleFont || 'Inter';
+  const quickDescriptions = isDonation ? DONATION_COMMON_DESCRIPTIONS : STUDENT_COMMON_DESCRIPTIONS;
+  const canProceedExternal = isDonation ? Boolean(resolvedExternalUrl) : Boolean(selectedStudent && resolvedExternalUrl);
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col items-center justify-center p-4 sm:p-6">
@@ -369,7 +436,7 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
           <button
             type="button"
             onClick={onBackToApp}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
           >
             {isSignedIn ? (
               <>
@@ -409,7 +476,7 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
                   {orgTitle}
                 </h1>
                 <p className="text-xs text-slate-300 mt-0.5">
-                  Make a Student Account Payment — select a student below to get started
+                  Make a student account payment or a general donation — no login required
                 </p>
               </div>
               {isSquareMode && (
@@ -431,7 +498,7 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
             {loadingConfig ? (
               <div className="py-12 flex flex-col items-center justify-center gap-3 text-slate-500">
                 <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
-                <p className="text-sm font-medium">Loading student payment portal...</p>
+                <p className="text-sm font-medium">Loading payment portal...</p>
               </div>
             ) : configError ? (
               <div className="p-4 bg-rose-50 border border-rose-200 rounded-2xl text-rose-800 space-y-3">
@@ -445,42 +512,80 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => window.location.reload()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-rose-200 hover:bg-rose-100 text-rose-800 rounded-xl text-xs font-semibold transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-rose-200 hover:bg-rose-100 text-rose-800 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Retry</span>
                 </button>
               </div>
             ) : paymentResult ? (
-              /* ===================== PAYMENT SUCCESS RECEIPT ===================== */
+              /* ===================== PAYMENT / DONATION SUCCESS RECEIPT ===================== */
               <div className="space-y-5 text-center py-2 animate-in fade-in zoom-in-95">
-                <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto shadow-inner">
-                  <CheckCircle2 className="w-9 h-9" />
+                <div
+                  className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto shadow-inner ${
+                    paymentResult.paymentType === 'donation'
+                      ? 'bg-rose-100 text-rose-600'
+                      : 'bg-emerald-100 text-emerald-600'
+                  }`}
+                >
+                  {paymentResult.paymentType === 'donation' ? (
+                    <Heart className="w-8 h-8 fill-current" />
+                  ) : (
+                    <CheckCircle2 className="w-9 h-9" />
+                  )}
                 </div>
 
                 <div>
-                  <h2 className="text-xl font-bold text-slate-900">Payment Received!</h2>
+                  <h2 className="text-xl font-bold text-slate-900">
+                    {paymentResult.paymentType === 'donation'
+                      ? 'Thank You for Your Donation!'
+                      : 'Payment Received!'}
+                  </h2>
                   <p className="text-xs text-slate-500 mt-1">
-                    Your payment has been credited directly to <strong>{paymentResult.studentName}</strong>&apos;s ledger.
+                    {paymentResult.paymentType === 'donation' ? (
+                      <>
+                        Your general donation to <strong>{orgTitle}</strong> has been received. Donations are not credited to any individual student account.
+                      </>
+                    ) : (
+                      <>
+                        Your payment has been credited directly to <strong>{paymentResult.studentName}</strong>&apos;s ledger.
+                      </>
+                    )}
                   </p>
                 </div>
 
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-left space-y-2.5 text-xs">
                   <div className="flex justify-between items-center pb-2.5 border-b border-slate-200">
-                    <span className="text-slate-500 font-medium">Amount Paid</span>
+                    <span className="text-slate-500 font-medium">
+                      {paymentResult.paymentType === 'donation' ? 'Donation Amount' : 'Amount Paid'}
+                    </span>
                     <span className="text-lg font-extrabold text-emerald-600">
                       {formatCurrency(paymentResult.amount)}
                     </span>
                   </div>
-                  <div className="flex justify-between items-center">
-                    <span className="text-slate-500 font-medium">Student Credited</span>
-                    <span className="font-bold text-slate-900 flex items-center gap-1.5">
-                      <GraduationCap className="w-3.5 h-3.5 text-indigo-600" />
-                      {paymentResult.studentName}
-                    </span>
-                  </div>
+
+                  {paymentResult.paymentType === 'donation' ? (
+                    <div className="flex justify-between items-center">
+                      <span className="text-slate-500 font-medium">Allocation</span>
+                      <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                        <Heart className="w-3.5 h-3.5 text-rose-500" />
+                        General Donation (No Student Account)
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex justify-between items-center">
+                      <span className="text-slate-500 font-medium">Student Credited</span>
+                      <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                        <GraduationCap className="w-3.5 h-3.5 text-indigo-600" />
+                        {paymentResult.studentName}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="flex justify-between items-center gap-3">
-                    <span className="text-slate-500 font-medium shrink-0">Payment Memo</span>
+                    <span className="text-slate-500 font-medium shrink-0">
+                      {paymentResult.paymentType === 'donation' ? 'Designation / Note' : 'Payment Memo'}
+                    </span>
                     <span className="font-semibold text-slate-800 text-right truncate">
                       {paymentResult.description}
                     </span>
@@ -509,7 +614,7 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="flex-1 py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl text-xs flex items-center justify-center gap-2 transition-colors"
+                    className="flex-1 py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
                     <Printer className="w-4 h-4" />
                     <span>Print Receipt</span>
@@ -517,10 +622,19 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
                   <button
                     type="button"
                     onClick={handleResetForAnotherPayment}
-                    className="flex-1 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-xs flex items-center justify-center gap-2 shadow-sm transition-colors"
+                    className="flex-1 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-xs flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
                   >
-                    <CreditCard className="w-4 h-4" />
-                    <span>Make Another Payment</span>
+                    {paymentResult.paymentType === 'donation' ? (
+                      <>
+                        <Heart className="w-4 h-4" />
+                        <span>Make Another Contribution</span>
+                      </>
+                    ) : (
+                      <>
+                        <CreditCard className="w-4 h-4" />
+                        <span>Make Another Payment</span>
+                      </>
+                    )}
                   </button>
                 </div>
               </div>
@@ -538,7 +652,7 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
                 </div>
               </div>
             ) : (
-              /* ===================== ACTIVE PAYMENT FORM ===================== */
+              /* ===================== ACTIVE PAYMENT / DONATION FORM ===================== */
               <form
                 onSubmit={isSquareMode ? handleSquareSubmit : e => e.preventDefault()}
                 className="space-y-4"
@@ -550,156 +664,213 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
                   </div>
                 )}
 
-                {/* 1. User-Selectable Student Name */}
-                <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                      <GraduationCap className="w-4 h-4 text-indigo-600" />
-                      <span>Select Student (Required)</span>
-                    </label>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
-                      {students.length} Active {students.length === 1 ? 'Student' : 'Students'}
-                    </span>
-                  </div>
+                {/* 0. Payment Type Switcher: Student Payment vs Make a Donation */}
+                <div className="grid grid-cols-2 gap-2 p-1.5 bg-slate-100 rounded-2xl border border-slate-200/80">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPaymentType('student')}
+                    aria-pressed={!isDonation}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                      !isDonation
+                        ? 'bg-white text-indigo-700 shadow-sm border border-slate-200/80'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <GraduationCap className="w-4 h-4 shrink-0" />
+                    <span>Student Payment</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPaymentType('donation')}
+                    aria-pressed={isDonation}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                      isDonation
+                        ? 'bg-white text-rose-700 shadow-sm border border-slate-200/80'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Heart className={`w-4 h-4 shrink-0 ${isDonation ? 'fill-rose-500 text-rose-500' : ''}`} />
+                    <span>Make a Donation</span>
+                  </button>
+                </div>
 
-                  {students.length === 0 ? (
-                    <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800">
-                      No active students are currently listed. Please contact your organization administrator.
+                {/* 1. Student Selection OR Donation Info Banner */}
+                {isDonation ? (
+                  <div className="bg-rose-50/70 border border-rose-200/80 rounded-2xl p-4 flex items-start gap-3">
+                    <div className="p-2 bg-white rounded-xl border border-rose-200 text-rose-600 shrink-0">
+                      <Heart className="w-4 h-4 fill-rose-500 text-rose-500" />
                     </div>
-                  ) : (
-                    <div ref={dropdownRef} className="relative">
-                      <button
-                        type="button"
-                        onClick={() => setDropdownOpen(prev => !prev)}
-                        className={`w-full px-3.5 py-2.5 bg-white rounded-xl border text-left flex items-center justify-between gap-2 transition-all ${
-                          dropdownOpen
-                            ? 'border-indigo-500 ring-2 ring-indigo-500/20'
-                            : 'border-slate-200 hover:border-slate-300'
-                        }`}
-                      >
-                        {selectedStudent ? (
-                          <div className="min-w-0">
-                            <p className="text-sm font-bold text-slate-900 truncate">
-                              {selectedStudent.name}
-                            </p>
-                            {(selectedStudent.schoolLevel || selectedStudent.section || selectedStudent.graduationYear) && (
-                              <p className="text-[11px] text-slate-500 truncate">
-                                {[
-                                  selectedStudent.schoolLevel,
-                                  selectedStudent.section,
-                                  selectedStudent.graduationYear ? `Class of ${selectedStudent.graduationYear}` : null,
-                                ]
-                                  .filter(Boolean)
-                                  .join(' • ')}
-                              </p>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-sm text-slate-400">
-                            Choose a student name...
-                          </span>
-                        )}
-                        <ChevronDown
-                          className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
-                            dropdownOpen ? 'rotate-180' : ''
-                          }`}
-                        />
-                      </button>
+                    <div className="space-y-1">
+                      <p className="text-xs font-bold text-slate-900">
+                        General Donation to {orgTitle}
+                      </p>
+                      <p className="text-[11px] text-slate-600 leading-relaxed flex items-start gap-1.5">
+                        <Info className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+                        <span>
+                          Donations support the organization directly and are <strong>not</strong> automatically credited to any student account in the ledger.
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <GraduationCap className="w-4 h-4 text-indigo-600" />
+                        <span>Select Student (Required)</span>
+                      </label>
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                        {students.length} Active {students.length === 1 ? 'Student' : 'Students'}
+                      </span>
+                    </div>
 
-                      {dropdownOpen && (
-                        <div className="absolute z-30 mt-1.5 w-full bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
-                          <div className="p-2 border-b border-slate-100 bg-slate-50/70">
-                            <div className="relative">
-                              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                              <input
-                                type="text"
-                                autoFocus
-                                value={studentSearch}
-                                onChange={e => setStudentSearch(e.target.value)}
-                                placeholder="Search student name, section, or class..."
-                                className="w-full pl-8 pr-3 py-2 bg-white rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-indigo-500"
-                              />
+                    {students.length === 0 ? (
+                      <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800">
+                        No active students are currently listed. You can still switch to &ldquo;Make a Donation&rdquo; above, or contact your organization administrator.
+                      </div>
+                    ) : (
+                      <div ref={dropdownRef} className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setDropdownOpen(prev => !prev)}
+                          className={`w-full px-3.5 py-2.5 bg-white rounded-xl border text-left flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                            dropdownOpen
+                              ? 'border-indigo-500 ring-2 ring-indigo-500/20'
+                              : 'border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          {selectedStudent ? (
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-slate-900 truncate">
+                                {selectedStudent.name}
+                              </p>
+                              {(selectedStudent.schoolLevel || selectedStudent.section || selectedStudent.graduationYear) && (
+                                <p className="text-[11px] text-slate-500 truncate">
+                                  {[
+                                    selectedStudent.schoolLevel,
+                                    selectedStudent.section,
+                                    selectedStudent.graduationYear ? `Class of ${selectedStudent.graduationYear}` : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' • ')}
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-sm text-slate-400">
+                              Choose a student name...
+                            </span>
+                          )}
+                          <ChevronDown
+                            className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                              dropdownOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+
+                        {dropdownOpen && (
+                          <div className="absolute z-30 mt-1.5 w-full bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+                            <div className="p-2 border-b border-slate-100 bg-slate-50/70">
+                              <div className="relative">
+                                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={studentSearch}
+                                  onChange={e => setStudentSearch(e.target.value)}
+                                  placeholder="Search student name, section, or class..."
+                                  className="w-full pl-8 pr-3 py-2 bg-white rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                                />
+                              </div>
+                            </div>
+                            <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+                              {filteredStudents.length === 0 ? (
+                                <div className="p-4 text-center text-xs text-slate-400">
+                                  No students match &ldquo;{studentSearch}&rdquo;
+                                </div>
+                              ) : (
+                                filteredStudents.map(student => {
+                                  const isSel = student.id === selectedStudentId;
+                                  const meta = [
+                                    student.schoolLevel,
+                                    student.section,
+                                    student.graduationYear ? `Class of ${student.graduationYear}` : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' • ');
+                                  return (
+                                    <button
+                                      key={student.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedStudentId(student.id);
+                                        setDropdownOpen(false);
+                                        setStudentSearch('');
+                                        setErrorMessage(null);
+                                      }}
+                                      className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                        isSel
+                                          ? 'bg-indigo-50 text-indigo-900'
+                                          : 'hover:bg-slate-50 text-slate-800'
+                                      }`}
+                                    >
+                                      <div className="min-w-0">
+                                        <p className="text-xs font-bold truncate">{student.name}</p>
+                                        {meta && (
+                                          <p className="text-[11px] text-slate-500 truncate">{meta}</p>
+                                        )}
+                                      </div>
+                                      {isSel && (
+                                        <Check className="w-4 h-4 text-indigo-600 shrink-0" />
+                                      )}
+                                    </button>
+                                  );
+                                })
+                              )}
                             </div>
                           </div>
-                          <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
-                            {filteredStudents.length === 0 ? (
-                              <div className="p-4 text-center text-xs text-slate-400">
-                                No students match &ldquo;{studentSearch}&rdquo;
-                              </div>
-                            ) : (
-                              filteredStudents.map(student => {
-                                const isSel = student.id === selectedStudentId;
-                                const meta = [
-                                  student.schoolLevel,
-                                  student.section,
-                                  student.graduationYear ? `Class of ${student.graduationYear}` : null,
-                                ]
-                                  .filter(Boolean)
-                                  .join(' • ');
-                                return (
-                                  <button
-                                    key={student.id}
-                                    type="button"
-                                    onClick={() => {
-                                      setSelectedStudentId(student.id);
-                                      setDropdownOpen(false);
-                                      setStudentSearch('');
-                                      setErrorMessage(null);
-                                    }}
-                                    className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 transition-colors ${
-                                      isSel
-                                        ? 'bg-indigo-50 text-indigo-900'
-                                        : 'hover:bg-slate-50 text-slate-800'
-                                    }`}
-                                  >
-                                    <div className="min-w-0">
-                                      <p className="text-xs font-bold truncate">{student.name}</p>
-                                      {meta && (
-                                        <p className="text-[11px] text-slate-500 truncate">{meta}</p>
-                                      )}
-                                    </div>
-                                    {isSel && (
-                                      <Check className="w-4 h-4 text-indigo-600 shrink-0" />
-                                    )}
-                                  </button>
-                                );
-                              })
-                            )}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* 2. Description / Memo */}
                 <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 space-y-2.5">
                   <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                     <Tag className="w-4 h-4 text-purple-600" />
                     <span>
-                      Payment Description / Memo {isSquareMode ? '(Required)' : '(Optional)'}
+                      {isDonation
+                        ? 'Donation Designation / Note'
+                        : `Payment Description / Memo ${isSquareMode ? '(Required)' : '(Optional)'}`}
                     </span>
                   </label>
 
                   <input
                     type="text"
-                    required={isSquareMode}
+                    required={isSquareMode && !isDonation}
                     maxLength={200}
                     value={description}
                     onChange={e => setDescription(e.target.value)}
-                    placeholder="e.g., Annual Student Dues, Uniform Fee, Trip Deposit"
+                    placeholder={
+                      isDonation
+                        ? 'e.g., General Donation, Scholarship Fund, In Honor Of...'
+                        : 'e.g., Annual Student Dues, Uniform Fee, Trip Deposit'
+                    }
                     className="w-full px-3.5 py-2.5 bg-white rounded-xl border border-slate-200 text-xs font-medium text-slate-800 outline-none focus:ring-2 focus:ring-purple-500"
                   />
 
                   <div className="flex flex-wrap gap-1.5 pt-0.5">
-                    {COMMON_DESCRIPTIONS.map(desc => (
+                    {quickDescriptions.map(desc => (
                       <button
                         key={desc}
                         type="button"
                         onClick={() => setDescription(desc)}
-                        className={`text-[11px] px-2.5 py-1 rounded-lg border transition-all ${
+                        className={`text-[11px] px-2.5 py-1 rounded-lg border transition-all cursor-pointer ${
                           description === desc
-                            ? 'bg-purple-600 text-white border-purple-600 shadow-2xs'
+                            ? isDonation
+                              ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                              : 'bg-purple-600 text-white border-purple-600 shadow-2xs'
                             : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
                         }`}
                       >
@@ -710,14 +881,37 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
                 </div>
 
                 {/* 3. Amount */}
-                <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 space-y-2">
+                <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 space-y-2.5">
                   <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                     <DollarSign className="w-4 h-4 text-emerald-600" />
                     <span>
-                      Payment Amount ({config?.payment.squareCurrency || 'USD'}){' '}
+                      {isDonation ? 'Donation Amount' : 'Payment Amount'} ({config?.payment.squareCurrency || 'USD'}){' '}
                       {isSquareMode ? '(Required)' : '(Optional)'}
                     </span>
                   </label>
+
+                  {isDonation && (
+                    <div className="grid grid-cols-4 gap-2">
+                      {DONATION_QUICK_AMOUNTS.map(amt => {
+                        const isSelected = parseFloat(amountStr) === amt;
+                        return (
+                          <button
+                            key={amt}
+                            type="button"
+                            onClick={() => setAmountStr(amt.toFixed(2))}
+                            className={`py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                              isSelected
+                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/40'
+                            }`}
+                          >
+                            ${amt}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   <div className="relative">
                     <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-base">
                       $
@@ -778,14 +972,14 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            Payer Name (Optional)
+                            {isDonation ? 'Donor Name (Optional)' : 'Payer Name (Optional)'}
                           </label>
                           <input
                             type="text"
                             maxLength={120}
                             value={payerName}
                             onChange={e => setPayerName(e.target.value)}
-                            placeholder="Your full name"
+                            placeholder={isDonation ? 'Your name or leave anonymous' : 'Your full name'}
                             className="w-full px-3 py-2 bg-white rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
                           />
                         </div>
@@ -807,13 +1001,24 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
 
                     <button
                       type="submit"
-                      disabled={isSubmitting || sdkLoading || !selectedStudent}
-                      className="w-full py-3.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold rounded-2xl text-sm flex items-center justify-center gap-2 shadow-sm transition-all"
+                      disabled={isSubmitting || sdkLoading || (!isDonation && !selectedStudent)}
+                      className={`w-full py-3.5 px-4 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold rounded-2xl text-sm flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer ${
+                        isDonation
+                          ? 'bg-rose-600 hover:bg-rose-700'
+                          : 'bg-indigo-600 hover:bg-indigo-700'
+                      }`}
                     >
                       {isSubmitting ? (
                         <>
                           <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Processing Payment...</span>
+                          <span>{isDonation ? 'Processing Donation...' : 'Processing Payment...'}</span>
+                        </>
+                      ) : isDonation ? (
+                        <>
+                          <Heart className="w-4 h-4 fill-current" />
+                          <span>
+                            Donate {amountStr && parseFloat(amountStr) > 0 ? formatCurrency(parseFloat(amountStr)) : ''} to {orgTitle}
+                          </span>
                         </>
                       ) : !selectedStudent ? (
                         <span>Select a Student Above to Pay</span>
@@ -832,23 +1037,38 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
                 {/* 4B. External Payment Link Mode */}
                 {isUrlMode && (
                   <div className="space-y-3 pt-1">
-                    {selectedStudent && (
-                      <div className="p-3.5 bg-indigo-50/70 border border-indigo-200 rounded-2xl flex items-center justify-between gap-3">
+                    {(isDonation || selectedStudent) && (
+                      <div
+                        className={`p-3.5 rounded-2xl flex items-center justify-between gap-3 border ${
+                          isDonation
+                            ? 'bg-rose-50/70 border-rose-200'
+                            : 'bg-indigo-50/70 border-indigo-200'
+                        }`}
+                      >
                         <div className="min-w-0">
-                          <p className="text-[11px] font-semibold text-indigo-700 uppercase tracking-wider">
-                            Payment Memo Reference
+                          <p
+                            className={`text-[11px] font-semibold uppercase tracking-wider ${
+                              isDonation ? 'text-rose-700' : 'text-indigo-700'
+                            }`}
+                          >
+                            {isDonation ? 'Donation Memo Reference' : 'Payment Memo Reference'}
                           </p>
                           <p className="text-xs font-bold text-slate-900 truncate mt-0.5">
-                            {selectedStudent.name}
-                            {description.trim() ? ` — ${description.trim()}` : ''}
+                            {isDonation
+                              ? description.trim() && description.trim().toLowerCase() !== 'general donation'
+                                ? `General Donation — ${description.trim()}`
+                                : 'General Donation'
+                              : `${selectedStudent!.name}${description.trim() ? ` — ${description.trim()}` : ''}`}
                           </p>
                         </div>
                         <button
                           type="button"
                           onClick={handleCopyMemo}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-semibold border shrink-0 flex items-center gap-1.5 transition-colors ${
+                          className={`px-3 py-1.5 rounded-xl text-xs font-semibold border shrink-0 flex items-center gap-1.5 transition-colors cursor-pointer ${
                             copiedMemo
                               ? 'bg-emerald-600 text-white border-emerald-600'
+                              : isDonation
+                              ? 'bg-white text-rose-700 border-rose-200 hover:bg-rose-100'
                               : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-100'
                           }`}
                         >
@@ -858,15 +1078,28 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
                       </div>
                     )}
 
-                    {selectedStudent && resolvedExternalUrl ? (
+                    {canProceedExternal ? (
                       <a
                         href={resolvedExternalUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="w-full py-3.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-2xl text-sm flex items-center justify-center gap-2 shadow-sm transition-all"
+                        className={`w-full py-3.5 px-4 text-white font-bold rounded-2xl text-sm flex items-center justify-center gap-2 shadow-sm transition-all ${
+                          isDonation
+                            ? 'bg-rose-600 hover:bg-rose-700'
+                            : 'bg-indigo-600 hover:bg-indigo-700'
+                        }`}
                       >
-                        <CreditCard className="w-4 h-4" />
-                        <span>Continue to Payment Portal for {selectedStudent.name}</span>
+                        {isDonation ? (
+                          <>
+                            <Heart className="w-4 h-4 fill-current" />
+                            <span>Continue to Payment Portal to Donate</span>
+                          </>
+                        ) : (
+                          <>
+                            <CreditCard className="w-4 h-4" />
+                            <span>Continue to Payment Portal for {selectedStudent!.name}</span>
+                          </>
+                        )}
                         <ExternalLink className="w-4 h-4" />
                       </a>
                     ) : (
@@ -880,7 +1113,9 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
                     )}
 
                     <p className="text-[11px] text-center text-slate-500">
-                      Include the student&apos;s name in the payment memo/note on the external payment page so your payment is credited accurately.
+                      {isDonation
+                        ? 'Include "General Donation" in the payment memo/note on the external portal. Donations are not automatically credited to any student account.'
+                        : "Include the student's name in the payment memo/note on the external payment page so your payment is credited accurately."}
                     </p>
                   </div>
                 )}

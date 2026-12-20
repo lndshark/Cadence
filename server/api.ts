@@ -2927,6 +2927,7 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
     }
 
     const {
+      paymentType: rawPaymentType,
       studentId,
       description,
       amount,
@@ -2935,21 +2936,42 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
       buyerName,
     } = req.body || {};
 
-    if (
-      !studentId ||
-      typeof studentId !== 'string' ||
-      !studentId.trim() ||
-      studentId === 'unknown' ||
-      studentId === 'null' ||
-      studentId === 'undefined'
-    ) {
+    const paymentType = rawPaymentType === undefined || rawPaymentType === null || rawPaymentType === ''
+      ? 'student'
+      : String(rawPaymentType).trim().toLowerCase();
+
+    if (paymentType !== 'student' && paymentType !== 'donation') {
       return res.status(400).json({
         status: 'error',
-        message: 'Please select a valid student before submitting payment.',
+        message: 'Invalid payment type. Must be "student" or "donation".',
       });
     }
 
-    const trimmedDescription = typeof description === 'string' ? description.trim() : '';
+    const isDonation = paymentType === 'donation';
+
+    if (!isDonation) {
+      if (
+        !studentId ||
+        typeof studentId !== 'string' ||
+        !studentId.trim() ||
+        studentId === 'unknown' ||
+        studentId === 'null' ||
+        studentId === 'undefined'
+      ) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Please select a valid student before submitting payment.',
+        });
+      }
+    }
+
+    const trimmedDescription =
+      typeof description === 'string' && description.trim()
+        ? description.trim()
+        : isDonation
+        ? 'General Donation'
+        : '';
+
     if (!trimmedDescription || trimmedDescription.length > 200) {
       return res.status(400).json({
         status: 'error',
@@ -2986,35 +3008,45 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
 
     const db = await getDb();
 
-    // Server-authoritative student lookup (never trust a client-supplied userId)
-    const studentRow = queryOne(
-      db,
-      `SELECT id, name, user_id, COALESCE(is_inactive, 0) as is_inactive
-       FROM students
-       WHERE id = ?`,
-      [studentId.trim()]
-    );
+    let studentRow: any = null;
+    let userRow: any = null;
 
-    if (!studentRow || studentRow.is_inactive === 1 || !studentRow.user_id || studentRow.user_id === 'system_master_account') {
-      return res.status(404).json({
-        status: 'error',
-        message: 'The selected student account could not be found or is inactive.',
-      });
-    }
+    if (!isDonation) {
+      // Server-authoritative student lookup (never trust a client-supplied userId)
+      studentRow = queryOne(
+        db,
+        `SELECT id, name, user_id, COALESCE(is_inactive, 0) as is_inactive
+         FROM students
+         WHERE id = ?`,
+        [studentId.trim()]
+      );
 
-    const userRow = queryOne(db, 'SELECT id, name, email FROM users WHERE id = ?', [studentRow.user_id]);
-    if (!userRow) {
-      return res.status(404).json({
-        status: 'error',
-        message: 'The associated family ledger account was not found.',
-      });
+      if (
+        !studentRow ||
+        studentRow.is_inactive === 1 ||
+        !studentRow.user_id ||
+        studentRow.user_id === 'system_master_account'
+      ) {
+        return res.status(404).json({
+          status: 'error',
+          message: 'The selected student account could not be found or is inactive.',
+        });
+      }
+
+      userRow = queryOne(db, 'SELECT id, name, email FROM users WHERE id = ?', [studentRow.user_id]);
+      if (!userRow) {
+        return res.status(404).json({
+          status: 'error',
+          message: 'The associated family ledger account was not found.',
+        });
+      }
     }
 
     const settingRows = queryAll(
       db,
       `SELECT key, value FROM settings WHERE key IN (
         'paymentMethod', 'squareAccessToken', 'squareLocationId', 'squareEnvironment',
-        'squareCurrency', 'masterAccountEnabled', 'masterAccountMirroring'
+        'squareCurrency', 'masterAccountEnabled', 'masterAccountMirroring', 'masterAccountName'
       )`
     );
     const settingsMap: Record<string, string> = {};
@@ -3038,6 +3070,7 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
       settingsMap['masterAccountMirroring'] !== undefined
         ? settingsMap['masterAccountMirroring'] === '1'
         : true;
+    const effectiveMasterName = (settingsMap['masterAccountName'] || 'Master Account').trim() || 'Master Account';
 
     if (!squareAccessToken || !squareLocationId) {
       return res.status(400).json({
@@ -3051,12 +3084,12 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
         ? 'https://connect.squareup.com'
         : 'https://connect.squareupsandbox.com';
 
-    let squarePaymentId = `sq_pub_${Date.now()}`;
+    let squarePaymentId = isDonation ? `sq_don_${Date.now()}` : `sq_pub_${Date.now()}`;
     let receiptUrl: string | null = null;
     let cardBrand = 'Card';
     let last4 = '1111';
 
-    const effectiveStudentName = String(studentRow.name);
+    const effectiveStudentName = studentRow ? String(studentRow.name) : '';
     const isSimulatedSandbox =
       squareEnvironment === 'sandbox' &&
       (squareAccessToken.includes('demo') ||
@@ -3066,7 +3099,9 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
     if (!isSimulatedSandbox) {
       const idempotencyKey = crypto.randomUUID();
       const amountInCents = Math.round(numAmount * 100);
-      const note = `Public Payment | Student: ${effectiveStudentName} | ${trimmedDescription}`.substring(0, 500);
+      const note = isDonation
+        ? `Public Donation | ${trimmedDescription}${cleanBuyerName ? ` | Donor: ${cleanBuyerName}` : ''}`.substring(0, 500)
+        : `Public Payment | Student: ${effectiveStudentName} | ${trimmedDescription}`.substring(0, 500);
 
       const squareRes = await fetch(`${baseUrl}/v2/payments`, {
         method: 'POST',
@@ -3086,7 +3121,7 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
           autocomplete: true,
           buyer_email_address: cleanBuyerEmail || undefined,
           note,
-          reference_id: `STU_${studentRow.id}`,
+          reference_id: isDonation ? 'PUBLIC_DONATION' : `STU_${studentRow.id}`,
         }),
       });
 
@@ -3122,8 +3157,79 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
       last4 = '1111';
     }
 
-    const txId = `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const now = new Date().toISOString();
+
+    if (isDonation) {
+      // Donations are NEVER credited to any student account.
+      // Record to organization Master Account if enabled, and always record in the Audit Log.
+      let donationTxId: string | null = null;
+      const actorName = cleanBuyerName || 'Public Donor';
+
+      db.run('BEGIN TRANSACTION;');
+      try {
+        if (isMasterEnabled) {
+          const masterRow = queryOne(db, "SELECT id FROM users WHERE id = 'system_master_account'");
+          if (!masterRow) {
+            db.run(
+              `INSERT OR REPLACE INTO users (id, name, email, phone_number, password_hash, is_admin, requires_password_change, created_at)
+               VALUES (?, ?, ?, ?, ?, 0, 0, ?)`,
+              ['system_master_account', effectiveMasterName, 'master@ledger.internal', null, 'LOCKED_SYSTEM_ACCOUNT', now]
+            );
+          }
+
+          donationTxId = `tx_don_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+          const donorSuffix = cleanBuyerName ? ` from ${cleanBuyerName}` : '';
+          const donationDesc = `Public Donation: ${trimmedDescription}${donorSuffix} [Square Ref: ${squarePaymentId}]`;
+
+          db.run(
+            `INSERT INTO transactions
+             (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+             VALUES (?, 'system_master_account', NULL, 'credit', ?, ?, ?, 'Donation', ?, ?, NULL, 'Public Payment Portal', 'Public Payment Portal', ?)`,
+            [
+              donationTxId,
+              numAmount,
+              now,
+              donationDesc,
+              cleanBuyerName || 'Public Donor',
+              receiptUrl,
+              now,
+            ]
+          );
+        }
+
+        addAuditLog(
+          db,
+          'PUBLIC_SQUARE_DONATION',
+          actorName,
+          null,
+          `Public Donation of $${numAmount.toFixed(2)} received (${trimmedDescription}). Not credited to any student account.${isMasterEnabled ? ' Recorded to Master Account.' : ''} Square Payment ID: ${squarePaymentId}${cleanBuyerEmail ? ` | Receipt Email: ${cleanBuyerEmail}` : ''}`
+        );
+
+        db.run('COMMIT;');
+        persistDb();
+
+        return res.json({
+          status: 'success',
+          paymentType: 'donation',
+          transactionId: donationTxId,
+          recordedToMasterAccount: isMasterEnabled,
+          squarePaymentId,
+          receiptUrl,
+          amount: numAmount,
+          studentId: null,
+          studentName: null,
+          description: trimmedDescription,
+          date: now,
+          cardDetails: { brand: cardBrand, last4 },
+          message: `Thank you! Your donation of $${numAmount.toFixed(2)} has been received.`,
+        });
+      } catch (dbErr: any) {
+        db.run('ROLLBACK;');
+        throw dbErr;
+      }
+    }
+
+    const txId = `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const payerSuffix = cleanBuyerName ? ` [Payer: ${cleanBuyerName}]` : '';
     const txDesc = `Public Online Payment: ${trimmedDescription} (Student: ${effectiveStudentName})${payerSuffix}`;
     const entity = `Square Ref: ${squarePaymentId}`;
@@ -3181,6 +3287,7 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
 
       return res.json({
         status: 'success',
+        paymentType: 'student',
         transactionId: txId,
         squarePaymentId,
         receiptUrl,

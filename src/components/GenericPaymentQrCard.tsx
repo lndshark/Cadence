@@ -98,9 +98,9 @@ export const GenericPaymentQrCard: React.FC<GenericPaymentQrCardProps> = ({
               <QrCode className="w-3.5 h-3.5" />
               <span>No Login Required</span>
             </div>
-            <h2 className="text-lg font-bold text-slate-900">Quick Student Payment</h2>
+            <h2 className="text-lg font-bold text-slate-900">Quick Payment &amp; Donations</h2>
             <p className="text-xs text-slate-500 mt-1">
-              Scan the QR code or open the link below to pick a student and submit a payment directly.
+              Scan the QR code or open the link below to pay a student account or make a general donation directly.
             </p>
           </div>
 
@@ -205,7 +205,7 @@ export const GenericPaymentQrCard: React.FC<GenericPaymentQrCardProps> = ({
                 <span>Public Student Payment QR Code &amp; Link</span>
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Share this link or post the QR code for parents, boosters, or families to pick any student and pay without signing in.
+                Share this link or post the QR code for families and supporters to pay a student account or make a general donation without signing in.
               </p>
             </div>
             <span

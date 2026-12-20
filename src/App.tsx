@@ -89,21 +89,26 @@ export default function App() {
 
   const readPublicPayRoute = () => {
     if (typeof window === 'undefined') {
-      return { isPublic: false, studentId: null as string | null };
+      return { isPublic: false, studentId: null as string | null, paymentType: 'student' as 'student' | 'donation' };
     }
     const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
     const params = new URLSearchParams(window.location.search);
     const payParam = (params.get('pay') || '').toLowerCase();
-    const isPublic = pathname === '/pay' || payParam === 'public' || payParam === 'square';
+    const typeParam = (params.get('type') || '').toLowerCase();
+    const isDonationPath = pathname === '/donate' || payParam === 'donation' || typeParam === 'donation';
+    const isPublic = pathname === '/pay' || pathname === '/donate' || payParam === 'public' || payParam === 'square' || payParam === 'donation';
     return {
       isPublic,
       studentId: params.get('studentId'),
+      paymentType: (isDonationPath ? 'donation' : 'student') as 'student' | 'donation',
     };
   };
 
-  const [publicPayRoute, setPublicPayRoute] = useState<{ isPublic: boolean; studentId: string | null }>(() =>
-    readPublicPayRoute()
-  );
+  const [publicPayRoute, setPublicPayRoute] = useState<{
+    isPublic: boolean;
+    studentId: string | null;
+    paymentType: 'student' | 'donation';
+  }>(() => readPublicPayRoute());
 
   useEffect(() => {
     const handlePopState = () => {
@@ -113,14 +118,19 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const openPublicPaymentPortal = useCallback((studentId?: string | null) => {
-    const targetUrl = studentId ? `/pay?studentId=${encodeURIComponent(studentId)}` : '/pay';
+  const openPublicPaymentPortal = useCallback((studentId?: string | null, paymentType: 'student' | 'donation' = 'student') => {
+    const targetUrl =
+      paymentType === 'donation'
+        ? '/pay?type=donation'
+        : studentId
+        ? `/pay?studentId=${encodeURIComponent(studentId)}`
+        : '/pay';
     try {
       window.history.pushState({}, '', targetUrl);
     } catch {
       // ignore history errors in sandboxed iframes
     }
-    setPublicPayRoute({ isPublic: true, studentId: studentId || null });
+    setPublicPayRoute({ isPublic: true, studentId: studentId || null, paymentType });
   }, []);
 
   const closePublicPaymentPortal = useCallback(() => {
@@ -129,7 +139,7 @@ export default function App() {
     } catch {
       // ignore history errors
     }
-    setPublicPayRoute({ isPublic: false, studentId: null });
+    setPublicPayRoute({ isPublic: false, studentId: null, paymentType: 'student' });
   }, []);
 
   const currentNavEntry: NavEntry = navHistory[navHistory.length - 1] || { view: 'admin', userId: null };
@@ -806,6 +816,7 @@ export default function App() {
       {publicPayRoute.isPublic ? (
         <PublicPaymentPortal
           initialStudentId={publicPayRoute.studentId}
+          initialPaymentType={publicPayRoute.paymentType}
           isSignedIn={Boolean(activeUser)}
           onBackToApp={closePublicPaymentPortal}
           onPaymentRecorded={() => {
