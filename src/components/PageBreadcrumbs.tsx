@@ -157,24 +157,23 @@ export const PageBreadcrumbs: React.FC<PageBreadcrumbsProps> = ({
   });
 
   return (
-    <div className="flex items-center gap-3 pb-4 mb-5 border-b border-slate-200/80">
-      <button
-        type="button"
-        onClick={onBack}
-        disabled={!canGoBack}
-        title={canGoBack ? `Back to ${backDestinationLabel} (Alt+←)` : 'No previous page'}
-        aria-label={canGoBack ? `Back to ${backDestinationLabel}` : 'Back'}
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors shrink-0 ${
-          canGoBack
-            ? 'bg-white/90 hover:bg-slate-100 text-slate-700 hover:text-slate-900 border-slate-200 shadow-2xs cursor-pointer'
-            : 'bg-slate-100/60 text-slate-400 border-slate-200/70 cursor-not-allowed'
-        }`}
-      >
-        <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-        <span>Back</span>
-      </button>
+    <div className="flex items-center gap-3 pb-4 mb-5 border-b border-slate-200/80 min-h-[45px]">
+      {canGoBack && (
+        <>
+          <button
+            type="button"
+            onClick={onBack}
+            title={`Back to ${backDestinationLabel} (Alt+←)`}
+            aria-label={`Back to ${backDestinationLabel}`}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors shrink-0 bg-white/90 hover:bg-slate-100 text-slate-700 hover:text-slate-900 border-slate-200 shadow-2xs cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+            <span>Back</span>
+          </button>
 
-      <div className="h-4 w-px bg-slate-200 shrink-0" aria-hidden="true" />
+          <div className="h-4 w-px bg-slate-200 shrink-0" aria-hidden="true" />
+        </>
+      )}
 
       <nav aria-label="Breadcrumb" className="min-w-0 flex-1">
         <ol className="flex items-center flex-wrap gap-1.5 text-xs">
