@@ -24,8 +24,9 @@ import {
   Send,
   MessageSquare,
   RotateCcw,
+  Clock,
 } from 'lucide-react';
-import { Asset, AssetHistoryEntry, AssetStatus, SiteSettings, User } from '../types/ledger';
+import { Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus, SiteSettings, User } from '../types/ledger';
 import {
   apiCreateAsset,
   apiUpdateAsset,
@@ -115,6 +116,21 @@ function getStatusBadge(status: AssetStatus, overdue = false) {
   };
 }
 
+function formatPossessionDuration(startIso: string, endIso?: string | null): string {
+  const startMs = new Date(startIso).getTime();
+  const endMs = endIso ? new Date(endIso).getTime() : Date.now();
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return '';
+  const days = Math.floor((endMs - startMs) / (1000 * 60 * 60 * 24));
+  if (days <= 0) return 'Same day';
+  if (days === 1) return '1 day';
+  if (days < 30) return `${days} days`;
+  const months = Math.floor(days / 30);
+  if (months === 1) return '1 mo';
+  if (months < 12) return `${months} mos`;
+  const years = Math.floor(days / 365);
+  return years === 1 ? '1 yr' : `${years} yrs`;
+}
+
 export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
   assets,
   users,
@@ -166,6 +182,8 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
   // History modal state
   const [historyAsset, setHistoryAsset] = useState<Asset | null>(null);
   const [historyEntries, setHistoryEntries] = useState<AssetHistoryEntry[]>([]);
+  const [historyPossessions, setHistoryPossessions] = useState<AssetPossessionRecord[]>([]);
+  const [historyTab, setHistoryTab] = useState<'possessions' | 'activity'>('possessions');
   const [historyLoading, setHistoryLoading] = useState(false);
 
   // Delete confirmation modal state
@@ -305,6 +323,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
       }
 
       if (q) {
+        const recentHolderNames = (a.recentHolders || []).map(h => h.studentName);
         const haystack = [
           a.assetTag,
           a.name,
@@ -317,6 +336,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
           a.checkedOutParentName,
           a.checkedOutStudentSection,
           a.checkoutNotes,
+          ...recentHolderNames,
         ]
           .filter(Boolean)
           .join(' ')
@@ -429,10 +449,13 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
   const openHistoryModal = async (asset: Asset) => {
     setHistoryAsset(asset);
     setHistoryEntries([]);
+    setHistoryPossessions(asset.recentHolders || []);
+    setHistoryTab('possessions');
     setHistoryLoading(true);
     try {
-      const entries = await apiFetchAssetHistory(asset.id);
-      setHistoryEntries(entries);
+      const result = await apiFetchAssetHistory(asset.id);
+      setHistoryEntries(result.history);
+      setHistoryPossessions(result.possessions);
     } catch (err: any) {
       showToast(err.message || 'Failed to load asset history', 'error');
     } finally {
@@ -726,6 +749,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
       'Due Date',
       'Description',
       'Checkout Notes',
+      'Recent Student Possession History',
     ];
     const rows = filteredAssets.map(a => [
       a.assetTag,
@@ -741,6 +765,13 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
       a.dueDate ? formatDate(a.dueDate) : '',
       a.description || '',
       a.checkoutNotes || '',
+      (a.recentHolders || [])
+        .map(h =>
+          `${h.studentName} (${formatDate(h.checkedOutAt)} - ${
+            h.checkedInAt ? formatDate(h.checkedInAt) : 'Current'
+          })`
+        )
+        .join('; '),
     ]);
     exportCSV(`asset-inventory-${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
     showToast(`Exported ${filteredAssets.length} asset(s) to CSV.`, 'info');
@@ -756,7 +787,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
             {!hideLocationCol && <th className="py-3 px-4">Location</th>}
             <th className="py-3 px-4">Condition</th>
             <th className="py-3 px-4">Status</th>
-            <th className="py-3 px-4">Assigned Student</th>
+            <th className="py-3 px-4">Assigned Student &amp; History</th>
             <th className="py-3 px-4 text-right">Actions</th>
           </tr>
         </thead>
@@ -867,6 +898,29 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                   ) : (
                     <span className="text-slate-400">—</span>
                   )}
+
+                  {(() => {
+                    const pastHolders = (asset.recentHolders || []).filter(h => Boolean(h.checkedInAt));
+                    if (pastHolders.length === 0) return null;
+                    const shown = pastHolders.slice(0, 3);
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => openHistoryModal(asset)}
+                        className="mt-1.5 flex items-start gap-1 text-[10px] text-slate-500 hover:text-indigo-700 text-left transition-colors cursor-pointer group"
+                        title="View full student possession history"
+                      >
+                        <History className="w-3 h-3 shrink-0 mt-0.5 text-slate-400 group-hover:text-indigo-600" />
+                        <span className="leading-snug">
+                          <span className="font-semibold text-slate-600 group-hover:text-indigo-700">
+                            Prev:
+                          </span>{' '}
+                          {shown.map(h => h.studentName).join(', ')}
+                          {pastHolders.length > 3 ? ` +${pastHolders.length - 3}` : ''}
+                        </span>
+                      </button>
+                    );
+                  })()}
                 </td>
                 <td className="py-3.5 px-4 align-top text-right">
                   <div className="inline-flex items-center justify-end gap-1.5">
@@ -1804,13 +1858,13 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
       {/* ========================================= */}
       {historyAsset && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg max-h-[85vh] flex flex-col">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-xl max-h-[86vh] flex flex-col">
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
               <div className="flex items-center gap-2 min-w-0">
-                <History className="w-4 h-4 text-slate-600 shrink-0" />
+                <History className="w-4 h-4 text-indigo-600 shrink-0" />
                 <div className="truncate">
                   <h2 className="text-sm font-bold text-slate-900 truncate">
-                    Custody History — {historyAsset.assetTag}
+                    Asset History — {historyAsset.assetTag}
                   </h2>
                   <p className="text-[11px] text-slate-500 truncate">{historyAsset.name}</p>
                 </div>
@@ -1824,12 +1878,161 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
               </button>
             </div>
 
+            {/* Modal Tabs: Student Possession History vs Full Activity Log */}
+            <div className="px-5 pt-3 border-b border-slate-100 flex items-center gap-4 text-xs">
+              <button
+                type="button"
+                onClick={() => setHistoryTab('possessions')}
+                className={`pb-2.5 font-semibold border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer ${
+                  historyTab === 'possessions'
+                    ? 'border-indigo-600 text-indigo-700'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <UserIcon className="w-3.5 h-3.5" />
+                <span>Student Possession History</span>
+                <span className="px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-700 text-[10px] font-bold">
+                  {historyPossessions.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setHistoryTab('activity')}
+                className={`pb-2.5 font-semibold border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer ${
+                  historyTab === 'activity'
+                    ? 'border-indigo-600 text-indigo-700'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>Full Activity Log</span>
+                <span className="px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-700 text-[10px] font-bold">
+                  {historyEntries.length}
+                </span>
+              </button>
+            </div>
+
             <div className="p-5 overflow-y-auto flex-1 space-y-3">
               {historyLoading ? (
-                <div className="py-8 text-center text-xs text-slate-400">Loading history...</div>
+                <div className="py-8 text-center text-xs text-slate-400">Loading asset history...</div>
+              ) : historyTab === 'possessions' ? (
+                historyPossessions.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-400">
+                    This asset has not been checked out to any student yet.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {historyPossessions.map((record, idx) => {
+                      const isCurrent = !record.checkedInAt;
+                      const accountExists = Boolean(record.userId && usersById.has(record.userId));
+                      const duration = formatPossessionDuration(
+                        record.checkedOutAt,
+                        record.checkedInAt
+                      );
+
+                      return (
+                        <div
+                          key={`${record.checkedOutAt}-${idx}`}
+                          className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
+                            isCurrent
+                              ? 'bg-indigo-50/60 border-indigo-200'
+                              : 'bg-slate-50/70 border-slate-200/80'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`inline-flex items-center justify-center w-5 h-5 rounded-full text-[10px] font-bold shrink-0 ${
+                                  isCurrent
+                                    ? 'bg-indigo-600 text-white'
+                                    : 'bg-slate-200 text-slate-700'
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                              {accountExists && record.userId ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setHistoryAsset(null);
+                                    onNavigateToUser(record.userId!);
+                                  }}
+                                  className="font-bold text-blue-600 hover:text-blue-800 hover:underline truncate cursor-pointer text-left"
+                                >
+                                  {record.studentName}
+                                </button>
+                              ) : (
+                                <span className="font-bold text-slate-900 truncate">
+                                  {record.studentName}
+                                </span>
+                              )}
+                            </div>
+
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                                isCurrent
+                                  ? 'bg-indigo-100 text-indigo-700'
+                                  : 'bg-emerald-100 text-emerald-700'
+                              }`}
+                            >
+                              {isCurrent ? 'Currently Held' : 'Returned'}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600 pl-7">
+                            <span className="inline-flex items-center gap-1">
+                              <Calendar className="w-3 h-3 text-slate-400" />
+                              <span>
+                                {formatDate(record.checkedOutAt)} &rarr;{' '}
+                                {record.checkedInAt ? formatDate(record.checkedInAt) : 'Present'}
+                              </span>
+                            </span>
+                            {duration && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-500 font-medium">
+                                {duration}
+                              </span>
+                            )}
+                            {(record.conditionOut || record.conditionIn) && (
+                              <span className="text-[10px] text-slate-500">
+                                Condition: {record.conditionOut || '—'}
+                                {record.conditionIn && record.conditionIn !== record.conditionOut
+                                  ? ` → ${record.conditionIn}`
+                                  : ''}
+                              </span>
+                            )}
+                          </div>
+
+                          {(record.checkoutNotes || record.checkinNotes) && (
+                            <div className="pl-7 space-y-0.5 text-[11px] text-slate-500">
+                              {record.checkoutNotes && (
+                                <div>
+                                  <span className="font-semibold text-slate-600">Out note:</span>{' '}
+                                  {record.checkoutNotes}
+                                </div>
+                              )}
+                              {record.checkinNotes && (
+                                <div>
+                                  <span className="font-semibold text-slate-600">Return note:</span>{' '}
+                                  {record.checkinNotes}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {(record.checkedOutBy || record.checkedInBy) && (
+                            <div className="pl-7 flex flex-wrap gap-3 text-[10px] text-slate-400">
+                              {record.checkedOutBy && <span>Issued by {record.checkedOutBy}</span>}
+                              {record.checkedInBy && <span>Checked in by {record.checkedInBy}</span>}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
               ) : historyEntries.length === 0 ? (
                 <div className="py-8 text-center text-xs text-slate-400">
-                  No custody records logged yet.
+                  No activity records logged yet.
                 </div>
               ) : (
                 historyEntries.map(entry => {

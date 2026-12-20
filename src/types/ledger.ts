@@ -95,6 +95,20 @@ export interface SiteSettings {
 export type AssetStatus = 'available' | 'checked_out' | 'maintenance' | 'retired';
 export type AssetCondition = 'Excellent' | 'Good' | 'Fair' | 'Needs Repair' | string;
 
+export interface AssetPossessionRecord {
+  studentId?: string | null;
+  studentName: string;
+  userId?: string | null;
+  checkedOutAt: string;
+  checkedInAt?: string | null;
+  conditionOut?: string | null;
+  conditionIn?: string | null;
+  checkoutNotes?: string | null;
+  checkinNotes?: string | null;
+  checkedOutBy?: string | null;
+  checkedInBy?: string | null;
+}
+
 export interface Asset {
   id: string;
   assetTag: string;
@@ -113,6 +127,7 @@ export interface Asset {
   checkedOutAt?: string | null;
   dueDate?: string | null;
   checkoutNotes?: string | null;
+  recentHolders?: AssetPossessionRecord[];
   createdAt: string;
   updatedAt: string;
 }

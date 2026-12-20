@@ -3811,8 +3811,68 @@ router.post('/reports/nl-query', async (req: Request, res: Response) => {
 const VALID_ASSET_STATUSES = new Set(['available', 'checked_out', 'maintenance', 'retired']);
 const VALID_NON_CHECKED_OUT_STATUSES = new Set(['available', 'maintenance', 'retired']);
 
+function buildPossessionsFromHistory(eventsAsc: any[]) {
+  const possessions: Array<{
+    studentId: string | null;
+    studentName: string;
+    userId: string | null;
+    checkedOutAt: string;
+    checkedInAt: string | null;
+    conditionOut: string | null;
+    conditionIn: string | null;
+    checkoutNotes: string | null;
+    checkinNotes: string | null;
+    checkedOutBy: string | null;
+    checkedInBy: string | null;
+  }> = [];
+
+  for (const ev of eventsAsc) {
+    if (ev.action === 'checked_out') {
+      possessions.push({
+        studentId: ev.studentId || null,
+        studentName: ev.studentName || 'Unknown Student',
+        userId: ev.userId || null,
+        checkedOutAt: ev.timestamp,
+        checkedInAt: null,
+        conditionOut: ev.condition || null,
+        conditionIn: null,
+        checkoutNotes: ev.notes || null,
+        checkinNotes: null,
+        checkedOutBy: ev.actorName || null,
+        checkedInBy: null,
+      });
+    } else if (ev.action === 'checked_in') {
+      let targetIdx = -1;
+      for (let i = possessions.length - 1; i >= 0; i--) {
+        if (possessions[i].checkedInAt === null) {
+          if (!ev.studentId || !possessions[i].studentId || possessions[i].studentId === ev.studentId) {
+            targetIdx = i;
+            break;
+          }
+        }
+      }
+      if (targetIdx === -1) {
+        for (let i = possessions.length - 1; i >= 0; i--) {
+          if (possessions[i].checkedInAt === null) {
+            targetIdx = i;
+            break;
+          }
+        }
+      }
+      if (targetIdx !== -1) {
+        possessions[targetIdx].checkedInAt = ev.timestamp;
+        possessions[targetIdx].conditionIn = ev.condition || null;
+        possessions[targetIdx].checkinNotes = ev.notes || null;
+        possessions[targetIdx].checkedInBy = ev.actorName || null;
+      }
+    }
+  }
+
+  return possessions.reverse();
+}
+
 function queryAssetsWithDetails(db: any, whereClause = '', params: any[] = []) {
-  return queryAll(
+  const assets = queryAll(
     db,
     `SELECT
       a.id,
@@ -3841,6 +3901,43 @@ function queryAssetsWithDetails(db: any, whereClause = '', params: any[] = []) {
     ORDER BY LOWER(a.asset_tag) ASC, LOWER(a.name) ASC`,
     params
   );
+
+  if (assets.length === 0) return assets;
+
+  const assetIds = assets.map((a: any) => a.id);
+  const placeholders = assetIds.map(() => '?').join(', ');
+  const custodyRows = queryAll(
+    db,
+    `SELECT
+      asset_id as assetId,
+      action,
+      student_id as studentId,
+      student_name as studentName,
+      user_id as userId,
+      actor_name as actorName,
+      notes,
+      condition,
+      timestamp
+    FROM asset_history
+    WHERE asset_id IN (${placeholders})
+      AND action IN ('checked_out', 'checked_in')
+    ORDER BY timestamp ASC, rowid ASC`,
+    assetIds
+  );
+
+  const grouped = new Map<string, any[]>();
+  for (const row of custodyRows) {
+    const bucket = grouped.get(row.assetId) || [];
+    bucket.push(row);
+    grouped.set(row.assetId, bucket);
+  }
+
+  for (const asset of assets) {
+    const events = grouped.get(asset.id) || [];
+    asset.recentHolders = buildPossessionsFromHistory(events).slice(0, 5);
+  }
+
+  return assets;
 }
 
 function releaseAssetsForStudentIds(db: any, studentIds: string[], reason: string, actorName: string) {
@@ -3947,7 +4044,7 @@ router.get('/assets/:id/history', async (req: Request, res: Response) => {
     if (!asset) {
       return res.status(404).json({ status: 'error', message: 'Asset not found' });
     }
-    const history = queryAll(
+    const historyAsc = queryAll(
       db,
       `SELECT
         id,
@@ -3963,10 +4060,14 @@ router.get('/assets/:id/history', async (req: Request, res: Response) => {
         timestamp
       FROM asset_history
       WHERE asset_id = ?
-      ORDER BY timestamp DESC`,
+      ORDER BY timestamp ASC, rowid ASC`,
       [id]
     );
-    return res.json({ status: 'success', history });
+    const possessions = buildPossessionsFromHistory(
+      historyAsc.filter((h: any) => h.action === 'checked_out' || h.action === 'checked_in')
+    );
+    const history = [...historyAsc].reverse();
+    return res.json({ status: 'success', history, possessions });
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: err.message });
   }

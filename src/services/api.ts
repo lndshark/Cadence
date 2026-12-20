@@ -1,4 +1,4 @@
-import { User, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, Asset, AssetHistoryEntry, AssetStatus } from '../types/ledger';
+import { User, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus } from '../types/ledger';
 
 const API_BASE = '/api';
 
@@ -1032,13 +1032,19 @@ export async function apiFetchAssets(filters?: {
   return data.assets || [];
 }
 
-export async function apiFetchAssetHistory(assetId: string): Promise<AssetHistoryEntry[]> {
+export async function apiFetchAssetHistory(assetId: string): Promise<{
+  history: AssetHistoryEntry[];
+  possessions: AssetPossessionRecord[];
+}> {
   const res = await fetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}/history`);
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to load asset history');
   }
-  return data.history || [];
+  return {
+    history: data.history || [],
+    possessions: data.possessions || [],
+  };
 }
 
 export async function apiCreateAsset(payload: {
