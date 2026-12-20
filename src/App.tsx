@@ -82,6 +82,9 @@ export default function App() {
     calendarFeedUrl: '',
     calendarName: '',
     assetManagementEnabled: true,
+    assetReminderSubject: 'Asset Return Reminder: {assetName} ({assetTag})',
+    assetReminderTemplate:
+      'Dear {name},\n\nThis is a friendly reminder regarding the {category} checked out to {studentName}:\n\n• Asset: {assetName} ({assetTag})\n• Checked Out: {checkedOutDate}\n• Return Due Date: {dueDate}\n• Condition: {condition}\n\nPlease return this item to {location} or reply to let us know if you need an extension.\n\nThank you,\n{treasurerName}',
   });
 
   const [activeUser, setActiveUser] = useState<User | null>(null);
@@ -961,6 +964,7 @@ export default function App() {
                 assets={assets}
                 users={users}
                 activeUser={activeUser}
+                siteSettings={siteSettings}
                 onReloadData={loadData}
                 onNavigateToUser={uid => navigateTo('user', { userId: uid })}
                 showToast={showToast}

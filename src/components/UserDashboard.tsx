@@ -1073,7 +1073,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         <div className="lg:col-span-2 space-y-5">
 
           {/* Checked Out Assets & Equipment Panel */}
-          {assetManagementEnabled && (checkedOutAssets.length > 0 || isAdmin) && (
+          {assetManagementEnabled && checkedOutAssets.length > 0 && (
             <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4 pb-3 border-b border-slate-100">
                 <div>

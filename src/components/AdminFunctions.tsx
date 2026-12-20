@@ -36,6 +36,7 @@ import {
   Calendar,
   UserX,
   Scale,
+  Package,
 } from 'lucide-react';
 import { User, Student, Transaction, SiteSettings } from '../types/ledger';
 import { formatCurrency, exportCSV, parseCSV } from '../utils/formatters';
@@ -48,12 +49,18 @@ import {
   apiSendEmailBatch,
   apiGetEmailQueueStatus,
   apiCancelPendingEmails,
+  apiUpdateSettings,
   EmailQueueStatusResponse,
 } from '../services/api';
 import { BackupRestoreManager } from './BackupRestoreManager';
 import { BalanceReconciliation } from './BalanceReconciliation';
 import { TransactionCsvImportModal } from './modals/TransactionCsvImportModal';
 import { getSchoolYearInfo, getCohortGradYears, getStudentSchoolLevel } from '../utils/schoolYear';
+import {
+  ASSET_REMINDER_VARIABLES,
+  DEFAULT_ASSET_REMINDER_SUBJECT,
+  DEFAULT_ASSET_REMINDER_TEMPLATE,
+} from '../utils/assetReminders';
 
 export interface SeniorRecord {
   id: string;
@@ -185,6 +192,40 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
 
   // Template state
   const [template, setTemplate] = useState(siteSettings.reminderTemplate);
+  const [assetReminderSubject, setAssetReminderSubject] = useState(
+    siteSettings.assetReminderSubject || DEFAULT_ASSET_REMINDER_SUBJECT
+  );
+  const [assetReminderTemplate, setAssetReminderTemplate] = useState(
+    siteSettings.assetReminderTemplate || DEFAULT_ASSET_REMINDER_TEMPLATE
+  );
+  const [isSavingAssetTemplate, setIsSavingAssetTemplate] = useState(false);
+
+  useEffect(() => {
+    setAssetReminderSubject(
+      siteSettings.assetReminderSubject || DEFAULT_ASSET_REMINDER_SUBJECT
+    );
+    setAssetReminderTemplate(
+      siteSettings.assetReminderTemplate || DEFAULT_ASSET_REMINDER_TEMPLATE
+    );
+  }, [siteSettings.assetReminderSubject, siteSettings.assetReminderTemplate]);
+
+  const handleSaveAssetReminderTemplate = async () => {
+    setIsSavingAssetTemplate(true);
+    try {
+      await apiUpdateSettings({
+        assetReminderSubject:
+          assetReminderSubject.trim() || DEFAULT_ASSET_REMINDER_SUBJECT,
+        assetReminderTemplate:
+          assetReminderTemplate.trim() || DEFAULT_ASSET_REMINDER_TEMPLATE,
+      });
+      if (onReloadData) await onReloadData();
+      if (onShowToast) onShowToast('Asset reminder template saved.');
+    } catch (err: any) {
+      if (onShowToast) onShowToast(err.message || 'Failed to save asset reminder template', 'error');
+    } finally {
+      setIsSavingAssetTemplate(false);
+    }
+  };
 
   // Categories form
   const [newCreditCat, setNewCreditCat] = useState('');
@@ -1449,6 +1490,75 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
               Save Template Changes
             </button>
           </div>
+
+          {/* Asset Reminder Template Configuration */}
+          {siteSettings.assetManagementEnabled !== false && (
+            <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 flex flex-col justify-between lg:col-span-2">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <Package className="w-5 h-5 text-amber-600" />
+                  <h3 className="text-base font-bold text-slate-800">Asset Return Reminder Template</h3>
+                </div>
+                <p className="text-xs text-slate-500 mb-4">
+                  The default email populated when sending individual or bulk asset return reminders from Asset Management.
+                </p>
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Default Subject Line
+                    </label>
+                    <input
+                      type="text"
+                      value={assetReminderSubject}
+                      onChange={e => setAssetReminderSubject(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Default Message Body
+                    </label>
+                    <textarea
+                      rows={7}
+                      value={assetReminderTemplate}
+                      onChange={e => setAssetReminderTemplate(e.target.value)}
+                      className="w-full px-3.5 py-3 rounded-xl border border-slate-200 text-xs outline-none font-mono bg-slate-50/70 focus:border-amber-500"
+                    ></textarea>
+                  </div>
+
+                  <div className="p-3 bg-amber-50/70 rounded-xl border border-amber-100 text-xs text-amber-950 leading-relaxed">
+                    <span className="font-bold">Available Dynamic Variables:</span>
+                    <div className="flex flex-wrap gap-1.5 mt-1.5">
+                      {ASSET_REMINDER_VARIABLES.map(v => (
+                        <button
+                          key={v.token}
+                          type="button"
+                          onClick={() =>
+                            setAssetReminderTemplate(prev => `${prev}${v.token}`)
+                          }
+                          title={v.label}
+                          className="bg-white px-1.5 py-0.5 rounded border border-amber-200 hover:bg-amber-100 font-mono text-[11px] font-bold text-amber-900 cursor-pointer"
+                        >
+                          {v.token}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={isSavingAssetTemplate}
+                onClick={handleSaveAssetReminderTemplate}
+                className="w-full mt-4 py-2.5 px-4 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-xl text-xs font-semibold transition-colors shadow-sm cursor-pointer"
+              >
+                {isSavingAssetTemplate ? 'Saving...' : 'Save Asset Reminder Template'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

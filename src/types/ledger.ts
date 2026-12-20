@@ -88,6 +88,8 @@ export interface SiteSettings {
   calendarFeedUrl?: string;
   calendarName?: string;
   assetManagementEnabled?: boolean;
+  assetReminderSubject?: string;
+  assetReminderTemplate?: string;
 }
 
 export type AssetStatus = 'available' | 'checked_out' | 'maintenance' | 'retired';

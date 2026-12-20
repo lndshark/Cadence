@@ -422,7 +422,9 @@ function initSchema(db: Database) {
     csvExportDetailMode: 'detail',
     calendarFeedUrl: '',
     calendarName: '',
-    assetManagementEnabled: '1'
+    assetManagementEnabled: '1',
+    assetReminderSubject: 'Asset Return Reminder: {assetName} ({assetTag})',
+    assetReminderTemplate: 'Dear {name},\n\nThis is a friendly reminder regarding the {category} checked out to {studentName}:\n\n• Asset: {assetName} ({assetTag})\n• Checked Out: {checkedOutDate}\n• Return Due Date: {dueDate}\n• Condition: {condition}\n\nPlease return this item to {location} or reply to let us know if you need an extension.\n\nThank you,\n{treasurerName}'
   };
 
   for (const [k, v] of Object.entries(defaultSettings)) {

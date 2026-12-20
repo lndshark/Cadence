@@ -20,8 +20,12 @@ import {
   User as UserIcon,
   Calendar,
   Tag,
+  Mail,
+  Send,
+  MessageSquare,
+  RotateCcw,
 } from 'lucide-react';
-import { Asset, AssetHistoryEntry, AssetStatus, User } from '../types/ledger';
+import { Asset, AssetHistoryEntry, AssetStatus, SiteSettings, User } from '../types/ledger';
 import {
   apiCreateAsset,
   apiUpdateAsset,
@@ -29,8 +33,17 @@ import {
   apiCheckoutAsset,
   apiCheckinAsset,
   apiFetchAssetHistory,
+  apiSendEmail,
+  apiSendEmailBatch,
+  apiUpdateSettings,
 } from '../services/api';
 import { formatDate, formatDateTime, exportCSV } from '../utils/formatters';
+import {
+  ASSET_REMINDER_VARIABLES,
+  DEFAULT_ASSET_REMINDER_SUBJECT,
+  DEFAULT_ASSET_REMINDER_TEMPLATE,
+  renderAssetReminderEmail,
+} from '../utils/assetReminders';
 
 const DEFAULT_CATEGORIES = [
   'Instrument',
@@ -49,6 +62,7 @@ interface AssetManagementViewProps {
   assets: Asset[];
   users: User[];
   activeUser: User;
+  siteSettings: SiteSettings;
   onReloadData: () => Promise<void>;
   onNavigateToUser: (userId: string) => void;
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
@@ -105,6 +119,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
   assets,
   users,
   activeUser,
+  siteSettings,
   onReloadData,
   onNavigateToUser,
   showToast,
@@ -155,6 +170,48 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
 
   // Delete confirmation modal state
   const [deletingAsset, setDeletingAsset] = useState<Asset | null>(null);
+
+  // Individual Asset Reminder modal state
+  const [reminderAsset, setReminderAsset] = useState<Asset | null>(null);
+  const [reminderToEmail, setReminderToEmail] = useState('');
+  const [reminderToName, setReminderToName] = useState('');
+  const [reminderSubject, setReminderSubject] = useState('');
+  const [reminderMessage, setReminderMessage] = useState('');
+  const [isSendingReminder, setIsSendingReminder] = useState(false);
+
+  // Bulk Asset Reminders modal state
+  const [isBulkReminderOpen, setIsBulkReminderOpen] = useState(false);
+  const [bulkScope, setBulkScope] = useState<'overdue' | 'all_checked_out'>('all_checked_out');
+  const [isSendingBulk, setIsSendingBulk] = useState(false);
+
+  // Reminder Template Editor modal state
+  const [isTemplateModalOpen, setIsTemplateModalOpen] = useState(false);
+  const [templateSubjectDraft, setTemplateSubjectDraft] = useState('');
+  const [templateBodyDraft, setTemplateBodyDraft] = useState('');
+  const [isSavingTemplate, setIsSavingTemplate] = useState(false);
+
+  // Lookup map from userId -> User for email addresses
+  const usersById = useMemo(() => {
+    const map = new Map<string, User>();
+    for (const u of users) {
+      map.set(u.id, u);
+    }
+    return map;
+  }, [users]);
+
+  const getAccountForAsset = (asset: Asset): User | null => {
+    if (asset.checkedOutUserId && usersById.has(asset.checkedOutUserId)) {
+      return usersById.get(asset.checkedOutUserId) || null;
+    }
+    if (asset.checkedOutStudentId) {
+      for (const u of users) {
+        if ((u.students || []).some(s => s.id === asset.checkedOutStudentId)) {
+          return u;
+        }
+      }
+    }
+    return null;
+  };
 
   // Flatten all students across non-master accounts
   const allStudents = useMemo<FlattenedStudent[]>(() => {
@@ -494,6 +551,166 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
     }
   };
 
+  // Reminder modal handlers
+  const openSingleReminderModal = (asset: Asset) => {
+    const account = getAccountForAsset(asset);
+    const email = account?.email?.trim() || '';
+    if (!email) {
+      showToast(
+        `No email address on file for ${account?.name || asset.checkedOutParentName || 'this account'}.`,
+        'error'
+      );
+      return;
+    }
+    const rendered = renderAssetReminderEmail({
+      asset,
+      accountUser: account,
+      siteSettings,
+    });
+    setReminderAsset(asset);
+    setReminderToEmail(email);
+    setReminderToName(account?.name || asset.checkedOutParentName || '');
+    setReminderSubject(rendered.subject);
+    setReminderMessage(rendered.message);
+  };
+
+  const handleSendSingleReminder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reminderAsset || !reminderToEmail.trim()) return;
+    setIsSendingReminder(true);
+    try {
+      const account = getAccountForAsset(reminderAsset);
+      const res = await apiSendEmail({
+        to: reminderToEmail.trim(),
+        toName: reminderToName.trim() || undefined,
+        subject: reminderSubject.trim() || `Asset Return Reminder: ${reminderAsset.name}`,
+        message: reminderMessage,
+        userId: account?.id,
+        actorName: activeUser.name,
+      });
+      if (res.simulated) {
+        showToast(
+          `Asset reminder simulated for ${reminderToEmail.trim()} (SMTP not configured).`,
+          'info'
+        );
+      } else {
+        showToast(`Asset reminder queued for ${reminderToEmail.trim()}.`);
+      }
+      setReminderAsset(null);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to send asset reminder', 'error');
+    } finally {
+      setIsSendingReminder(false);
+    }
+  };
+
+  const openBulkReminderModal = () => {
+    setBulkScope(stats.overdue > 0 ? 'overdue' : 'all_checked_out');
+    setIsBulkReminderOpen(true);
+  };
+
+  const bulkCandidateAssets = useMemo(() => {
+    return assets.filter(a => {
+      if (a.status !== 'checked_out') return false;
+      if (bulkScope === 'overdue') return isAssetOverdue(a);
+      return true;
+    });
+  }, [assets, bulkScope]);
+
+  const bulkEligibleEmails = useMemo(() => {
+    const eligible: Array<{
+      asset: Asset;
+      account: User;
+      email: string;
+      subject: string;
+      message: string;
+    }> = [];
+    const missingEmail: Asset[] = [];
+
+    for (const asset of bulkCandidateAssets) {
+      const account = getAccountForAsset(asset);
+      const email = account?.email?.trim() || '';
+      if (!account || !email) {
+        missingEmail.push(asset);
+        continue;
+      }
+      const rendered = renderAssetReminderEmail({
+        asset,
+        accountUser: account,
+        siteSettings,
+      });
+      eligible.push({
+        asset,
+        account,
+        email,
+        subject: rendered.subject,
+        message: rendered.message,
+      });
+    }
+    return { eligible, missingEmail };
+  }, [bulkCandidateAssets, usersById, siteSettings]);
+
+  const handleSendBulkReminders = async () => {
+    if (bulkEligibleEmails.eligible.length === 0) {
+      showToast('No recipients with valid email addresses found.', 'error');
+      return;
+    }
+    setIsSendingBulk(true);
+    try {
+      const payload = bulkEligibleEmails.eligible.map(item => ({
+        to: item.email,
+        toName: item.account.name,
+        subject: item.subject,
+        message: item.message,
+        userId: item.account.id,
+      }));
+      const res = await apiSendEmailBatch(payload, activeUser.name);
+      if (res.simulatedMode) {
+        showToast(
+          `Simulated ${res.simulated} asset reminder email(s) (SMTP not configured).`,
+          'info'
+        );
+      } else {
+        showToast(`Queued ${res.queued} asset reminder email(s) for delivery.`);
+      }
+      setIsBulkReminderOpen(false);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to send asset reminders', 'error');
+    } finally {
+      setIsSendingBulk(false);
+    }
+  };
+
+  const openTemplateModal = () => {
+    setTemplateSubjectDraft(
+      siteSettings.assetReminderSubject || DEFAULT_ASSET_REMINDER_SUBJECT
+    );
+    setTemplateBodyDraft(
+      siteSettings.assetReminderTemplate || DEFAULT_ASSET_REMINDER_TEMPLATE
+    );
+    setIsTemplateModalOpen(true);
+  };
+
+  const handleSaveTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingTemplate(true);
+    try {
+      await apiUpdateSettings({
+        assetReminderSubject:
+          templateSubjectDraft.trim() || DEFAULT_ASSET_REMINDER_SUBJECT,
+        assetReminderTemplate:
+          templateBodyDraft.trim() || DEFAULT_ASSET_REMINDER_TEMPLATE,
+      });
+      await onReloadData();
+      showToast('Asset reminder email template saved.');
+      setIsTemplateModalOpen(false);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to save template', 'error');
+    } finally {
+      setIsSavingTemplate(false);
+    }
+  };
+
   const handleExportCSV = () => {
     const headers = [
       'Asset ID',
@@ -664,17 +881,41 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                         <span>Check Out</span>
                       </button>
                     )}
-                    {asset.status === 'checked_out' && (
-                      <button
-                        type="button"
-                        onClick={() => openCheckinModal(asset)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition-colors cursor-pointer"
-                        title="Check asset back in"
-                      >
-                        <ArrowDownLeft className="w-3.5 h-3.5" />
-                        <span>Check In</span>
-                      </button>
-                    )}
+                    {asset.status === 'checked_out' && (() => {
+                      const acct = getAccountForAsset(asset);
+                      const hasEmail = Boolean(acct?.email && acct.email.trim());
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openSingleReminderModal(asset)}
+                            disabled={!hasEmail}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                              hasEmail
+                                ? 'border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 cursor-pointer'
+                                : 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed'
+                            }`}
+                            title={
+                              hasEmail
+                                ? `Send return reminder email to ${acct?.email}`
+                                : 'No email address on file for this account'
+                            }
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                            <span>Remind</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openCheckinModal(asset)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                            title="Check asset back in"
+                          >
+                            <ArrowDownLeft className="w-3.5 h-3.5" />
+                            <span>Check In</span>
+                          </button>
+                        </>
+                      );
+                    })()}
                     <button
                       type="button"
                       onClick={() => openHistoryModal(asset)}
@@ -732,12 +973,33 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={openTemplateModal}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+            title="Edit asset return reminder email template"
+          >
+            <MessageSquare className="w-3.5 h-3.5 text-indigo-600" />
+            <span>Reminder Template</span>
+          </button>
+          {stats.checkedOut > 0 && (
+            <button
+              type="button"
+              onClick={openBulkReminderModal}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>
+                Send Reminders{stats.overdue > 0 ? ` (${stats.overdue} Overdue)` : ''}
+              </span>
+            </button>
+          )}
           {assets.length > 0 && (
             <button
               type="button"
               onClick={handleExportCSV}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export CSV</span>
@@ -1664,6 +1926,361 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                 {isSaving ? 'Deleting...' : 'Delete Asset'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================= */}
+      {/* SEND INDIVIDUAL ASSET REMINDER MODAL      */}
+      {/* ========================================= */}
+      {reminderAsset && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <Mail className="w-4 h-4 text-amber-600" />
+                <h2 className="text-base font-bold text-slate-900">Send Asset Reminder</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReminderAsset(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSendSingleReminder} className="p-5 space-y-4">
+              <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-white border border-amber-200 text-slate-800">
+                    {reminderAsset.assetTag}
+                  </span>
+                  <span className="font-bold text-slate-900">{reminderAsset.name}</span>
+                </div>
+                <div className="text-[11px] text-amber-900">
+                  Recipient: <strong>{reminderToName || 'Account Holder'}</strong> ({reminderToEmail})
+                  {reminderAsset.checkedOutStudentName && (
+                    <span> &bull; Student: {reminderAsset.checkedOutStudentName}</span>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Email Subject
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={reminderSubject}
+                  onChange={e => setReminderSubject(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Message
+                </label>
+                <textarea
+                  rows={8}
+                  required
+                  value={reminderMessage}
+                  onChange={e => setReminderMessage(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-mono focus:border-blue-500 outline-none bg-slate-50/60"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReminderAsset(null);
+                    openTemplateModal();
+                  }}
+                  className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
+                >
+                  Edit Default Template
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReminderAsset(null)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSendingReminder}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-semibold shadow-sm cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{isSendingReminder ? 'Sending...' : 'Send Reminder'}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================= */}
+      {/* BULK ASSET REMINDERS MODAL                */}
+      {/* ========================================= */}
+      {isBulkReminderOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <Mail className="w-4 h-4 text-amber-600" />
+                <h2 className="text-base font-bold text-slate-900">Send Bulk Asset Reminders</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBulkReminderOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Target Checked-Out Assets
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBulkScope('overdue')}
+                    className={`px-3 py-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
+                      bulkScope === 'overdue'
+                        ? 'border-rose-300 bg-rose-50 text-rose-900 font-semibold'
+                        : 'border-slate-200 hover:bg-slate-50 text-slate-700'
+                    }`}
+                  >
+                    <div>Overdue Only</div>
+                    <div className="text-[11px] font-normal text-slate-500 mt-0.5">
+                      {stats.overdue} asset{stats.overdue === 1 ? '' : 's'} past due date
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBulkScope('all_checked_out')}
+                    className={`px-3 py-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
+                      bulkScope === 'all_checked_out'
+                        ? 'border-indigo-300 bg-indigo-50 text-indigo-900 font-semibold'
+                        : 'border-slate-200 hover:bg-slate-50 text-slate-700'
+                    }`}
+                  >
+                    <div>All Checked Out</div>
+                    <div className="text-[11px] font-normal text-slate-500 mt-0.5">
+                      {stats.checkedOut} checked-out asset{stats.checkedOut === 1 ? '' : 's'}
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 overflow-hidden">
+                <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                  <span>
+                    Ready to send: {bulkEligibleEmails.eligible.length} email
+                    {bulkEligibleEmails.eligible.length === 1 ? '' : 's'}
+                  </span>
+                  {bulkEligibleEmails.missingEmail.length > 0 && (
+                    <span className="text-amber-700">
+                      {bulkEligibleEmails.missingEmail.length} skipped (no email)
+                    </span>
+                  )}
+                </div>
+                <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 text-xs">
+                  {bulkEligibleEmails.eligible.length === 0 ? (
+                    <div className="p-4 text-center text-slate-400">
+                      No checked-out assets with recipient email addresses match this selection.
+                    </div>
+                  ) : (
+                    bulkEligibleEmails.eligible.map(item => (
+                      <div
+                        key={item.asset.id}
+                        className="px-3.5 py-2 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-800 truncate">
+                            {item.asset.assetTag} — {item.asset.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {item.account.name} ({item.email})
+                            {item.asset.checkedOutStudentName
+                              ? ` • ${item.asset.checkedOutStudentName}`
+                              : ''}
+                          </div>
+                        </div>
+                        {item.asset.dueDate && (
+                          <span className="text-[10px] text-slate-500 shrink-0">
+                            Due {formatDate(item.asset.dueDate)}
+                          </span>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {bulkEligibleEmails.eligible.length > 0 && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                    <span>Preview (First Recipient)</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsBulkReminderOpen(false);
+                        openTemplateModal();
+                      }}
+                      className="text-indigo-600 hover:underline cursor-pointer"
+                    >
+                      Edit Template
+                    </button>
+                  </div>
+                  <div className="text-xs font-semibold text-slate-800">
+                    Subject: {bulkEligibleEmails.eligible[0].subject}
+                  </div>
+                  <pre className="text-[11px] text-slate-600 whitespace-pre-wrap font-mono bg-white p-2.5 rounded-lg border border-slate-200 max-h-36 overflow-y-auto">
+                    {bulkEligibleEmails.eligible[0].message}
+                  </pre>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsBulkReminderOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isSendingBulk || bulkEligibleEmails.eligible.length === 0}
+                  onClick={handleSendBulkReminders}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-semibold shadow-sm cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>
+                    {isSendingBulk
+                      ? 'Queueing Reminders...'
+                      : `Send ${bulkEligibleEmails.eligible.length} Reminder${
+                          bulkEligibleEmails.eligible.length === 1 ? '' : 's'
+                        }`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================= */}
+      {/* ASSET REMINDER TEMPLATE MODAL             */}
+      {/* ========================================= */}
+      {isTemplateModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-indigo-600" />
+                <h2 className="text-base font-bold text-slate-900">
+                  Asset Reminder Email Template
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsTemplateModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveTemplate} className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Default Subject Line
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={templateSubjectDraft}
+                  onChange={e => setTemplateSubjectDraft(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-indigo-500 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Default Message Body
+                </label>
+                <textarea
+                  rows={8}
+                  required
+                  value={templateBodyDraft}
+                  onChange={e => setTemplateBodyDraft(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-mono focus:border-indigo-500 outline-none bg-slate-50/70"
+                />
+              </div>
+
+              <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-100 space-y-2">
+                <div className="text-[11px] font-bold text-indigo-900">
+                  Click a variable to insert into the message:
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {ASSET_REMINDER_VARIABLES.map(v => (
+                    <button
+                      key={v.token}
+                      type="button"
+                      onClick={() =>
+                        setTemplateBodyDraft(prev => `${prev}${v.token}`)
+                      }
+                      title={v.label}
+                      className="px-2 py-0.5 rounded-md bg-white border border-indigo-200 hover:bg-indigo-100 text-[11px] font-mono font-semibold text-indigo-800 cursor-pointer transition-colors"
+                    >
+                      {v.token}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTemplateSubjectDraft(DEFAULT_ASSET_REMINDER_SUBJECT);
+                    setTemplateBodyDraft(DEFAULT_ASSET_REMINDER_TEMPLATE);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset Default</span>
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsTemplateModalOpen(false)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingTemplate}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold shadow-sm cursor-pointer"
+                  >
+                    {isSavingTemplate ? 'Saving...' : 'Save Template'}
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         </div>
       )}
