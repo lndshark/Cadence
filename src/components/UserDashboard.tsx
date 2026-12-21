@@ -61,6 +61,7 @@ import {
   getAdminRoles,
 } from '../utils/permissions';
 import { AdminRoleBadges } from './AdminRoleSelector';
+import { isMusicAsset, formatMusicCredits } from '../utils/musicCatalog';
 
 interface UserDashboardProps {
   user: User;
@@ -1153,6 +1154,30 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                             <div className="font-bold text-sm text-slate-900 mt-1.5 leading-snug">
                               {asset.name}
                             </div>
+                            {isMusicAsset(asset) && (() => {
+                              const credits = formatMusicCredits(asset);
+                              const meta = [
+                                credits,
+                                asset.musicGenre,
+                                asset.musicDifficulty,
+                                asset.musicEnsembleType,
+                              ].filter(Boolean);
+                              if (meta.length === 0 && !asset.musicInstrumentation) return null;
+                              return (
+                                <div className="mt-0.5 space-y-0.5">
+                                  {meta.length > 0 && (
+                                    <div className="text-[11px] text-slate-600 leading-snug">
+                                      {meta.join(' · ')}
+                                    </div>
+                                  )}
+                                  {asset.musicInstrumentation && (
+                                    <div className="text-[10px] text-slate-500 leading-snug">
+                                      Instruments: {asset.musicInstrumentation}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
 
                           {isAssetAdmin && (

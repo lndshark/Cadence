@@ -320,16 +320,17 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
     return { mode: 'roles', roles: ['full', 'financial', 'asset'], label: 'Admin' };
   }
 
-  // 4. Asset Management mutation routes (Asset Admin or Full Admin)
+  // 4. Asset Management mutation & custody history routes (Asset Admin or Full Admin)
   if (
     (m === 'POST' && (p === '/assets' || /^\/assets\/[^/]+\/(checkout|checkin)$/.test(p))) ||
-    ((m === 'PUT' || m === 'DELETE') && /^\/assets\/[^/]+$/.test(p))
+    ((m === 'PUT' || m === 'DELETE') && /^\/assets\/[^/]+$/.test(p)) ||
+    (m === 'GET' && /^\/assets\/[^/]+\/history$/.test(p))
   ) {
     return { mode: 'roles', roles: ['asset'], label: 'Asset Admin or Full Admin' };
   }
 
-  // 5. Asset read routes (any authenticated user)
-  if (m === 'GET' && (p === '/assets' || /^\/assets\/[^/]+\/history$/.test(p))) {
+  // 5. Asset & Music Library read route (any authenticated user; custody PII redacted for non-asset-admins)
+  if (m === 'GET' && p === '/assets') {
     return { mode: 'auth' };
   }
 

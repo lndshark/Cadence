@@ -42,6 +42,7 @@ import { AuditLogView } from './components/AuditLogView';
 import { SettingsView } from './components/SettingsView';
 import { CalendarView } from './components/CalendarView';
 import { AssetManagementView } from './components/AssetManagementView';
+import { MusicLibraryView } from './components/MusicLibraryView';
 import { LoginView } from './components/LoginView';
 import { PublicPaymentPortal } from './components/PublicPaymentPortal';
 import { TransactionModal } from './components/modals/TransactionModal';
@@ -91,6 +92,7 @@ export default function App() {
     calendarFeedUrl: '',
     calendarName: '',
     assetManagementEnabled: true,
+    musicLibraryEnabled: true,
     assetReminderSubject: 'Asset Return Reminder: {assetName} ({assetTag})',
     assetReminderTemplate:
       'Dear {name},\n\nThis is a friendly reminder regarding the {category} checked out to {studentName}:\n\n• Asset: {assetName} ({assetTag})\n• Checked Out: {checkedOutDate}\n• Return Due Date: {dueDate}\n• Condition: {condition}\n\nPlease return this item to {location} or reply to let us know if you need an extension.\n\nThank you,\n{treasurerName}',
@@ -289,9 +291,11 @@ export default function App() {
   useEffect(() => {
     if (!activeUser) return;
     const assetEnabled = siteSettings.assetManagementEnabled !== false;
+    const musicLibraryEnabled = assetEnabled && siteSettings.musicLibraryEnabled !== false;
     const canViewCurrent =
       currentView === 'user' ||
       currentView === 'calendar' ||
+      (currentView === 'musicLibrary' && musicLibraryEnabled) ||
       (currentView === 'assets' && canManageAssets(activeUser) && assetEnabled) ||
       (currentView === 'settings' && canManageSettings(activeUser)) ||
       (['admin', 'masterDashboard', 'directory', 'ledger', 'reports', 'adminFunctions', 'audit'].includes(currentView) &&
@@ -304,7 +308,7 @@ export default function App() {
         resetHistory: true,
       });
     }
-  }, [siteSettings.assetManagementEnabled, currentView, activeUser, navigateTo]);
+  }, [siteSettings.assetManagementEnabled, siteSettings.musicLibraryEnabled, currentView, activeUser, navigateTo]);
 
   // Synchronize document title and browser favicon with uploaded site logo or default logo
   useEffect(() => {
@@ -405,6 +409,7 @@ export default function App() {
     } else {
       setActiveUser(user);
       setNavHistory([getHomeEntry(user, siteSettings.assetManagementEnabled !== false)]);
+      await loadData();
       showToast(`Welcome back, ${user.name}!`);
     }
   };
@@ -993,6 +998,24 @@ export default function App() {
                 siteSettings={siteSettings}
                 onReloadData={loadData}
                 onNavigateToUser={uid => navigateTo('user', { userId: uid })}
+                onOpenMusicLibrary={() => navigateTo('musicLibrary')}
+                showToast={showToast}
+              />
+            )}
+
+          {currentView === 'musicLibrary' &&
+            siteSettings.assetManagementEnabled !== false &&
+            siteSettings.musicLibraryEnabled !== false && (
+              <MusicLibraryView
+                assets={assets}
+                users={users}
+                activeUser={activeUser}
+                siteSettings={siteSettings}
+                onReloadData={loadData}
+                onNavigateToUser={uid => navigateTo('user', { userId: uid })}
+                onOpenAssetManagement={
+                  canManageAssets(activeUser) ? () => navigateTo('assets') : undefined
+                }
                 showToast={showToast}
               />
             )}

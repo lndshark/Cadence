@@ -1131,7 +1131,7 @@ export async function apiFetchAssetHistory(assetId: string): Promise<{
   };
 }
 
-export async function apiCreateAsset(payload: {
+export interface AssetMutationPayload {
   assetTag: string;
   name: string;
   category: string;
@@ -1140,8 +1140,17 @@ export async function apiCreateAsset(payload: {
   serialNumber?: string;
   condition?: string;
   status?: 'available' | 'maintenance' | 'retired';
+  composer?: string;
+  arranger?: string;
+  musicGenre?: string;
+  musicDifficulty?: string;
+  musicEnsembleType?: string;
+  musicInstrumentation?: string;
+  musicPublisher?: string;
   authorName?: string;
-}): Promise<Asset> {
+}
+
+export async function apiCreateAsset(payload: AssetMutationPayload): Promise<Asset> {
   const res = await authFetch(`${API_BASE}/assets`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1156,17 +1165,7 @@ export async function apiCreateAsset(payload: {
 
 export async function apiUpdateAsset(
   assetId: string,
-  payload: {
-    assetTag: string;
-    name: string;
-    category: string;
-    description?: string;
-    location?: string;
-    serialNumber?: string;
-    condition?: string;
-    status?: 'available' | 'maintenance' | 'retired';
-    authorName?: string;
-  }
+  payload: AssetMutationPayload
 ): Promise<Asset> {
   const res = await authFetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}`, {
     method: 'PUT',

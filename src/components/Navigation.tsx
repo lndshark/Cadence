@@ -15,6 +15,7 @@ import {
   Shield,
   Calendar as CalendarIcon,
   Package,
+  Music,
 } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -44,6 +45,9 @@ export const Navigation: React.FC<NavigationProps> = ({
 }) => {
   const showFinancial = canManageFinances(activeUser);
   const showAssets = canManageAssets(activeUser) && siteSettings.assetManagementEnabled !== false;
+  const showMusicLibrary =
+    siteSettings.assetManagementEnabled !== false &&
+    siteSettings.musicLibraryEnabled !== false;
   const showSettings = canManageSettings(activeUser);
   const isAnyAdmin = hasAnyAdminRole(activeUser);
   const roleLabel = getPrimaryRoleLabel(activeUser);
@@ -165,6 +169,20 @@ export const Navigation: React.FC<NavigationProps> = ({
           >
             <CalendarIcon className="w-4 h-4 shrink-0 text-amber-400" />
             <span className="truncate">{siteSettings.calendarName?.trim() || 'Calendar'}</span>
+          </button>
+        )}
+
+        {showMusicLibrary && (
+          <button
+            onClick={() => setCurrentView('musicLibrary')}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+              currentView === 'musicLibrary'
+                ? 'bg-blue-600 text-white shadow-md'
+                : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Music className="w-4 h-4 shrink-0 text-indigo-400" />
+            <span className="truncate">Music Library</span>
           </button>
         )}
 

@@ -91,6 +91,7 @@ export interface SiteSettings {
   calendarFeedUrl?: string;
   calendarName?: string;
   assetManagementEnabled?: boolean;
+  musicLibraryEnabled?: boolean;
   assetReminderSubject?: string;
   assetReminderTemplate?: string;
 }
@@ -122,6 +123,13 @@ export interface Asset {
   serialNumber?: string | null;
   condition?: AssetCondition | null;
   status: AssetStatus;
+  composer?: string | null;
+  arranger?: string | null;
+  musicGenre?: string | null;
+  musicDifficulty?: string | null;
+  musicEnsembleType?: string | null;
+  musicInstrumentation?: string | null;
+  musicPublisher?: string | null;
   checkedOutStudentId?: string | null;
   checkedOutUserId?: string | null;
   checkedOutStudentName?: string | null;

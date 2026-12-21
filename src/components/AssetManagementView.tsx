@@ -26,6 +26,7 @@ import {
   RotateCcw,
   Clock,
   Sparkles,
+  Music,
 } from 'lucide-react';
 import { Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus, SiteSettings, User } from '../types/ledger';
 import {
@@ -47,6 +48,14 @@ import {
   renderAssetReminderEmail,
 } from '../utils/assetReminders';
 import { generateNextAssetTag } from '../utils/assetId';
+import {
+  MUSIC_GENRES,
+  MUSIC_DIFFICULTIES,
+  MUSIC_ENSEMBLE_TYPES,
+  COMMON_INSTRUMENTS,
+  isMusicAsset,
+  formatMusicCredits,
+} from '../utils/musicCatalog';
 
 const DEFAULT_CATEGORIES = [
   'Instrument',
@@ -68,6 +77,7 @@ interface AssetManagementViewProps {
   siteSettings: SiteSettings;
   onReloadData: () => Promise<void>;
   onNavigateToUser: (userId: string) => void;
+  onOpenMusicLibrary?: () => void;
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -140,6 +150,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
   siteSettings,
   onReloadData,
   onNavigateToUser,
+  onOpenMusicLibrary,
   showToast,
 }) => {
   // Search, filter & view mode
@@ -162,6 +173,13 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
     serialNumber: '',
     condition: 'Good',
     status: 'available' as 'available' | 'maintenance' | 'retired',
+    composer: '',
+    arranger: '',
+    musicGenre: '',
+    musicDifficulty: '',
+    musicEnsembleType: '',
+    musicInstrumentation: '',
+    musicPublisher: '',
   });
   const [isAssetTagManual, setIsAssetTagManual] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -339,6 +357,13 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
           a.checkedOutParentName,
           a.checkedOutStudentSection,
           a.checkoutNotes,
+          a.composer,
+          a.arranger,
+          a.musicGenre,
+          a.musicDifficulty,
+          a.musicEnsembleType,
+          a.musicInstrumentation,
+          a.musicPublisher,
           ...recentHolderNames,
         ]
           .filter(Boolean)
@@ -412,20 +437,30 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
     );
   }, [formState.assetTag, assets, editingAsset]);
 
+  const isMusicFormCategory = isMusicAsset({ category: resolvedEditorCategory });
+  const musicCount = useMemo(() => assets.filter(isMusicAsset).length, [assets]);
+
   // Modal openers
-  const openCreateModal = () => {
+  const openCreateModal = (initialCategory = 'Instrument') => {
     setEditingAsset(null);
     setIsAssetTagManual(false);
     setFormState({
-      assetTag: generateNextAssetTag('Instrument', assets),
+      assetTag: generateNextAssetTag(initialCategory, assets),
       name: '',
-      category: 'Instrument',
+      category: initialCategory,
       customCategory: '',
       description: '',
       location: '',
       serialNumber: '',
       condition: 'Good',
       status: 'available',
+      composer: '',
+      arranger: '',
+      musicGenre: '',
+      musicDifficulty: '',
+      musicEnsembleType: '',
+      musicInstrumentation: '',
+      musicPublisher: '',
     });
     setIsEditorOpen(true);
   };
@@ -447,6 +482,13 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
         asset.status === 'maintenance' || asset.status === 'retired'
           ? asset.status
           : 'available',
+      composer: asset.composer || '',
+      arranger: asset.arranger || '',
+      musicGenre: asset.musicGenre || '',
+      musicDifficulty: asset.musicDifficulty || '',
+      musicEnsembleType: asset.musicEnsembleType || '',
+      musicInstrumentation: asset.musicInstrumentation || '',
+      musicPublisher: asset.musicPublisher || '',
     });
     setIsEditorOpen(true);
   };
@@ -501,6 +543,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
 
     setIsSaving(true);
     try {
+      const isMusic = isMusicAsset({ category: resolvedCategory });
       const payload = {
         assetTag: formState.assetTag.trim(),
         name: formState.name.trim(),
@@ -510,6 +553,13 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
         serialNumber: formState.serialNumber.trim(),
         condition: formState.condition,
         status: formState.status,
+        composer: isMusic ? formState.composer.trim() : '',
+        arranger: isMusic ? formState.arranger.trim() : '',
+        musicGenre: isMusic ? formState.musicGenre.trim() : '',
+        musicDifficulty: isMusic ? formState.musicDifficulty.trim() : '',
+        musicEnsembleType: isMusic ? formState.musicEnsembleType.trim() : '',
+        musicInstrumentation: isMusic ? formState.musicInstrumentation.trim() : '',
+        musicPublisher: isMusic ? formState.musicPublisher.trim() : '',
         authorName: activeUser.name,
       };
 
@@ -760,12 +810,19 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
   const handleExportCSV = () => {
     const headers = [
       'Asset ID',
-      'Name',
+      'Name / Title',
       'Category',
       'Status',
       'Location',
       'Condition',
-      'Serial Number',
+      'Serial / Catalog #',
+      'Composer',
+      'Arranger',
+      'Genre / Style',
+      'Difficulty',
+      'Ensemble Type',
+      'Instruments / Parts',
+      'Publisher',
       'Checked Out To (Student)',
       'Account / Parent',
       'Checked Out Date',
@@ -782,6 +839,13 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
       a.location || '',
       a.condition || '',
       a.serialNumber || '',
+      a.composer || '',
+      a.arranger || '',
+      a.musicGenre || '',
+      a.musicDifficulty || '',
+      a.musicEnsembleType || '',
+      a.musicInstrumentation || '',
+      a.musicPublisher || '',
       a.checkedOutStudentName || '',
       a.checkedOutParentName || '',
       a.checkedOutAt ? formatDate(a.checkedOutAt) : '',
@@ -827,6 +891,30 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                     </span>
                     <div className="min-w-0">
                       <div className="font-semibold text-slate-900 leading-snug">{asset.name}</div>
+                      {isMusicAsset(asset) && (() => {
+                        const credits = formatMusicCredits(asset);
+                        const metaParts = [
+                          credits,
+                          asset.musicGenre,
+                          asset.musicDifficulty,
+                          asset.musicEnsembleType,
+                        ].filter(Boolean);
+                        if (metaParts.length === 0 && !asset.musicInstrumentation) return null;
+                        return (
+                          <div className="mt-0.5 space-y-0.5">
+                            {metaParts.length > 0 && (
+                              <div className="text-[11px] text-slate-600 leading-snug">
+                                {metaParts.join(' · ')}
+                              </div>
+                            )}
+                            {asset.musicInstrumentation && (
+                              <div className="text-[10px] text-slate-500 leading-snug">
+                                Instruments: {asset.musicInstrumentation}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {asset.description && (
                         <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-2 max-w-xs">
                           {asset.description}
@@ -834,7 +922,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                       )}
                       {asset.serialNumber && (
                         <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                          S/N: {asset.serialNumber}
+                          {isMusicAsset(asset) ? 'Cat/Ed:' : 'S/N:'} {asset.serialNumber}
                         </div>
                       )}
                     </div>
@@ -1051,10 +1139,21 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {siteSettings.musicLibraryEnabled !== false && onOpenMusicLibrary && (
+            <button
+              type="button"
+              onClick={onOpenMusicLibrary}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Open the dedicated Music Library view"
+            >
+              <Music className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Music Library ({musicCount})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={openTemplateModal}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
             title="Edit asset return reminder email template"
           >
             <MessageSquare className="w-3.5 h-3.5 text-indigo-600" />
@@ -1064,7 +1163,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
             <button
               type="button"
               onClick={openBulkReminderModal}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Mail className="w-3.5 h-3.5" />
               <span>
@@ -1076,7 +1175,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
             <button
               type="button"
               onClick={handleExportCSV}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export CSV</span>
@@ -1084,8 +1183,8 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
           )}
           <button
             type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer"
+            onClick={() => openCreateModal('Instrument')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
             <span>Add Asset</span>
@@ -1330,7 +1429,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
           </p>
           <button
             type="button"
-            onClick={openCreateModal}
+            onClick={() => openCreateModal('Instrument')}
             className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -1530,7 +1629,8 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Asset Name <span className="text-rose-500">*</span>
+                  {isMusicFormCategory ? 'Music Title' : 'Asset Name'}{' '}
+                  <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="text"
@@ -1538,10 +1638,158 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                   maxLength={160}
                   value={formState.name}
                   onChange={e => setFormState({ ...formState, name: e.target.value })}
-                  placeholder="e.g., Yamaha YAS-280 Alto Saxophone"
+                  placeholder={
+                    isMusicFormCategory
+                      ? 'e.g., First Suite in E-Flat for Military Band'
+                      : 'e.g., Yamaha YAS-280 Alto Saxophone'
+                  }
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none"
                 />
               </div>
+
+              {isMusicFormCategory && (
+                <div className="p-4 rounded-xl border border-indigo-200/80 bg-indigo-50/40 space-y-3.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-indigo-900">
+                    <Music className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Music Library Details</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Composer
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={140}
+                        value={formState.composer}
+                        onChange={e => setFormState({ ...formState, composer: e.target.value })}
+                        placeholder="e.g., Gustav Holst"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:border-indigo-500 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Arranger
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={140}
+                        value={formState.arranger}
+                        onChange={e => setFormState({ ...formState, arranger: e.target.value })}
+                        placeholder="Optional arranger or editor"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:border-indigo-500 outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Genre / Style
+                      </label>
+                      <input
+                        type="text"
+                        list="asset-music-genre-options"
+                        maxLength={80}
+                        value={formState.musicGenre}
+                        onChange={e => setFormState({ ...formState, musicGenre: e.target.value })}
+                        placeholder="e.g., Concert Band, Jazz"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:border-indigo-500 outline-none"
+                      />
+                      <datalist id="asset-music-genre-options">
+                        {MUSIC_GENRES.map(g => (
+                          <option key={g} value={g} />
+                        ))}
+                      </datalist>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Difficulty / Grade
+                      </label>
+                      <input
+                        type="text"
+                        list="asset-music-difficulty-options"
+                        maxLength={60}
+                        value={formState.musicDifficulty}
+                        onChange={e =>
+                          setFormState({ ...formState, musicDifficulty: e.target.value })
+                        }
+                        placeholder="e.g., Grade 3 (Medium)"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:border-indigo-500 outline-none"
+                      />
+                      <datalist id="asset-music-difficulty-options">
+                        {MUSIC_DIFFICULTIES.map(d => (
+                          <option key={d} value={d} />
+                        ))}
+                      </datalist>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Solo / Ensemble
+                      </label>
+                      <input
+                        type="text"
+                        list="asset-music-ensemble-options"
+                        maxLength={80}
+                        value={formState.musicEnsembleType}
+                        onChange={e =>
+                          setFormState({ ...formState, musicEnsembleType: e.target.value })
+                        }
+                        placeholder="e.g., Solo, Quartet, Band"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:border-indigo-500 outline-none"
+                      />
+                      <datalist id="asset-music-ensemble-options">
+                        {MUSIC_ENSEMBLE_TYPES.map(t => (
+                          <option key={t} value={t} />
+                        ))}
+                      </datalist>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Instruments / Parts
+                      </label>
+                      <input
+                        type="text"
+                        list="asset-music-instrument-options"
+                        maxLength={300}
+                        value={formState.musicInstrumentation}
+                        onChange={e =>
+                          setFormState({ ...formState, musicInstrumentation: e.target.value })
+                        }
+                        placeholder="e.g., Flute, Piano or 2 Trumpets, Horn, Trombone, Tuba"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:border-indigo-500 outline-none"
+                      />
+                      <datalist id="asset-music-instrument-options">
+                        {COMMON_INSTRUMENTS.map(inst => (
+                          <option key={inst} value={inst} />
+                        ))}
+                      </datalist>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Publisher
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={140}
+                        value={formState.musicPublisher}
+                        onChange={e =>
+                          setFormState({ ...formState, musicPublisher: e.target.value })
+                        }
+                        placeholder="e.g., Hal Leonard, Boosey & Hawkes"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:border-indigo-500 outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
@@ -1554,7 +1802,11 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                     maxLength={120}
                     value={formState.location}
                     onChange={e => setFormState({ ...formState, location: e.target.value })}
-                    placeholder="e.g., Band Room A, Music Library"
+                    placeholder={
+                      isMusicFormCategory
+                        ? 'e.g., Music Cabinet B, Folder 14'
+                        : 'e.g., Band Room A, Music Library'
+                    }
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none"
                   />
                   <datalist id="asset-location-suggestions">
@@ -1566,14 +1818,18 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Serial Number
+                    {isMusicFormCategory ? 'Catalog / Edition #' : 'Serial Number'}
                   </label>
                   <input
                     type="text"
                     maxLength={100}
                     value={formState.serialNumber}
                     onChange={e => setFormState({ ...formState, serialNumber: e.target.value })}
-                    placeholder="Optional manufacturer serial #"
+                    placeholder={
+                      isMusicFormCategory
+                        ? 'Optional catalog #, copy #, or ISBN'
+                        : 'Optional manufacturer serial #'
+                    }
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono focus:border-blue-500 outline-none"
                   />
                 </div>

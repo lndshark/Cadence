@@ -315,6 +315,13 @@ function initSchema(db: Database) {
       serial_number TEXT,
       condition TEXT DEFAULT 'Good',
       status TEXT NOT NULL DEFAULT 'available' CHECK(status IN ('available', 'checked_out', 'maintenance', 'retired')),
+      composer TEXT,
+      arranger TEXT,
+      music_genre TEXT,
+      music_difficulty TEXT,
+      music_ensemble_type TEXT,
+      music_instrumentation TEXT,
+      music_publisher TEXT,
       checked_out_student_id TEXT,
       checked_out_user_id TEXT,
       checked_out_at TEXT,
@@ -324,11 +331,29 @@ function initSchema(db: Database) {
       updated_at TEXT NOT NULL
     );
   `);
+
+  // Safe migrations for Music Library columns on existing databases
+  for (const colDef of [
+    'composer TEXT',
+    'arranger TEXT',
+    'music_genre TEXT',
+    'music_difficulty TEXT',
+    'music_ensemble_type TEXT',
+    'music_instrumentation TEXT',
+    'music_publisher TEXT',
+  ]) {
+    try {
+      db.run(`ALTER TABLE assets ADD COLUMN ${colDef};`);
+    } catch (e) {}
+  }
+
   db.run(`CREATE INDEX IF NOT EXISTS idx_assets_status ON assets(status);`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_assets_location ON assets(location);`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_assets_category ON assets(category);`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_assets_student ON assets(checked_out_student_id);`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_assets_user ON assets(checked_out_user_id);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_assets_music_genre ON assets(music_genre);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_assets_music_difficulty ON assets(music_difficulty);`);
 
   // 11. Asset Custody History table
   db.run(`
@@ -438,6 +463,7 @@ function initSchema(db: Database) {
     calendarFeedUrl: '',
     calendarName: '',
     assetManagementEnabled: '1',
+    musicLibraryEnabled: '1',
     assetReminderSubject: 'Asset Return Reminder: {assetName} ({assetTag})',
     assetReminderTemplate: 'Dear {name},\n\nThis is a friendly reminder regarding the {category} checked out to {studentName}:\n\n• Asset: {assetName} ({assetTag})\n• Checked Out: {checkedOutDate}\n• Return Due Date: {dueDate}\n• Condition: {condition}\n\nPlease return this item to {location} or reply to let us know if you need an extension.\n\nThank you,\n{treasurerName}'
   };

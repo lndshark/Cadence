@@ -27,6 +27,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Package,
+  Music,
 } from 'lucide-react';
 import { SiteSettings, User } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -1407,7 +1408,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             {formData.assetManagementEnabled !== false && (
-              <div className="space-y-3 p-4 rounded-xl border border-slate-200 bg-white">
+              <>
+                <div className="flex items-start gap-2.5 p-3 rounded-xl border border-indigo-200/80 bg-indigo-50/40">
+                  <input
+                    type="checkbox"
+                    id="musicLibraryEnabled"
+                    checked={formData.musicLibraryEnabled !== false}
+                    onChange={e =>
+                      setFormData({ ...formData, musicLibraryEnabled: e.target.checked })
+                    }
+                    className="w-4 h-4 mt-0.5 text-indigo-600 rounded border-slate-300 cursor-pointer"
+                  />
+                  <div>
+                    <label
+                      htmlFor="musicLibraryEnabled"
+                      className="text-xs font-semibold text-slate-800 cursor-pointer flex items-center gap-1.5"
+                    >
+                      <Music className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>Enable Music Library (Browse &amp; Search Sheet Music Catalog)</span>
+                    </label>
+                    <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                      Allows all logged-in users to browse and search your organization&rsquo;s sheet music by title, composer, genre/style, difficulty, and instrumentation, while restricting check-in, check-out, and catalog edits to Asset Admins and Full Admins. Turning this off hides the Music Library menu without deleting cataloged music.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-3 p-4 rounded-xl border border-slate-200 bg-white">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Asset Reminder Email Subject
@@ -1457,6 +1483,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
                 </div>
               </div>
+              </>
             )}
           </div>
 

@@ -638,7 +638,8 @@ router.get('/data', async (_req: Request, res: Response) => {
         row.key === 'masterAccountEnabled' ||
         row.key === 'masterAccountMirroring' ||
         row.key === 'smtpSecure' ||
-        row.key === 'assetManagementEnabled'
+        row.key === 'assetManagementEnabled' ||
+        row.key === 'musicLibraryEnabled'
       ) {
         settings[row.key] = row.value === '1';
       } else {
@@ -651,9 +652,14 @@ router.get('/data', async (_req: Request, res: Response) => {
     if (settings.assetManagementEnabled === undefined) {
       settings.assetManagementEnabled = true;
     }
+    if (settings.musicLibraryEnabled === undefined) {
+      settings.musicLibraryEnabled = true;
+    }
 
-    // 6. Fetch assets with student & parent context
-    const assets = queryAssetsWithDetails(db);
+    // 6. Fetch assets with student & parent context (redacting other families' custody PII for non-asset-admins)
+    const actor = (res.locals.actor as AuthenticatedActor | null) || null;
+    const rawAssets = queryAssetsWithDetails(db);
+    const assets = sanitizeAssetsForActor(rawAssets, actor);
 
     // Use default logo if user logo is not found on disk or not set
     if (settings.logo && typeof settings.logo === 'string') {
@@ -4218,6 +4224,13 @@ function queryAssetsWithDetails(db: any, whereClause = '', params: any[] = []) {
       a.serial_number as serialNumber,
       a.condition,
       a.status,
+      a.composer,
+      a.arranger,
+      a.music_genre as musicGenre,
+      a.music_difficulty as musicDifficulty,
+      a.music_ensemble_type as musicEnsembleType,
+      a.music_instrumentation as musicInstrumentation,
+      a.music_publisher as musicPublisher,
       a.checked_out_student_id as checkedOutStudentId,
       a.checked_out_user_id as checkedOutUserId,
       s.name as checkedOutStudentName,
@@ -4272,6 +4285,38 @@ function queryAssetsWithDetails(db: any, whereClause = '', params: any[] = []) {
   }
 
   return assets;
+}
+
+/**
+ * Protects family privacy: Asset Admins and Full Admins receive complete custody details
+ * and recent student possession history. Other authenticated users (e.g., students/parents
+ * browsing the Music Library) receive full details only for items checked out to their own
+ * account, while other families' names, notes, and custody history are redacted.
+ */
+function sanitizeAssetsForActor(assets: any[], actor: AuthenticatedActor | null): any[] {
+  if (actorHasAnyRole(actor, ['asset'])) {
+    return assets;
+  }
+  const actorId = actor?.id || null;
+  return assets.map(a => {
+    const isOwnCheckout = Boolean(actorId && a.checkedOutUserId && a.checkedOutUserId === actorId);
+    if (isOwnCheckout) {
+      return {
+        ...a,
+        recentHolders: [],
+      };
+    }
+    return {
+      ...a,
+      checkedOutStudentId: null,
+      checkedOutUserId: null,
+      checkedOutStudentName: null,
+      checkedOutParentName: null,
+      checkedOutStudentSection: null,
+      checkoutNotes: null,
+      recentHolders: [],
+    };
+  });
 }
 
 function releaseAssetsForStudentIds(db: any, studentIds: string[], reason: string, actorName: string) {
@@ -4363,7 +4408,9 @@ router.get('/assets', async (req: Request, res: Response) => {
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const assets = queryAssetsWithDetails(db, whereClause, params);
+    const actor = (res.locals.actor as AuthenticatedActor | null) || null;
+    const rawAssets = queryAssetsWithDetails(db, whereClause, params);
+    const assets = sanitizeAssetsForActor(rawAssets, actor);
     return res.json({ status: 'success', assets });
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: err.message });
@@ -4418,6 +4465,13 @@ router.post('/assets', async (req: Request, res: Response) => {
       serialNumber,
       condition,
       status,
+      composer,
+      arranger,
+      musicGenre,
+      musicDifficulty,
+      musicEnsembleType,
+      musicInstrumentation,
+      musicPublisher,
       authorName,
     } = req.body || {};
 
@@ -4438,7 +4492,14 @@ router.post('/assets', async (req: Request, res: Response) => {
     const cleanStatus = typeof status === 'string' && VALID_NON_CHECKED_OUT_STATUSES.has(status)
       ? status
       : 'available';
-    const actor = cleanOptionalText(authorName, 100) || 'Admin';
+    const cleanComposer = cleanOptionalText(composer, 140);
+    const cleanArranger = cleanOptionalText(arranger, 140);
+    const cleanMusicGenre = cleanOptionalText(musicGenre, 80);
+    const cleanMusicDifficulty = cleanOptionalText(musicDifficulty, 60);
+    const cleanMusicEnsembleType = cleanOptionalText(musicEnsembleType, 80);
+    const cleanMusicInstrumentation = cleanOptionalText(musicInstrumentation, 300);
+    const cleanMusicPublisher = cleanOptionalText(musicPublisher, 140);
+    const actor = cleanOptionalText(authorName, 100) || (res.locals.actor as AuthenticatedActor | null)?.name || 'Admin';
 
     const db = await getDb();
     const duplicate = queryOne(
@@ -4461,8 +4522,10 @@ router.post('/assets', async (req: Request, res: Response) => {
       db.run(
         `INSERT INTO assets (
           id, asset_tag, name, category, description, location, serial_number,
-          condition, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          condition, status, composer, arranger, music_genre, music_difficulty,
+          music_ensemble_type, music_instrumentation, music_publisher,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           assetId,
           cleanTag,
@@ -4473,6 +4536,13 @@ router.post('/assets', async (req: Request, res: Response) => {
           cleanSerial,
           cleanCondition,
           cleanStatus,
+          cleanComposer,
+          cleanArranger,
+          cleanMusicGenre,
+          cleanMusicDifficulty,
+          cleanMusicEnsembleType,
+          cleanMusicInstrumentation,
+          cleanMusicPublisher,
           now,
           now,
         ]
@@ -4496,7 +4566,7 @@ router.post('/assets', async (req: Request, res: Response) => {
         db,
         'CREATE_ASSET',
         actor,
-        null,
+        (res.locals.actor as AuthenticatedActor | null)?.id || null,
         `Created asset ${cleanTag} - ${cleanName} (${cleanCategory})${cleanLocation ? ` at ${cleanLocation}` : ''}`
       );
 
@@ -4526,6 +4596,13 @@ router.put('/assets/:id', async (req: Request, res: Response) => {
       serialNumber,
       condition,
       status,
+      composer,
+      arranger,
+      musicGenre,
+      musicDifficulty,
+      musicEnsembleType,
+      musicInstrumentation,
+      musicPublisher,
       authorName,
     } = req.body || {};
 
@@ -4561,7 +4638,14 @@ router.put('/assets/:id', async (req: Request, res: Response) => {
     const cleanLocation = cleanOptionalText(location, 120);
     const cleanSerial = cleanOptionalText(serialNumber, 100);
     const cleanCondition = cleanOptionalText(condition, 40) || existing.condition || 'Good';
-    const actor = cleanOptionalText(authorName, 100) || 'Admin';
+    const cleanComposer = composer !== undefined ? cleanOptionalText(composer, 140) : existing.composer;
+    const cleanArranger = arranger !== undefined ? cleanOptionalText(arranger, 140) : existing.arranger;
+    const cleanMusicGenre = musicGenre !== undefined ? cleanOptionalText(musicGenre, 80) : existing.music_genre;
+    const cleanMusicDifficulty = musicDifficulty !== undefined ? cleanOptionalText(musicDifficulty, 60) : existing.music_difficulty;
+    const cleanMusicEnsembleType = musicEnsembleType !== undefined ? cleanOptionalText(musicEnsembleType, 80) : existing.music_ensemble_type;
+    const cleanMusicInstrumentation = musicInstrumentation !== undefined ? cleanOptionalText(musicInstrumentation, 300) : existing.music_instrumentation;
+    const cleanMusicPublisher = musicPublisher !== undefined ? cleanOptionalText(musicPublisher, 140) : existing.music_publisher;
+    const actor = cleanOptionalText(authorName, 100) || (res.locals.actor as AuthenticatedActor | null)?.name || 'Admin';
 
     // Preserve checked_out status until explicitly checked in
     let nextStatus = existing.status;
@@ -4583,6 +4667,13 @@ router.put('/assets/:id', async (req: Request, res: Response) => {
              serial_number = ?,
              condition = ?,
              status = ?,
+             composer = ?,
+             arranger = ?,
+             music_genre = ?,
+             music_difficulty = ?,
+             music_ensemble_type = ?,
+             music_instrumentation = ?,
+             music_publisher = ?,
              updated_at = ?
          WHERE id = ?`,
         [
@@ -4594,6 +4685,13 @@ router.put('/assets/:id', async (req: Request, res: Response) => {
           cleanSerial,
           cleanCondition,
           nextStatus,
+          cleanComposer,
+          cleanArranger,
+          cleanMusicGenre,
+          cleanMusicDifficulty,
+          cleanMusicEnsembleType,
+          cleanMusicInstrumentation,
+          cleanMusicPublisher,
           now,
           id,
         ]
@@ -4617,7 +4715,7 @@ router.put('/assets/:id', async (req: Request, res: Response) => {
         db,
         'UPDATE_ASSET',
         actor,
-        null,
+        (res.locals.actor as AuthenticatedActor | null)?.id || null,
         `Updated asset ${cleanTag} - ${cleanName} (${nextStatus})`
       );
 

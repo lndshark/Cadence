@@ -30,6 +30,8 @@ export function getViewLabel(
       return 'Student Directory';
     case 'assets':
       return 'Asset Management';
+    case 'musicLibrary':
+      return 'Music Library';
     case 'ledger':
       return 'Student Ledger';
     case 'reports':
@@ -111,7 +113,8 @@ export function buildBreadcrumbs(params: {
       (previousEntry.view === 'ledger' ||
         previousEntry.view === 'adminFunctions' ||
         previousEntry.view === 'directory' ||
-        previousEntry.view === 'assets')
+        previousEntry.view === 'assets' ||
+        previousEntry.view === 'musicLibrary')
         ? previousEntry.view
         : defaultParent;
 
