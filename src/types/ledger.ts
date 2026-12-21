@@ -22,12 +22,15 @@ export interface UserNote {
   updatedAt?: string;
 }
 
+export type AdminRole = 'full' | 'financial' | 'asset';
+
 export interface User {
   id: string;
   name: string;
   email?: string | null;
   phoneNumber?: string;
   isAdmin: boolean;
+  adminRoles?: AdminRole[];
   requiresPasswordChange: boolean;
   createdAt?: string;
   lastEmailed?: string;

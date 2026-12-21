@@ -24,6 +24,8 @@ import { formatCurrency } from '../utils/formatters';
 import { PaymentQrCodeModal } from './modals/PaymentQrCodeModal';
 import { AccountReviewModal } from './modals/AccountReviewModal';
 import { apiToggleUserReview, apiBatchUserReview, apiToggleStudentInactive } from '../services/api';
+import { getAdminRoles } from '../utils/permissions';
+import { AdminRoleBadges } from './AdminRoleSelector';
 
 interface StudentDirectoryProps {
   users: User[];
@@ -982,10 +984,8 @@ export const StudentDirectory: React.FC<StudentDirectoryProps> = ({
                       <td className="px-5 py-3.5 text-slate-600 text-xs">
                         <div className="font-medium text-slate-800 flex items-center gap-1.5 flex-wrap">
                           <span>{user.name}</span>
-                          {user.isAdmin && (
-                            <span className="text-[10px] font-semibold bg-purple-50 text-purple-700 border border-purple-200 px-1.5 py-0.2 rounded">
-                              Admin
-                            </span>
+                          {getAdminRoles(user).length > 0 && (
+                            <AdminRoleBadges roles={getAdminRoles(user)} />
                           )}
                         </div>
                         {user.email ? (

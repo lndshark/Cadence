@@ -4,6 +4,7 @@ import { DEFAULT_LOGO_URL, DEFAULT_LOGO_DATA_URL } from './constants/logo';
 import {
   apiFetchData,
   apiLogin,
+  apiLogout,
   apiChangePassword,
   apiCreateTransaction,
   apiUpdateTransaction,
@@ -52,6 +53,14 @@ import { ConfirmDialog, ConfirmDialogProps } from './components/modals/ConfirmDi
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { ThemeStyles } from './components/ThemeStyles';
 import { getSchoolYearInfo } from './utils/schoolYear';
+import {
+  canManageFinances,
+  canManageAssets,
+  canManageSettings,
+  canManageRoles,
+  isFullAdmin,
+  hasAnyAdminRole,
+} from './utils/permissions';
 
 export default function App() {
   const [users, setUsers] = useState<User[]>([]);
@@ -182,14 +191,14 @@ export default function App() {
         return prev.slice(0, -1);
       }
       if (!activeUser) return prev;
-      const home = getHomeEntry(activeUser);
+      const home = getHomeEntry(activeUser, siteSettings.assetManagementEnabled !== false);
       const top = prev[0];
       if (!top || !isSameNavEntry(top, home, activeUser.id)) {
         return [home];
       }
       return prev;
     });
-  }, [activeUser]);
+  }, [activeUser, siteSettings.assetManagementEnabled]);
 
   const navigateToBreadcrumb = useCallback(
     (target: NavEntry) => {
@@ -276,11 +285,22 @@ export default function App() {
     loadData();
   }, [loadData]);
 
-  // If Asset Management is turned off in Settings while on the assets view, navigate cleanly back to home
+  // Automatically redirect cleanly back to the user's authorized home view if their role or feature toggles forbid currentView
   useEffect(() => {
-    if (siteSettings.assetManagementEnabled === false && currentView === 'assets' && activeUser) {
-      navigateTo(activeUser.isAdmin ? 'admin' : 'user', {
-        userId: activeUser.isAdmin ? null : activeUser.id,
+    if (!activeUser) return;
+    const assetEnabled = siteSettings.assetManagementEnabled !== false;
+    const canViewCurrent =
+      currentView === 'user' ||
+      currentView === 'calendar' ||
+      (currentView === 'assets' && canManageAssets(activeUser) && assetEnabled) ||
+      (currentView === 'settings' && canManageSettings(activeUser)) ||
+      (['admin', 'masterDashboard', 'directory', 'ledger', 'reports', 'adminFunctions', 'audit'].includes(currentView) &&
+        canManageFinances(activeUser));
+
+    if (!canViewCurrent) {
+      const home = getHomeEntry(activeUser, assetEnabled);
+      navigateTo(home.view, {
+        userId: home.userId ?? null,
         resetHistory: true,
       });
     }
@@ -332,9 +352,14 @@ export default function App() {
     return users.filter(u => u.balance < 0 && u.id !== 'system_master_account');
   }, [users]);
 
+  const fullAdminCount = useMemo(
+    () => users.filter(u => isFullAdmin(u) && u.id !== 'system_master_account').length,
+    [users]
+  );
+
   // Determine if another administrator has been defined beyond initial unconfigured admin
   const hasOtherAdmin = useMemo(() => {
-    const admins = users.filter(u => u.isAdmin && u.id !== 'system_master_account');
+    const admins = users.filter(u => hasAnyAdminRole(u) && u.id !== 'system_master_account');
     if (admins.length > 1) return true;
     if (admins.length === 1) {
       const admin = admins[0];
@@ -379,7 +404,7 @@ export default function App() {
       setMustChangePasswordUser(user);
     } else {
       setActiveUser(user);
-      setNavHistory([getHomeEntry(user)]);
+      setNavHistory([getHomeEntry(user, siteSettings.assetManagementEnabled !== false)]);
       showToast(`Welcome back, ${user.name}!`);
     }
   };
@@ -391,12 +416,13 @@ export default function App() {
     const user = refreshed.users.find(u => u.id === userId);
     if (user) {
       setActiveUser(user);
-      setNavHistory([getHomeEntry(user)]);
+      setNavHistory([getHomeEntry(user, siteSettings.assetManagementEnabled !== false)]);
     }
     showToast('Password updated successfully. Account unlocked.');
   };
 
   const handleLogout = () => {
+    apiLogout();
     try {
       sessionStorage.removeItem('ledger_balance_reconciliation_session_v1');
       sessionStorage.removeItem('ledger_admin_tools_tab');
@@ -880,7 +906,7 @@ export default function App() {
                   navigateToBreadcrumb(target);
                 }}
               />
-          {currentView === 'admin' && activeUser.isAdmin && (
+          {currentView === 'admin' && canManageFinances(activeUser) && (
             <AdminDashboard
               users={users}
               transactions={transactions}
@@ -903,7 +929,7 @@ export default function App() {
             />
           )}
 
-          {currentView === 'masterDashboard' && activeUser.isAdmin && (
+          {currentView === 'masterDashboard' && canManageFinances(activeUser) && (
             <MasterLedger
               users={users}
               transactions={transactions}
@@ -925,7 +951,7 @@ export default function App() {
             />
           )}
 
-          {currentView === 'directory' && activeUser.isAdmin && (
+          {currentView === 'directory' && canManageFinances(activeUser) && (
             <StudentDirectory
               users={users}
               transactions={transactions}
@@ -958,7 +984,7 @@ export default function App() {
           )}
 
           {currentView === 'assets' &&
-            activeUser.isAdmin &&
+            canManageAssets(activeUser) &&
             siteSettings.assetManagementEnabled !== false && (
               <AssetManagementView
                 assets={assets}
@@ -971,7 +997,7 @@ export default function App() {
               />
             )}
 
-          {currentView === 'ledger' && activeUser.isAdmin && (
+          {currentView === 'ledger' && canManageFinances(activeUser) && (
             <StudentLedger
               users={users}
               transactions={transactions}
@@ -1018,7 +1044,7 @@ export default function App() {
             />
           )}
 
-          {currentView === 'reports' && activeUser.isAdmin && (
+          {currentView === 'reports' && canManageFinances(activeUser) && (
             <ReportsView
               users={users}
               transactions={transactions}
@@ -1030,7 +1056,7 @@ export default function App() {
             />
           )}
 
-          {currentView === 'adminFunctions' && activeUser.isAdmin && (
+          {currentView === 'adminFunctions' && canManageFinances(activeUser) && (
             <AdminFunctions
               users={users}
               transactions={transactions}
@@ -1111,9 +1137,9 @@ export default function App() {
             />
           )}
 
-          {currentView === 'audit' && activeUser.isAdmin && <AuditLogView />}
+          {currentView === 'audit' && canManageFinances(activeUser) && <AuditLogView />}
 
-          {currentView === 'settings' && activeUser.isAdmin && (
+          {currentView === 'settings' && canManageSettings(activeUser) && (
             <SettingsView
               settings={siteSettings}
               onSaveSettings={async s => {
@@ -1159,6 +1185,8 @@ export default function App() {
           type={userModal.type}
           user={userModal.user}
           schoolYearStart={siteSettings.schoolYearStart}
+          canAssignRoles={canManageRoles(activeUser)}
+          isLastFullAdmin={Boolean(userModal.user && isFullAdmin(userModal.user) && fullAdminCount <= 1)}
           onClose={() => setUserModal(prev => ({ ...prev, isOpen: false }))}
           onSubmit={handleSaveUser}
         />

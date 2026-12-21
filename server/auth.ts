@@ -1,0 +1,377 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import type { Request, Response } from 'express';
+import type { Database } from 'sql.js';
+
+export type AdminRole = 'full' | 'financial' | 'asset';
+
+export const VALID_ADMIN_ROLES: readonly AdminRole[] = ['full', 'financial', 'asset'] as const;
+
+export interface AuthenticatedActor {
+  id: string;
+  name: string;
+  email: string | null;
+  isAdmin: boolean;
+  adminRoles: AdminRole[];
+}
+
+const SESSION_COOKIE_NAME = 'ledger_session';
+const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+let cachedSecret: string | null = null;
+
+function getSessionSecret(): string {
+  if (cachedSecret) return cachedSecret;
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
+    cachedSecret = process.env.SESSION_SECRET.trim();
+    return cachedSecret;
+  }
+
+  const dataDir = path.resolve(process.cwd(), 'data');
+  const secretFile = path.join(dataDir, '.session_secret');
+  try {
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    if (fs.existsSync(secretFile)) {
+      const existing = fs.readFileSync(secretFile, 'utf-8').trim();
+      if (existing.length >= 32) {
+        cachedSecret = existing;
+        return cachedSecret;
+      }
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretFile, generated, { mode: 0o600 });
+    cachedSecret = generated;
+    return cachedSecret;
+  } catch {
+    cachedSecret = crypto.randomBytes(32).toString('hex');
+    return cachedSecret;
+  }
+}
+
+export function normalizeAdminRoles(
+  rawRoles?: unknown,
+  legacyIsAdmin?: boolean | number | null
+): AdminRole[] {
+  let parsed: unknown[] | null = null;
+
+  if (Array.isArray(rawRoles)) {
+    parsed = rawRoles;
+  } else if (typeof rawRoles === 'string' && rawRoles.trim()) {
+    try {
+      const json = JSON.parse(rawRoles);
+      if (Array.isArray(json)) {
+        parsed = json;
+      }
+    } catch {
+      parsed = rawRoles
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
+    }
+  }
+
+  if (parsed !== null) {
+    const validSet = new Set<AdminRole>();
+    for (const item of parsed) {
+      if (item === 'full' || item === 'financial' || item === 'asset') {
+        validSet.add(item);
+      }
+    }
+    if (validSet.has('full')) {
+      return ['full'];
+    }
+    return VALID_ADMIN_ROLES.filter(r => r !== 'full' && validSet.has(r));
+  }
+
+  return legacyIsAdmin ? ['full'] : [];
+}
+
+export function validateIncomingRoles(rawRoles: unknown): {
+  valid: boolean;
+  roles: AdminRole[];
+  error?: string;
+} {
+  if (!Array.isArray(rawRoles)) {
+    return { valid: false, roles: [], error: 'adminRoles must be an array of valid role identifiers.' };
+  }
+  const seen = new Set<AdminRole>();
+  for (const item of rawRoles) {
+    if (item !== 'full' && item !== 'financial' && item !== 'asset') {
+      return {
+        valid: false,
+        roles: [],
+        error: `Invalid admin role "${String(item)}". Allowed roles: full, financial, asset.`,
+      };
+    }
+    seen.add(item);
+  }
+  if (seen.has('full')) {
+    return { valid: true, roles: ['full'] };
+  }
+  return {
+    valid: true,
+    roles: VALID_ADMIN_ROLES.filter(r => r !== 'full' && seen.has(r)),
+  };
+}
+
+export function signAuthToken(userId: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: userId,
+      exp: Date.now() + TOKEN_TTL_MS,
+      nonce: crypto.randomBytes(8).toString('hex'),
+    })
+  ).toString('base64url');
+
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payload)
+    .digest('base64url');
+
+  return `${payload}.${sig}`;
+}
+
+export function verifyAuthToken(token: string): { userId: string; exp: number } | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payload)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8'));
+    if (!parsed?.sub || typeof parsed.sub !== 'string' || typeof parsed.exp !== 'number') {
+      return null;
+    }
+    if (Date.now() > parsed.exp) {
+      return null;
+    }
+    return { userId: parsed.sub, exp: parsed.exp };
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(cookieHeader?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+export function extractTokenFromRequest(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) return token;
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    return cookies[SESSION_COOKIE_NAME];
+  }
+  return null;
+}
+
+export function setSessionCookie(res: Response, token: string): void {
+  const maxAgeSeconds = Math.floor(TOKEN_TTL_MS / 1000);
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}`
+  );
+}
+
+export function clearSessionCookie(res: Response): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
+  );
+}
+
+function queryRow(db: Database, sql: string, params: any[] = []): any | null {
+  const stmt = db.prepare(sql);
+  stmt.bind(params);
+  let row: any | null = null;
+  if (stmt.step()) {
+    row = stmt.getAsObject();
+  }
+  stmt.free();
+  return row;
+}
+
+function queryRows(db: Database, sql: string, params: any[] = []): any[] {
+  const stmt = db.prepare(sql);
+  stmt.bind(params);
+  const rows: any[] = [];
+  while (stmt.step()) {
+    rows.push(stmt.getAsObject());
+  }
+  stmt.free();
+  return rows;
+}
+
+export function resolveActorFromRequest(req: Request, db: Database): AuthenticatedActor | null {
+  const token = extractTokenFromRequest(req);
+  if (!token) return null;
+
+  const verified = verifyAuthToken(token);
+  if (!verified) return null;
+
+  const row = queryRow(
+    db,
+    'SELECT id, name, email, is_admin, admin_roles FROM users WHERE id = ?',
+    [verified.userId]
+  );
+  if (!row || row.id === 'system_master_account') return null;
+
+  const adminRoles = normalizeAdminRoles(row.admin_roles, row.is_admin);
+  return {
+    id: String(row.id),
+    name: String(row.name || 'User'),
+    email: row.email ? String(row.email) : null,
+    isAdmin: adminRoles.length > 0,
+    adminRoles,
+  };
+}
+
+export function actorHasAnyRole(
+  actor: AuthenticatedActor | null,
+  allowedRoles: AdminRole[]
+): boolean {
+  if (!actor) return false;
+  if (actor.adminRoles.includes('full')) return true;
+  return allowedRoles.some(r => actor.adminRoles.includes(r));
+}
+
+export function countFullAdmins(db: Database, excludeUserId?: string): number {
+  const rows = queryRows(
+    db,
+    "SELECT id, is_admin, admin_roles FROM users WHERE id != 'system_master_account'"
+  );
+  let count = 0;
+  for (const r of rows) {
+    if (excludeUserId && String(r.id) === excludeUserId) continue;
+    const roles = normalizeAdminRoles(r.admin_roles, r.is_admin);
+    if (roles.includes('full')) {
+      count++;
+    }
+  }
+  return count;
+}
+
+export interface RoutePolicy {
+  mode: 'public' | 'auth' | 'roles';
+  roles?: AdminRole[];
+  label?: string;
+}
+
+/**
+ * Resolves the required access policy for every API route.
+ * Fail-closed: any unmatched non-public route requires authentication.
+ */
+export function resolveRoutePolicy(method: string, routePath: string): RoutePolicy {
+  const m = method.toUpperCase();
+  const p = routePath.replace(/\/+$/, '') || '/';
+
+  // 1. Public authentication & initial SPA hydration / public payment portal / calendar feeds
+  if (
+    (m === 'POST' && (p === '/auth/login' || p === '/auth/logout' || p === '/auth/change-password' || p === '/auth/forgot-password' || p === '/auth/reset-password')) ||
+    (m === 'GET' && (p === '/data' || p === '/default-logo.svg' || p === '/logo' || p.startsWith('/logo/') || p.startsWith('/receipts/') || p === '/payments/public-config' || p === '/calendar/events' || p === '/calendar/export.ics' || p === '/reports/nl-status')) ||
+    (m === 'POST' && p === '/payments/public/process')
+  ) {
+    return { mode: 'public' };
+  }
+
+  // 2. Full Admin exclusive routes (role management, backups, branding logo, test connections)
+  if (
+    (m === 'PUT' && /^\/users\/[^/]+\/roles$/.test(p)) ||
+    (m === 'POST' && (p === '/upload/logo' || p === '/payments/square/test-connection' || p === '/calendar/test-feed' || p === '/backup' || p === '/backup/trigger-auto' || p === '/backup/upload-restore' || /^\/backups\/[^/]+\/restore$/.test(p))) ||
+    (m === 'GET' && (p === '/backup/schedule' || p === '/backups' || /^\/backups\/[^/]+\/download$/.test(p))) ||
+    (m === 'DELETE' && (p === '/logo' || /^\/backups\/[^/]+$/.test(p)))
+  ) {
+    return { mode: 'roles', roles: ['full'], label: 'Full Admin' };
+  }
+
+  // 3. Settings route (Full Admin for all settings; scoped template exceptions checked inside handler)
+  if (m === 'POST' && p === '/settings') {
+    return { mode: 'roles', roles: ['full', 'financial', 'asset'], label: 'Admin' };
+  }
+
+  // 4. Asset Management mutation routes (Asset Admin or Full Admin)
+  if (
+    (m === 'POST' && (p === '/assets' || /^\/assets\/[^/]+\/(checkout|checkin)$/.test(p))) ||
+    ((m === 'PUT' || m === 'DELETE') && /^\/assets\/[^/]+$/.test(p))
+  ) {
+    return { mode: 'roles', roles: ['asset'], label: 'Asset Admin or Full Admin' };
+  }
+
+  // 5. Asset read routes (any authenticated user)
+  if (m === 'GET' && (p === '/assets' || /^\/assets\/[^/]+\/history$/.test(p))) {
+    return { mode: 'auth' };
+  }
+
+  // 6. Email routes (Financial Admin, Asset Admin, or Full Admin)
+  if (
+    (m === 'POST' && (p === '/send-email' || p === '/send-email-batch' || p === '/email-queue/cancel')) ||
+    (m === 'GET' && p === '/email-queue/status')
+  ) {
+    return { mode: 'roles', roles: ['financial', 'asset'], label: 'Financial Admin, Asset Admin, or Full Admin' };
+  }
+
+  // 7. Financial & Ledger routes (Financial Admin or Full Admin)
+  if (
+    p === '/transactions' ||
+    p.startsWith('/transactions/') ||
+    p === '/students/batch-graduate-ms' ||
+    /^\/students\/[^/]+(\/toggle-inactive)?$/.test(p) ||
+    /^\/users\/[^/]+\/students\/[^/]+$/.test(p) ||
+    p === '/seniors/write-off' ||
+    p === '/seniors/batch-write-off' ||
+    /^\/users\/[^/]+\/notes(\/[^/]+(\/pin)?)?$/.test(p) ||
+    /^\/users\/[^/]+\/toggle-review$/.test(p) ||
+    p === '/users/batch-review' ||
+    p === '/upload/receipt' ||
+    p === '/categories' ||
+    p.startsWith('/categories/') ||
+    p === '/audit/logs' ||
+    p === '/system/health' ||
+    p === '/reports/nl-query'
+  ) {
+    return { mode: 'roles', roles: ['financial'], label: 'Financial Admin or Full Admin' };
+  }
+
+  // 8. User CRUD & Square self-payment (require auth; contextual role/ownership checks enforced inside handlers)
+  if (
+    (m === 'POST' && p === '/users') ||
+    ((m === 'PUT' || m === 'DELETE') && /^\/users\/[^/]+$/.test(p)) ||
+    (m === 'POST' && p === '/payments/square/process')
+  ) {
+    return { mode: 'auth' };
+  }
+
+  // Fail closed for any other API route
+  return { mode: 'auth' };
+}

@@ -1,13 +1,17 @@
 import React, { useState } from 'react';
 import { UserPlus, Edit, Plus, X, Shield, Users, Info } from 'lucide-react';
-import { User } from '../../types/ledger';
+import { User, AdminRole } from '../../types/ledger';
 import { getStudentSchoolLevel } from '../../utils/schoolYear';
+import { getAdminRoles } from '../../utils/permissions';
+import { AdminRoleSelector } from '../AdminRoleSelector';
 
 interface UserModalProps {
   isOpen: boolean;
   type: 'newUser' | 'editUser' | 'editProfile';
   user?: User | null;
   schoolYearStart?: string;
+  canAssignRoles?: boolean;
+  isLastFullAdmin?: boolean;
   onClose: () => void;
   onSubmit: (data: any) => Promise<void>;
 }
@@ -17,6 +21,8 @@ export const UserModal: React.FC<UserModalProps> = ({
   type,
   user,
   schoolYearStart,
+  canAssignRoles = false,
+  isLastFullAdmin = false,
   onClose,
   onSubmit,
 }) => {
@@ -24,9 +30,10 @@ export const UserModal: React.FC<UserModalProps> = ({
   const [email, setEmail] = useState(user?.email || '');
   const [phoneNumber, setPhoneNumber] = useState(user?.phoneNumber || '');
   const [password, setPassword] = useState('');
-  const [isAdmin, setIsAdmin] = useState(user?.isAdmin || false);
+  const [adminRoles, setAdminRoles] = useState<AdminRole[]>(() => getAdminRoles(user));
+  const isAdmin = adminRoles.length > 0;
   const [accountType, setAccountType] = useState<'family' | 'personnel'>(() => {
-    if (user?.isAdmin || (user && (!user.students || user.students.length === 0))) {
+    if (getAdminRoles(user).length > 0 || (user && (!user.students || user.students.length === 0))) {
       return 'personnel';
     }
     return 'family';
@@ -65,7 +72,9 @@ export const UserModal: React.FC<UserModalProps> = ({
 
   const handleSelectPersonnel = () => {
     setAccountType('personnel');
-    setIsAdmin(true);
+    if (canAssignRoles && adminRoles.length === 0) {
+      setAdminRoles(['financial']);
+    }
     // If existing student row is empty, clear it down to 0
     if (students.every(s => !s.name.trim())) {
       setStudents([]);
@@ -137,14 +146,22 @@ export const UserModal: React.FC<UserModalProps> = ({
         schoolLevel: getStudentSchoolLevel(s.graduationYear, undefined, schoolYearStart),
       }));
 
-      await onSubmit({
+      const payload: Record<string, any> = {
         name: name.trim(),
         email: email.trim() || undefined,
         phoneNumber: phoneNumber.trim() || undefined,
-        isAdmin,
         newPassword: password.trim() ? password.trim() : undefined,
         students: enrichedStudents,
-      });
+      };
+      if (canAssignRoles && type !== 'editProfile') {
+        payload.isAdmin = adminRoles.length > 0;
+        payload.adminRoles = adminRoles;
+      } else if (type === 'newUser') {
+        payload.isAdmin = false;
+        payload.adminRoles = [];
+      }
+
+      await onSubmit(payload);
       onClose();
     } catch (err: any) {
       setErrorMessage(err.message || 'Failed to save account.');
@@ -196,8 +213,8 @@ export const UserModal: React.FC<UserModalProps> = ({
             </div>
           )}
 
-          {/* Account Type Selector for New User or Admin Edit */}
-          {type !== 'editProfile' && (
+          {/* Account Type Selector for New User or Admin Edit (Full Admin can create Personnel/Admin) */}
+          {type !== 'editProfile' && canAssignRoles && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 Account Type & Role
@@ -479,33 +496,28 @@ export const UserModal: React.FC<UserModalProps> = ({
             </div>
           )}
 
-          {/* Admin Toggle */}
-          {type !== 'editProfile' && (
-            <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-1.5">
-              <div className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  id="isAdminCheckbox"
-                  checked={isAdmin}
-                  onChange={e => {
-                    const checked = e.target.checked;
-                    setIsAdmin(checked);
-                    if (checked && accountType === 'family' && students.every(s => !s.name.trim())) {
-                      setAccountType('personnel');
-                      setStudents([]);
-                    }
-                  }}
-                  className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500 cursor-pointer"
-                />
-                <label htmlFor="isAdminCheckbox" className="text-xs font-semibold text-slate-800 cursor-pointer">
-                  Grant Administrator Privileges
-                </label>
+          {/* Granular Admin Roles (Full Admin Exclusive) */}
+          {type !== 'editProfile' && canAssignRoles && (
+            <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                  <Shield className="w-3.5 h-3.5 text-amber-600" />
+                  Administrator Roles
+                </span>
+                <span className="text-[10px] text-slate-500">Full Admin exclusive</span>
               </div>
-              <p className="text-[11px] text-slate-500 pl-6 leading-relaxed">
-                {isAdmin
-                  ? 'Administrators have full access to manage accounts, assess fees, post transactions, and edit system settings.'
-                  : 'Standard account permissions. Leave unchecked for staff or parents without administrative rights.'}
-              </p>
+              <AdminRoleSelector
+                roles={adminRoles}
+                onChange={next => {
+                  setAdminRoles(next);
+                  if (next.length > 0 && accountType === 'family' && students.every(s => !s.name.trim())) {
+                    setAccountType('personnel');
+                    setStudents([]);
+                  }
+                }}
+                disableFullUncheck={isLastFullAdmin}
+                compact
+              />
             </div>
           )}
 

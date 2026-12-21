@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowLeft, ChevronRight, Home } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
+import { canManageFinances, canManageAssets, hasAnyAdminRole } from '../utils/permissions';
 
 export interface NavEntry {
   view: string;
@@ -54,10 +55,14 @@ export function getViewLabel(
   }
 }
 
-export function getHomeEntry(activeUser: User): NavEntry {
-  return activeUser.isAdmin
-    ? { view: 'admin', userId: null }
-    : { view: 'user', userId: activeUser.id };
+export function getHomeEntry(activeUser: User, assetManagementEnabled = true): NavEntry {
+  if (canManageFinances(activeUser)) {
+    return { view: 'admin', userId: null };
+  }
+  if (canManageAssets(activeUser) && assetManagementEnabled) {
+    return { view: 'assets', userId: null };
+  }
+  return { view: 'user', userId: activeUser.id };
 }
 
 export function isSameNavEntry(a: NavEntry, b: NavEntry, activeUserId: string): boolean {
@@ -81,7 +86,8 @@ export function buildBreadcrumbs(params: {
   siteSettings: SiteSettings;
 }): BreadcrumbItem[] {
   const { currentEntry, previousEntry, activeUser, users, siteSettings } = params;
-  const homeEntry = getHomeEntry(activeUser);
+  const assetManagementEnabled = siteSettings.assetManagementEnabled !== false;
+  const homeEntry = getHomeEntry(activeUser, assetManagementEnabled);
   const homeLabel = getViewLabel(homeEntry, activeUser, users, siteSettings);
 
   // At home root
@@ -95,10 +101,11 @@ export function buildBreadcrumbs(params: {
 
   // Admin inspecting another user's account: include the contextual parent section
   if (
-    activeUser.isAdmin &&
+    hasAnyAdminRole(activeUser) &&
     currentEntry.view === 'user' &&
     (currentEntry.userId || activeUser.id) !== activeUser.id
   ) {
+    const defaultParent = canManageFinances(activeUser) ? 'directory' : 'assets';
     const contextualParentView =
       previousEntry &&
       (previousEntry.view === 'ledger' ||
@@ -106,13 +113,15 @@ export function buildBreadcrumbs(params: {
         previousEntry.view === 'directory' ||
         previousEntry.view === 'assets')
         ? previousEntry.view
-        : 'directory';
+        : defaultParent;
 
     const parentEntry: NavEntry = { view: contextualParentView, userId: null };
-    crumbs.push({
-      label: getViewLabel(parentEntry, activeUser, users, siteSettings),
-      target: parentEntry,
-    });
+    if (!isSameNavEntry(parentEntry, homeEntry, activeUser.id)) {
+      crumbs.push({
+        label: getViewLabel(parentEntry, activeUser, users, siteSettings),
+        target: parentEntry,
+      });
+    }
   }
 
   crumbs.push({
@@ -142,7 +151,8 @@ export const PageBreadcrumbs: React.FC<PageBreadcrumbsProps> = ({
   onBack,
   onNavigateCrumb,
 }) => {
-  const homeEntry = getHomeEntry(activeUser);
+  const assetManagementEnabled = siteSettings.assetManagementEnabled !== false;
+  const homeEntry = getHomeEntry(activeUser, assetManagementEnabled);
   const isAtHome = isSameNavEntry(currentEntry, homeEntry, activeUser.id);
   const canGoBack = Boolean(previousEntry) || !isAtHome;
 

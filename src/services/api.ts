@@ -1,6 +1,53 @@
-import { User, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus } from '../types/ledger';
+import { User, AdminRole, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus } from '../types/ledger';
 
 const API_BASE = '/api';
+const AUTH_TOKEN_STORAGE_KEY = 'ledger_auth_token_v1';
+
+let inMemoryAuthToken: string | null = null;
+
+export function getAuthToken(): string | null {
+  if (inMemoryAuthToken) return inMemoryAuthToken;
+  try {
+    const stored = sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    if (stored) {
+      inMemoryAuthToken = stored;
+      return stored;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+export function setAuthToken(token: string | null | undefined): void {
+  inMemoryAuthToken = token || null;
+  try {
+    if (token) {
+      sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    } else {
+      sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearAuthToken(): void {
+  setAuthToken(null);
+}
+
+function authFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const token = getAuthToken();
+  const headers = new Headers(init.headers || {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  return fetch(url, {
+    ...init,
+    credentials: 'same-origin',
+    headers,
+  });
+}
 
 export async function apiFetchData(): Promise<{
   users: User[];
@@ -9,7 +56,7 @@ export async function apiFetchData(): Promise<{
   settings: SiteSettings;
   categories: { credit: string[]; debit: string[] };
 }> {
-  const res = await fetch(`${API_BASE}/data`);
+  const res = await authFetch(`${API_BASE}/data`);
   if (!res.ok) {
     const err = await res.json().catch(() => ({ message: 'Failed to fetch ledger data' }));
     throw new Error(err.message || 'Server error');
@@ -25,7 +72,7 @@ export async function apiFetchData(): Promise<{
 }
 
 export async function apiLogin(email: string, password: string): Promise<User> {
-  const res = await fetch(`${API_BASE}/auth/login`, {
+  const res = await authFetch(`${API_BASE}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password }),
@@ -34,11 +81,23 @@ export async function apiLogin(email: string, password: string): Promise<User> {
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Invalid email or password');
   }
+  if (data.authToken) {
+    setAuthToken(data.authToken);
+  }
   return data.user;
 }
 
+export async function apiLogout(): Promise<void> {
+  clearAuthToken();
+  try {
+    await authFetch(`${API_BASE}/auth/logout`, { method: 'POST' });
+  } catch {
+    // ignore network errors during logout
+  }
+}
+
 export async function apiChangePassword(userId: string, newPassword: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/auth/change-password`, {
+  const res = await authFetch(`${API_BASE}/auth/change-password`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ userId, newPassword }),
@@ -46,6 +105,9 @@ export async function apiChangePassword(userId: string, newPassword: string): Pr
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to update password');
+  }
+  if (data.authToken) {
+    setAuthToken(data.authToken);
   }
 }
 
@@ -56,7 +118,7 @@ export async function apiForgotPassword(email: string): Promise<{
   simulated?: boolean;
   resetCode?: string;
 }> {
-  const res = await fetch(`${API_BASE}/auth/forgot-password`, {
+  const res = await authFetch(`${API_BASE}/auth/forgot-password`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email }),
@@ -76,7 +138,7 @@ export async function apiResetPassword(payload: {
   status: string;
   message: string;
 }> {
-  const res = await fetch(`${API_BASE}/auth/reset-password`, {
+  const res = await authFetch(`${API_BASE}/auth/reset-password`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -101,7 +163,7 @@ export async function apiCreateTransaction(payload: {
   receiptFile?: string | null;
   authorName?: string;
 }): Promise<string> {
-  const res = await fetch(`${API_BASE}/transactions`, {
+  const res = await authFetch(`${API_BASE}/transactions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -128,7 +190,7 @@ export async function apiUpdateTransaction(
     authorName?: string;
   }
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/transactions/${id}`, {
+  const res = await authFetch(`${API_BASE}/transactions/${id}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -140,7 +202,7 @@ export async function apiUpdateTransaction(
 }
 
 export async function apiDeleteTransaction(id: string, authorName?: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/transactions/${id}?authorName=${encodeURIComponent(authorName || '')}`, {
+  const res = await authFetch(`${API_BASE}/transactions/${id}?authorName=${encodeURIComponent(authorName || '')}`, {
     method: 'DELETE',
   });
   const data = await res.json();
@@ -158,7 +220,7 @@ export async function apiBatchTransactions(payload: {
   category?: string;
   authorName?: string;
 }): Promise<number> {
-  const res = await fetch(`${API_BASE}/transactions/batch`, {
+  const res = await authFetch(`${API_BASE}/transactions/batch`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -182,7 +244,7 @@ export async function apiAssessFees(payload: {
   fiscalYear?: number | null;
   authorName?: string;
 }): Promise<number> {
-  const res = await fetch(`${API_BASE}/transactions/assess-fees`, {
+  const res = await authFetch(`${API_BASE}/transactions/assess-fees`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -200,10 +262,11 @@ export async function apiCreateUser(payload: {
   phoneNumber?: string;
   students?: any[];
   isAdmin: boolean;
+  adminRoles?: AdminRole[];
   initialPassword?: string;
   requiresPasswordChange?: boolean;
 }): Promise<{ userId: string; tempPassword?: string }> {
-  const res = await fetch(`${API_BASE}/users`, {
+  const res = await authFetch(`${API_BASE}/users`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -223,11 +286,12 @@ export async function apiUpdateUser(
     phoneNumber?: string;
     students?: any[];
     isAdmin?: boolean;
+    adminRoles?: AdminRole[];
     newPassword?: string;
     requiresPasswordChange?: boolean;
   }
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/users/${id}`, {
+  const res = await authFetch(`${API_BASE}/users/${id}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -238,8 +302,28 @@ export async function apiUpdateUser(
   }
 }
 
+export async function apiUpdateUserRoles(
+  id: string,
+  adminRoles: AdminRole[]
+): Promise<{ userId: string; isAdmin: boolean; adminRoles: AdminRole[] }> {
+  const res = await authFetch(`${API_BASE}/users/${id}/roles`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ adminRoles }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update administrator roles');
+  }
+  return {
+    userId: data.userId,
+    isAdmin: Boolean(data.isAdmin),
+    adminRoles: data.adminRoles || [],
+  };
+}
+
 export async function apiDeleteUser(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/users/${id}`, {
+  const res = await authFetch(`${API_BASE}/users/${id}`, {
     method: 'DELETE',
   });
   const data = await res.json();
@@ -261,7 +345,7 @@ export async function apiToggleUserReview(
   reviewTaggedAt?: string | null;
   reviewTaggedBy?: string | null;
 }> {
-  const res = await fetch(`${API_BASE}/users/${id}/toggle-review`, {
+  const res = await authFetch(`${API_BASE}/users/${id}/toggle-review`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload || {}),
@@ -279,7 +363,7 @@ export async function apiBatchUserReview(payload: {
   reason?: string;
   authorName?: string;
 }): Promise<{ updatedCount: number; needsReview: boolean }> {
-  const res = await fetch(`${API_BASE}/users/batch-review`, {
+  const res = await authFetch(`${API_BASE}/users/batch-review`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -300,7 +384,7 @@ export async function apiDeleteStudent(
   if (deleteTransactions) params.append('deleteTransactions', 'true');
   if (actorName) params.append('actor', actorName);
 
-  const res = await fetch(`${API_BASE}/students/${studentId}?${params.toString()}`, {
+  const res = await authFetch(`${API_BASE}/students/${studentId}?${params.toString()}`, {
     method: 'DELETE',
   });
   const data = await res.json();
@@ -314,7 +398,7 @@ export async function apiToggleStudentInactive(
   isInactive?: boolean,
   authorName?: string
 ): Promise<{ isInactive: boolean; studentId: string }> {
-  const res = await fetch(`${API_BASE}/students/${studentId}/toggle-inactive`, {
+  const res = await authFetch(`${API_BASE}/students/${studentId}/toggle-inactive`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ isInactive, authorName }),
@@ -329,7 +413,7 @@ export async function apiToggleStudentInactive(
 export async function apiUploadReceipt(file: File): Promise<string> {
   const formData = new FormData();
   formData.append('receipt', file);
-  const res = await fetch(`${API_BASE}/upload/receipt`, {
+  const res = await authFetch(`${API_BASE}/upload/receipt`, {
     method: 'POST',
     body: formData,
   });
@@ -343,7 +427,7 @@ export async function apiUploadReceipt(file: File): Promise<string> {
 export async function apiUploadLogo(file: File): Promise<string> {
   const formData = new FormData();
   formData.append('logo', file);
-  const res = await fetch(`${API_BASE}/upload/logo`, {
+  const res = await authFetch(`${API_BASE}/upload/logo`, {
     method: 'POST',
     body: formData,
   });
@@ -355,7 +439,7 @@ export async function apiUploadLogo(file: File): Promise<string> {
 }
 
 export async function apiRemoveLogo(): Promise<void> {
-  const res = await fetch(`${API_BASE}/logo`, {
+  const res = await authFetch(`${API_BASE}/logo`, {
     method: 'DELETE',
   });
   const data = await res.json();
@@ -393,7 +477,7 @@ export async function apiSendEmail(payload: {
   estimatedWaitSeconds?: number;
   maxPerMinute?: number;
 }> {
-  const res = await fetch(`${API_BASE}/send-email`, {
+  const res = await authFetch(`${API_BASE}/send-email`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -422,7 +506,7 @@ export async function apiSendEmailBatch(
   maxPerMinute: number;
   message: string;
 }> {
-  const res = await fetch(`${API_BASE}/send-email-batch`, {
+  const res = await authFetch(`${API_BASE}/send-email-batch`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ emails, actorName }),
@@ -435,7 +519,7 @@ export async function apiSendEmailBatch(
 }
 
 export async function apiGetEmailQueueStatus(): Promise<EmailQueueStatusResponse> {
-  const res = await fetch(`${API_BASE}/email-queue/status`);
+  const res = await authFetch(`${API_BASE}/email-queue/status`);
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to fetch email queue status');
@@ -444,7 +528,7 @@ export async function apiGetEmailQueueStatus(): Promise<EmailQueueStatusResponse
 }
 
 export async function apiCancelPendingEmails(): Promise<{ cancelled: number; message: string }> {
-  const res = await fetch(`${API_BASE}/email-queue/cancel`, {
+  const res = await authFetch(`${API_BASE}/email-queue/cancel`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
   });
@@ -456,7 +540,7 @@ export async function apiCancelPendingEmails(): Promise<{ cancelled: number; mes
 }
 
 export async function apiUpdateSettings(settings: Partial<SiteSettings>): Promise<void> {
-  const res = await fetch(`${API_BASE}/settings`, {
+  const res = await authFetch(`${API_BASE}/settings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(settings),
@@ -471,7 +555,7 @@ export async function apiGraduateMiddleSchool(
   studentIds: string[],
   authorName?: string
 ): Promise<{ updatedCount: number }> {
-  const res = await fetch(`${API_BASE}/students/batch-graduate-ms`, {
+  const res = await authFetch(`${API_BASE}/students/batch-graduate-ms`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ studentIds, authorName }),
@@ -490,7 +574,7 @@ export async function apiWriteOffSenior(payload: {
   description?: string;
   authorName?: string;
 }): Promise<{ transactionId: string }> {
-  const res = await fetch(`${API_BASE}/seniors/write-off`, {
+  const res = await authFetch(`${API_BASE}/seniors/write-off`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -511,7 +595,7 @@ export async function apiBatchWriteOffSeniors(
   }>,
   authorName?: string
 ): Promise<{ processedCount: number; totalAmount: number }> {
-  const res = await fetch(`${API_BASE}/seniors/batch-write-off`, {
+  const res = await authFetch(`${API_BASE}/seniors/batch-write-off`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ writeOffs, authorName }),
@@ -524,7 +608,7 @@ export async function apiBatchWriteOffSeniors(
 }
 
 export async function apiCreateCategory(name: string, type: 'credit' | 'debit'): Promise<void> {
-  const res = await fetch(`${API_BASE}/categories`, {
+  const res = await authFetch(`${API_BASE}/categories`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name, type }),
@@ -536,7 +620,7 @@ export async function apiCreateCategory(name: string, type: 'credit' | 'debit'):
 }
 
 export async function apiDeleteCategory(name: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/categories/${encodeURIComponent(name)}`, {
+  const res = await authFetch(`${API_BASE}/categories/${encodeURIComponent(name)}`, {
     method: 'DELETE',
   });
   const data = await res.json();
@@ -546,7 +630,7 @@ export async function apiDeleteCategory(name: string): Promise<void> {
 }
 
 export async function apiFetchAuditLogs(): Promise<AuditLog[]> {
-  const res = await fetch(`${API_BASE}/audit/logs`);
+  const res = await authFetch(`${API_BASE}/audit/logs`);
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to fetch audit logs');
@@ -555,7 +639,7 @@ export async function apiFetchAuditLogs(): Promise<AuditLog[]> {
 }
 
 export async function apiFetchSystemHealth(): Promise<SystemStats> {
-  const res = await fetch(`${API_BASE}/system/health`);
+  const res = await authFetch(`${API_BASE}/system/health`);
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to fetch system stats');
@@ -564,7 +648,7 @@ export async function apiFetchSystemHealth(): Promise<SystemStats> {
 }
 
 export async function apiCreateBackup(authorName?: string): Promise<{ filename: string; size: number; pruned?: string[] }> {
-  const res = await fetch(`${API_BASE}/backup`, {
+  const res = await authFetch(`${API_BASE}/backup`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ authorName }),
@@ -577,7 +661,7 @@ export async function apiCreateBackup(authorName?: string): Promise<{ filename: 
 }
 
 export async function apiFetchBackups(): Promise<Array<{ filename: string; size: number; date: string }>> {
-  const res = await fetch(`${API_BASE}/backups`);
+  const res = await authFetch(`${API_BASE}/backups`);
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to fetch backups');
@@ -600,7 +684,7 @@ export interface BackupScheduleMetadata {
 }
 
 export async function apiFetchBackupSchedule(): Promise<BackupScheduleMetadata> {
-  const res = await fetch(`${API_BASE}/backup/schedule`);
+  const res = await authFetch(`${API_BASE}/backup/schedule`);
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to fetch backup schedule');
@@ -613,7 +697,7 @@ export async function apiTriggerAutoBackup(): Promise<{
   schedule: BackupScheduleMetadata;
   message: string;
 }> {
-  const res = await fetch(`${API_BASE}/backup/trigger-auto`, {
+  const res = await authFetch(`${API_BASE}/backup/trigger-auto`, {
     method: 'POST',
   });
   const data = await res.json();
@@ -638,7 +722,7 @@ export async function apiDownloadBackup(filename: string): Promise<void> {
 }
 
 export async function apiDeleteBackup(filename: string, authorName?: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/backups/${encodeURIComponent(filename)}`, {
+  const res = await authFetch(`${API_BASE}/backups/${encodeURIComponent(filename)}`, {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ authorName }),
@@ -650,7 +734,7 @@ export async function apiDeleteBackup(filename: string, authorName?: string): Pr
 }
 
 export async function apiRestoreBackupInPlace(filename: string, authorName?: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/backups/${encodeURIComponent(filename)}/restore`, {
+  const res = await authFetch(`${API_BASE}/backups/${encodeURIComponent(filename)}/restore`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ authorName }),
@@ -669,7 +753,7 @@ export async function apiUploadAndRestoreBackup(
   formData.append('backupFile', file);
   if (authorName) formData.append('authorName', authorName);
 
-  const res = await fetch(`${API_BASE}/backup/upload-restore`, {
+  const res = await authFetch(`${API_BASE}/backup/upload-restore`, {
     method: 'POST',
     body: formData,
   });
@@ -691,7 +775,7 @@ export async function apiAddUserNote(
     authorName?: string;
   }
 ): Promise<{ id: string }> {
-  const res = await fetch(`${API_BASE}/users/${userId}/notes`, {
+  const res = await authFetch(`${API_BASE}/users/${userId}/notes`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -714,7 +798,7 @@ export async function apiUpdateUserNote(
     authorName?: string;
   }
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/users/${userId}/notes/${noteId}`, {
+  const res = await authFetch(`${API_BASE}/users/${userId}/notes/${noteId}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -731,7 +815,7 @@ export async function apiTogglePinUserNote(
   isPinned?: boolean,
   authorName?: string
 ): Promise<boolean> {
-  const res = await fetch(`${API_BASE}/users/${userId}/notes/${noteId}/pin`, {
+  const res = await authFetch(`${API_BASE}/users/${userId}/notes/${noteId}/pin`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ isPinned, authorName }),
@@ -749,7 +833,7 @@ export async function apiDeleteUserNote(
   authorName?: string
 ): Promise<void> {
   const query = authorName ? `?authorName=${encodeURIComponent(authorName)}` : '';
-  const res = await fetch(`${API_BASE}/users/${userId}/notes/${noteId}${query}`, {
+  const res = await authFetch(`${API_BASE}/users/${userId}/notes/${noteId}${query}`, {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ authorName }),
@@ -773,7 +857,7 @@ export async function apiImportTransactions(
   }>,
   authorName?: string
 ): Promise<{ status: string; importedCount: number; message: string }> {
-  const res = await fetch(`${API_BASE}/transactions/import-csv`, {
+  const res = await authFetch(`${API_BASE}/transactions/import-csv`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ transactions, authorName }),
@@ -798,7 +882,7 @@ export async function apiTestSquareConnection(payload: {
   environment?: string;
   simulated?: boolean;
 }> {
-  const res = await fetch(`${API_BASE}/payments/square/test-connection`, {
+  const res = await authFetch(`${API_BASE}/payments/square/test-connection`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -832,7 +916,7 @@ export async function apiProcessSquarePayment(payload: {
   cardDetails?: { brand?: string; last4?: string };
   message: string;
 }> {
-  const res = await fetch(`${API_BASE}/payments/square/process`, {
+  const res = await authFetch(`${API_BASE}/payments/square/process`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -873,7 +957,7 @@ export interface PublicPaymentConfig {
 }
 
 export async function apiFetchPublicPaymentConfig(): Promise<PublicPaymentConfig> {
-  const res = await fetch(`${API_BASE}/payments/public-config`);
+  const res = await authFetch(`${API_BASE}/payments/public-config`);
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to load public payment portal');
@@ -908,7 +992,7 @@ export async function apiProcessPublicSquarePayment(payload: {
   cardDetails?: { brand?: string; last4?: string };
   message: string;
 }> {
-  const res = await fetch(`${API_BASE}/payments/public/process`, {
+  const res = await authFetch(`${API_BASE}/payments/public/process`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -933,7 +1017,7 @@ export async function apiFetchCalendarEvents(forceRefresh?: boolean): Promise<{
   fetchedAt?: string;
 }> {
   const query = forceRefresh ? '?force=true' : '';
-  const res = await fetch(`${API_BASE}/calendar/events${query}`);
+  const res = await authFetch(`${API_BASE}/calendar/events${query}`);
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to load calendar events');
@@ -951,7 +1035,7 @@ export async function apiTestCalendarFeed(url: string): Promise<{
   sampleEvents: CalendarEvent[];
   message: string;
 }> {
-  const res = await fetch(`${API_BASE}/calendar/test-feed`, {
+  const res = await authFetch(`${API_BASE}/calendar/test-feed`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url }),
@@ -982,7 +1066,7 @@ export interface NaturalLanguageReportResponse {
 
 export async function apiGetNaturalLanguageReportStatus(): Promise<boolean> {
   try {
-    const res = await fetch(`${API_BASE}/reports/nl-status`);
+    const res = await authFetch(`${API_BASE}/reports/nl-status`);
     if (!res.ok) return false;
     const data = await res.json();
     return Boolean(data?.available);
@@ -994,7 +1078,7 @@ export async function apiGetNaturalLanguageReportStatus(): Promise<boolean> {
 export async function apiGenerateNaturalLanguageReport(
   query: string
 ): Promise<NaturalLanguageReportResponse> {
-  const res = await fetch(`${API_BASE}/reports/nl-query`, {
+  const res = await authFetch(`${API_BASE}/reports/nl-query`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query }),
@@ -1024,7 +1108,7 @@ export async function apiFetchAssets(filters?: {
   if (filters?.studentId) params.set('studentId', filters.studentId);
   if (filters?.userId) params.set('userId', filters.userId);
   const qs = params.toString();
-  const res = await fetch(`${API_BASE}/assets${qs ? `?${qs}` : ''}`);
+  const res = await authFetch(`${API_BASE}/assets${qs ? `?${qs}` : ''}`);
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to load assets');
@@ -1036,7 +1120,7 @@ export async function apiFetchAssetHistory(assetId: string): Promise<{
   history: AssetHistoryEntry[];
   possessions: AssetPossessionRecord[];
 }> {
-  const res = await fetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}/history`);
+  const res = await authFetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}/history`);
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to load asset history');
@@ -1058,7 +1142,7 @@ export async function apiCreateAsset(payload: {
   status?: 'available' | 'maintenance' | 'retired';
   authorName?: string;
 }): Promise<Asset> {
-  const res = await fetch(`${API_BASE}/assets`, {
+  const res = await authFetch(`${API_BASE}/assets`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -1084,7 +1168,7 @@ export async function apiUpdateAsset(
     authorName?: string;
   }
 ): Promise<Asset> {
-  const res = await fetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}`, {
+  const res = await authFetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -1098,7 +1182,7 @@ export async function apiUpdateAsset(
 
 export async function apiDeleteAsset(assetId: string, authorName?: string): Promise<void> {
   const qs = authorName ? `?authorName=${encodeURIComponent(authorName)}` : '';
-  const res = await fetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}${qs}`, {
+  const res = await authFetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}${qs}`, {
     method: 'DELETE',
   });
   const data = await res.json();
@@ -1117,7 +1201,7 @@ export async function apiCheckoutAsset(
     authorName?: string;
   }
 ): Promise<Asset> {
-  const res = await fetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}/checkout`, {
+  const res = await authFetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}/checkout`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -1139,7 +1223,7 @@ export async function apiCheckinAsset(
     authorName?: string;
   }
 ): Promise<Asset> {
-  const res = await fetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}/checkin`, {
+  const res = await authFetch(`${API_BASE}/assets/${encodeURIComponent(assetId)}/checkin`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

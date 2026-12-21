@@ -98,6 +98,7 @@ function initSchema(db: Database) {
       phone_number TEXT,
       password_hash TEXT,
       is_admin INTEGER NOT NULL DEFAULT 0,
+      admin_roles TEXT,
       requires_password_change INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       last_emailed TEXT,
@@ -108,7 +109,10 @@ function initSchema(db: Database) {
     );
   `);
 
-  // Safe migrations for review columns first to ensure all columns exist
+  // Safe migrations for review & role columns first to ensure all columns exist
+  try {
+    db.run("ALTER TABLE users ADD COLUMN admin_roles TEXT;");
+  } catch (e) {}
   try {
     db.run("ALTER TABLE users ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0;");
   } catch (e) {}
@@ -120,6 +124,16 @@ function initSchema(db: Database) {
   } catch (e) {}
   try {
     db.run("ALTER TABLE users ADD COLUMN review_tagged_by TEXT;");
+  } catch (e) {}
+
+  // Backfill granular admin_roles for legacy databases
+  try {
+    db.run(
+      `UPDATE users SET admin_roles = '["full"]' WHERE is_admin = 1 AND (admin_roles IS NULL OR TRIM(admin_roles) = '')`
+    );
+    db.run(
+      `UPDATE users SET admin_roles = '[]' WHERE is_admin = 0 AND (admin_roles IS NULL OR TRIM(admin_roles) = '')`
+    );
   } catch (e) {}
 
   // Migration: If existing users table has email NOT NULL, rebuild it to allow nullable emails
@@ -135,6 +149,7 @@ function initSchema(db: Database) {
         phone_number TEXT,
         password_hash TEXT,
         is_admin INTEGER NOT NULL DEFAULT 0,
+        admin_roles TEXT,
         requires_password_change INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         last_emailed TEXT,
@@ -143,7 +158,7 @@ function initSchema(db: Database) {
         review_tagged_at TEXT,
         review_tagged_by TEXT
       );`);
-      db.run(`INSERT INTO users_temp SELECT id, name, email, phone_number, password_hash, is_admin, requires_password_change, created_at, last_emailed, needs_review, review_reason, review_tagged_at, review_tagged_by FROM users;`);
+      db.run(`INSERT INTO users_temp SELECT id, name, email, phone_number, password_hash, is_admin, admin_roles, requires_password_change, created_at, last_emailed, needs_review, review_reason, review_tagged_at, review_tagged_by FROM users;`);
       db.run("DROP TABLE users;");
       db.run("ALTER TABLE users_temp RENAME TO users;");
       db.run("PRAGMA foreign_keys=on;");
@@ -344,8 +359,8 @@ function initSchema(db: Database) {
     const now = new Date().toISOString();
 
     db.run(
-      `INSERT OR REPLACE INTO users (id, name, email, phone_number, password_hash, is_admin, requires_password_change, created_at)
-       VALUES (?, ?, ?, ?, ?, 1, 1, ?)`,
+      `INSERT OR REPLACE INTO users (id, name, email, phone_number, password_hash, is_admin, admin_roles, requires_password_change, created_at)
+       VALUES (?, ?, ?, ?, ?, 1, '["full"]', 1, ?)`,
       ['admin_default_1', 'System Admin', 'admin@example.com', '(555) 010-0000', passwordHash, now]
     );
 
@@ -370,8 +385,8 @@ function initSchema(db: Database) {
   if (masterCount === 0) {
     const now = new Date().toISOString();
     db.run(
-      `INSERT OR REPLACE INTO users (id, name, email, phone_number, password_hash, is_admin, requires_password_change, created_at)
-       VALUES (?, ?, ?, ?, ?, 0, 0, ?)`,
+      `INSERT OR REPLACE INTO users (id, name, email, phone_number, password_hash, is_admin, admin_roles, requires_password_change, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, '[]', 0, ?)`,
       ['system_master_account', 'Master Account', 'master@ledger.internal', null, 'LOCKED_SYSTEM_ACCOUNT', now]
     );
   }

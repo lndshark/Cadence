@@ -38,12 +38,13 @@ import {
   Scale,
   Package,
 } from 'lucide-react';
-import { User, Student, Transaction, SiteSettings } from '../types/ledger';
+import { User, AdminRole, Student, Transaction, SiteSettings } from '../types/ledger';
 import { formatCurrency, exportCSV, parseCSV } from '../utils/formatters';
 import { MultiSearchableSelect } from './SearchableSelect';
 import {
   apiCreateUser,
   apiUpdateUser,
+  apiUpdateUserRoles,
   apiDeleteUser,
   apiToggleStudentInactive,
   apiSendEmailBatch,
@@ -55,6 +56,15 @@ import {
 import { BackupRestoreManager } from './BackupRestoreManager';
 import { BalanceReconciliation } from './BalanceReconciliation';
 import { TransactionCsvImportModal } from './modals/TransactionCsvImportModal';
+import { AdminRoleSelector, AdminRoleBadges } from './AdminRoleSelector';
+import {
+  canManageRoles,
+  canManageSettings,
+  canManageAssets,
+  getAdminRoles,
+  isFullAdmin,
+  getPrimaryRoleLabel,
+} from '../utils/permissions';
 import { getSchoolYearInfo, getCohortGradYears, getStudentSchoolLevel } from '../utils/schoolYear';
 import {
   ASSET_REMINDER_VARIABLES,
@@ -122,6 +132,10 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   onReloadData,
   onShowToast,
 }) => {
+  const userCanManageRoles = canManageRoles(activeUser);
+  const userCanManageSettings = canManageSettings(activeUser);
+  const userCanManageAssets = canManageAssets(activeUser);
+
   type AdminToolsTab = 'email' | 'data' | 'reconcile' | 'categories' | 'admins' | 'inactiveStudents';
   const [activeTab, setActiveTabState] = useState<AdminToolsTab>(() => {
     try {
@@ -131,7 +145,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
         saved === 'data' ||
         saved === 'reconcile' ||
         saved === 'categories' ||
-        saved === 'admins' ||
+        (saved === 'admins' && userCanManageRoles) ||
         saved === 'inactiveStudents'
       ) {
         return saved;
@@ -142,6 +156,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     return 'email';
   });
   const setActiveTab = (tab: AdminToolsTab) => {
+    if (tab === 'admins' && !userCanManageRoles) return;
     setActiveTabState(tab);
     try {
       sessionStorage.setItem('ledger_admin_tools_tab', tab);
@@ -149,6 +164,12 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       // ignore storage errors
     }
   };
+
+  useEffect(() => {
+    if (activeTab === 'admins' && !userCanManageRoles) {
+      setActiveTabState('email');
+    }
+  }, [activeTab, userCanManageRoles]);
   const [showTxImportModal, setShowTxImportModal] = useState(false);
   const [txImportInitialFile, setTxImportInitialFile] = useState<File | null>(null);
 
@@ -616,16 +637,49 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
 
   const allAdminAccounts = useMemo(() => {
     return users
-      .filter(u => u.id !== 'system_master_account' && u.isAdmin)
+      .filter(u => u.id !== 'system_master_account' && getAdminRoles(u).length > 0)
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [users]);
 
+  const allManageableUsers = useMemo(() => {
+    return users
+      .filter(u => u.id !== 'system_master_account')
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [users]);
+
+  const fullAdminCount = useMemo(
+    () => users.filter(u => u.id !== 'system_master_account' && isFullAdmin(u)).length,
+    [users]
+  );
+
+  const financialAdminCount = useMemo(
+    () =>
+      users.filter(u => {
+        if (u.id === 'system_master_account') return false;
+        const r = getAdminRoles(u);
+        return r.includes('full') || r.includes('financial');
+      }).length,
+    [users]
+  );
+
+  const assetAdminCount = useMemo(
+    () =>
+      users.filter(u => {
+        if (u.id === 'system_master_account') return false;
+        const r = getAdminRoles(u);
+        return r.includes('full') || r.includes('asset');
+      }).length,
+    [users]
+  );
+
   // Admin Accounts UI State
-  const [adminScopeFilter, setAdminScopeFilter] = useState<'noStudents' | 'allAdmins'>('noStudents');
+  const [adminScopeFilter, setAdminScopeFilter] = useState<'allAdmins' | 'noStudents' | 'allUsers'>('allAdmins');
   const [adminSearchQuery, setAdminSearchQuery] = useState('');
-  const [adminRoleFilter, setAdminRoleFilter] = useState<'all' | 'admin' | 'standard'>('all');
+  const [adminRoleFilter, setAdminRoleFilter] = useState<'all' | 'anyAdmin' | 'full' | 'financial' | 'asset' | 'standard'>('all');
   const [createAdminModalOpen, setCreateAdminModalOpen] = useState(false);
   const [editAdminModal, setEditAdminModal] = useState<User | null>(null);
+  const [roleAssignModal, setRoleAssignModal] = useState<User | null>(null);
+  const [roleAssignSelection, setRoleAssignSelection] = useState<AdminRole[]>([]);
   const [resetPasswordModal, setResetPasswordModal] = useState<User | null>(null);
   const [deleteConfirmUser, setDeleteConfirmUser] = useState<User | null>(null);
   const [credentialsNotice, setCredentialsNotice] = useState<{
@@ -641,7 +695,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   const [newAdminName, setNewAdminName] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminPhone, setNewAdminPhone] = useState('');
-  const [newAdminIsAdmin, setNewAdminIsAdmin] = useState(true);
+  const [newAdminRoles, setNewAdminRoles] = useState<AdminRole[]>(['financial']);
   const [newAdminPasswordType, setNewAdminPasswordType] = useState<'auto' | 'custom'>('auto');
   const [newAdminCustomPassword, setNewAdminCustomPassword] = useState('');
   const [newAdminMustChange, setNewAdminMustChange] = useState(true);
@@ -650,29 +704,40 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   const [editName, setEditName] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editPhone, setEditPhone] = useState('');
-  const [editIsAdmin, setEditIsAdmin] = useState(false);
+  const [editRoles, setEditRoles] = useState<AdminRole[]>([]);
 
   // Reset password form state
   const [resetPassValue, setResetPassValue] = useState('');
   const [resetMustChange, setResetMustChange] = useState(true);
 
   const displayedAdminAccounts = useMemo(() => {
-    const baseList = adminScopeFilter === 'noStudents' ? noStudentAccounts : allAdminAccounts;
+    const baseList =
+      adminScopeFilter === 'noStudents'
+        ? noStudentAccounts
+        : adminScopeFilter === 'allUsers'
+        ? allManageableUsers
+        : allAdminAccounts;
+
     return baseList.filter(u => {
+      const roles = getAdminRoles(u);
       // Role filter
-      if (adminRoleFilter === 'admin' && !u.isAdmin) return false;
-      if (adminRoleFilter === 'standard' && u.isAdmin) return false;
+      if (adminRoleFilter === 'anyAdmin' && roles.length === 0) return false;
+      if (adminRoleFilter === 'full' && !roles.includes('full')) return false;
+      if (adminRoleFilter === 'financial' && !roles.includes('financial') && !roles.includes('full')) return false;
+      if (adminRoleFilter === 'asset' && !roles.includes('asset') && !roles.includes('full')) return false;
+      if (adminRoleFilter === 'standard' && roles.length > 0) return false;
       // Search query
       if (adminSearchQuery.trim()) {
         const q = adminSearchQuery.toLowerCase();
         const matchesName = u.name.toLowerCase().includes(q);
         const matchesEmail = u.email ? u.email.toLowerCase().includes(q) : false;
         const matchesPhone = u.phoneNumber ? u.phoneNumber.toLowerCase().includes(q) : false;
-        if (!matchesName && !matchesEmail && !matchesPhone) return false;
+        const matchesRole = getPrimaryRoleLabel(u).toLowerCase().includes(q);
+        if (!matchesName && !matchesEmail && !matchesPhone && !matchesRole) return false;
       }
       return true;
     });
-  }, [adminScopeFilter, noStudentAccounts, allAdminAccounts, adminRoleFilter, adminSearchQuery]);
+  }, [adminScopeFilter, noStudentAccounts, allAdminAccounts, allManageableUsers, adminRoleFilter, adminSearchQuery]);
 
   const handleCreateAdminSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -693,7 +758,8 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
         email: newAdminEmail.trim(),
         phoneNumber: newAdminPhone.trim() || undefined,
         students: [], // Explicitly no linked students
-        isAdmin: newAdminIsAdmin,
+        isAdmin: newAdminRoles.length > 0,
+        adminRoles: newAdminRoles,
         initialPassword: newAdminPasswordType === 'custom' ? newAdminCustomPassword.trim() : undefined,
         requiresPasswordChange: newAdminMustChange,
       });
@@ -704,7 +770,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
         name: newAdminName.trim(),
         email: newAdminEmail.trim(),
         tempPassword: res.tempPassword,
-        message: 'Admin account created successfully with no linked students.',
+        message: `Account created (${getPrimaryRoleLabel({ isAdmin: newAdminRoles.length > 0, adminRoles: newAdminRoles })}).`,
       });
       setStatusNotice({
         type: 'success',
@@ -714,7 +780,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       setNewAdminName('');
       setNewAdminEmail('');
       setNewAdminPhone('');
-      setNewAdminIsAdmin(true);
+      setNewAdminRoles(['financial']);
       setNewAdminPasswordType('auto');
       setNewAdminCustomPassword('');
       setNewAdminMustChange(true);
@@ -730,7 +796,47 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     setEditName(u.name);
     setEditEmail(u.email || '');
     setEditPhone(u.phoneNumber || '');
-    setEditIsAdmin(u.isAdmin);
+    setEditRoles(getAdminRoles(u));
+  };
+
+  const handleOpenAssignRoles = (u: User) => {
+    setRoleAssignModal(u);
+    setRoleAssignSelection(getAdminRoles(u));
+  };
+
+  const handleSaveAssignedRoles = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!roleAssignModal) return;
+
+    const currentRoles = getAdminRoles(roleAssignModal);
+    if (currentRoles.includes('full') && !roleAssignSelection.includes('full') && fullAdminCount <= 1) {
+      setStatusNotice({
+        type: 'error',
+        text: 'Action denied: At least one Full Admin must remain in the system.',
+      });
+      return;
+    }
+
+    setIsSavingAdmin(true);
+    setStatusNotice(null);
+    try {
+      await apiUpdateUserRoles(roleAssignModal.id, roleAssignSelection);
+      await onReloadData?.();
+      const summary = getPrimaryRoleLabel({
+        isAdmin: roleAssignSelection.length > 0,
+        adminRoles: roleAssignSelection,
+      });
+      setRoleAssignModal(null);
+      setStatusNotice({
+        type: 'success',
+        text: `Updated roles for ${roleAssignModal.name} → ${summary}.`,
+      });
+      onShowToast?.(`Updated roles for ${roleAssignModal.name} to ${summary}.`, 'success');
+    } catch (err: any) {
+      setStatusNotice({ type: 'error', text: err.message || 'Failed to update roles.' });
+    } finally {
+      setIsSavingAdmin(false);
+    }
   };
 
   const handleUpdateAdminSubmit = async (e: React.FormEvent) => {
@@ -741,16 +847,14 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       return;
     }
 
-    // Safety: Protect the only admin from losing admin status
-    if (editAdminModal.isAdmin && !editIsAdmin) {
-      const totalAdmins = users.filter(x => x.isAdmin && x.id !== 'system_master_account').length;
-      if (totalAdmins <= 1) {
-        setStatusNotice({
-          type: 'error',
-          text: 'Action denied: Cannot remove administrator status from the only administrator.',
-        });
-        return;
-      }
+    // Safety: Protect the last remaining Full Admin from losing Full Admin status
+    const currentRoles = getAdminRoles(editAdminModal);
+    if (currentRoles.includes('full') && !editRoles.includes('full') && fullAdminCount <= 1) {
+      setStatusNotice({
+        type: 'error',
+        text: 'Action denied: At least one Full Admin must remain in the system.',
+      });
+      return;
     }
 
     setIsSavingAdmin(true);
@@ -760,7 +864,8 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
         name: editName.trim(),
         email: editEmail.trim(),
         phoneNumber: editPhone.trim() || undefined,
-        isAdmin: editIsAdmin,
+        isAdmin: editRoles.length > 0,
+        adminRoles: editRoles,
         students: editAdminModal.students || [],
       });
       await onReloadData?.();
@@ -770,39 +875,6 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       setStatusNotice({ type: 'error', text: err.message || 'Failed to update account.' });
     } finally {
       setIsSavingAdmin(false);
-    }
-  };
-
-  const handleToggleAdminStatus = async (targetUser: User) => {
-    const willBeAdmin = !targetUser.isAdmin;
-    if (!willBeAdmin) {
-      const totalAdmins = users.filter(x => x.isAdmin && x.id !== 'system_master_account').length;
-      if (totalAdmins <= 1) {
-        setStatusNotice({
-          type: 'error',
-          text: 'Action denied: Cannot revoke administrator privileges from the only system administrator.',
-        });
-        return;
-      }
-    }
-
-    setStatusNotice(null);
-    try {
-      await apiUpdateUser(targetUser.id, {
-        name: targetUser.name,
-        email: targetUser.email,
-        isAdmin: willBeAdmin,
-        students: targetUser.students || [],
-      });
-      await onReloadData?.();
-      setStatusNotice({
-        type: 'success',
-        text: willBeAdmin
-          ? `Granted administrator privileges to ${targetUser.name}.`
-          : `Revoked administrator privileges from ${targetUser.name}.`,
-      });
-    } catch (err: any) {
-      setStatusNotice({ type: 'error', text: err.message || 'Failed to toggle admin status.' });
     }
   };
 
@@ -860,16 +932,13 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       setDeleteConfirmUser(null);
       return;
     }
-    if (deleteConfirmUser.isAdmin) {
-      const totalAdmins = users.filter(x => x.isAdmin && x.id !== 'system_master_account').length;
-      if (totalAdmins <= 1) {
-        setStatusNotice({
-          type: 'error',
-          text: 'Action denied: Cannot delete the only administrator account.',
-        });
-        setDeleteConfirmUser(null);
-        return;
-      }
+    if (isFullAdmin(deleteConfirmUser) && fullAdminCount <= 1) {
+      setStatusNotice({
+        type: 'error',
+        text: 'Action denied: Cannot delete the last remaining Full Admin account.',
+      });
+      setDeleteConfirmUser(null);
+      return;
     }
 
     setIsSavingAdmin(true);
@@ -890,15 +959,14 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   };
 
   const handleExportAdminAccountsCsv = () => {
-    const list = adminScopeFilter === 'noStudents' ? noStudentAccounts : allAdminAccounts;
     exportCSV(
-      `Admin_Accounts_List_${new Date().toISOString().slice(0, 10)}`,
-      ['Name', 'Email', 'Phone', 'Role', 'Linked Students', 'Requires Password Change', 'Account Balance', 'Created Date'],
-      list.map(u => [
+      `Admin_Roles_Accounts_${new Date().toISOString().slice(0, 10)}`,
+      ['Name', 'Email', 'Phone', 'Assigned Roles', 'Linked Students', 'Requires Password Change', 'Account Balance', 'Created Date'],
+      displayedAdminAccounts.map(u => [
         u.name,
         u.email || 'N/A',
         u.phoneNumber || 'N/A',
-        u.isAdmin ? 'System Administrator' : 'Standard User (No Students)',
+        getPrimaryRoleLabel(u),
         String(u.students?.length || 0),
         u.requiresPasswordChange ? 'Yes' : 'No',
         formatCurrency(u.balance),
@@ -1278,24 +1346,26 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
           >
             Categories
           </button>
-          <button
-            onClick={() => setActiveTab('admins')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 ${
-              activeTab === 'admins'
-                ? 'bg-white text-slate-800 shadow-sm'
-                : 'text-slate-600 hover:text-slate-800'
-            }`}
-          >
-            <Shield className="w-3.5 h-3.5 text-amber-600" />
-            <span>Admin Accounts</span>
-            <span
-              className={`px-1.5 py-0.2 rounded-full text-2xs font-bold ${
-                activeTab === 'admins' ? 'bg-amber-100 text-amber-800' : 'bg-slate-200 text-slate-700'
+          {userCanManageRoles && (
+            <button
+              onClick={() => setActiveTab('admins')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer ${
+                activeTab === 'admins'
+                  ? 'bg-white text-slate-800 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-800'
               }`}
             >
-              {noStudentAccounts.length}
-            </span>
-          </button>
+              <Shield className="w-3.5 h-3.5 text-amber-600" />
+              <span>Admin Roles</span>
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-2xs font-bold ${
+                  activeTab === 'admins' ? 'bg-amber-100 text-amber-800' : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {allAdminAccounts.length}
+              </span>
+            </button>
+          )}
           <button
             onClick={() => setActiveTab('inactiveStudents')}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer ${
@@ -1492,7 +1562,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
           </div>
 
           {/* Asset Reminder Template Configuration */}
-          {siteSettings.assetManagementEnabled !== false && (
+          {userCanManageAssets && siteSettings.assetManagementEnabled !== false && (
             <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 flex flex-col justify-between lg:col-span-2">
               <div>
                 <div className="flex items-center gap-2 mb-1">
@@ -2046,14 +2116,16 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
             </div>
           </div>
 
-          {/* Database Backup & Recovery (Up to 5 Dated Backups, Download, Delete, In-Place Restore, Upload & Restore) */}
-          <div className="lg:col-span-3">
-            <BackupRestoreManager
-              onReloadData={onReloadData}
-              onShowToast={onShowToast}
-              activeUser={activeUser}
-            />
-          </div>
+          {/* Database Backup & Recovery (Full Admin Only) */}
+          {userCanManageSettings && (
+            <div className="lg:col-span-3">
+              <BackupRestoreManager
+                onReloadData={onReloadData}
+                onShowToast={onShowToast}
+                activeUser={activeUser}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -2171,8 +2243,8 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
         </div>
       )}
 
-      {/* Tab: Admin Accounts Management (Accounts With No Linked Students) */}
-      {activeTab === 'admins' && (
+      {/* Tab: Admin Roles & Accounts Management (Full Admin Exclusive) */}
+      {activeTab === 'admins' && userCanManageRoles && (
         <div className="space-y-6 animate-in fade-in">
           {/* Header Card with Metrics and Actions */}
           <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
@@ -2183,10 +2255,10 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 </div>
                 <div>
                   <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
-                    <span>Manage Admin Accounts</span>
+                    <span>Admin Roles & Access Control</span>
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Comprehensive management interface for administrative personnel and accounts with no linked students.
+                    Assign or revoke Full Admin, Financial Admin, and Asset Admin roles for staff or parent accounts.
                   </p>
                 </div>
               </div>
@@ -2211,41 +2283,35 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
               </div>
             </div>
 
-            {/* Metric Pills */}
+            {/* Metric Cards */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
-              <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
-                <span className="text-2xs font-bold uppercase tracking-wider text-slate-400 block mb-0.5">
-                  No Linked Students
-                </span>
-                <span className="text-xl font-extrabold text-slate-800">{noStudentAccounts.length}</span>
-                <span className="text-2xs text-slate-500 block">Personnel Accounts</span>
-              </div>
               <div className="bg-amber-50/70 p-3 rounded-xl border border-amber-100">
                 <span className="text-2xs font-bold uppercase tracking-wider text-amber-600 block mb-0.5">
-                  System Admins
+                  Full Admins
                 </span>
-                <span className="text-xl font-extrabold text-amber-800">
-                  {users.filter(u => u.isAdmin && u.id !== 'system_master_account').length}
-                </span>
-                <span className="text-2xs text-amber-700 block">Full Privileges</span>
+                <span className="text-xl font-extrabold text-amber-800">{fullAdminCount}</span>
+                <span className="text-2xs text-amber-700 block">All Access + Roles</span>
               </div>
-              <div className="bg-blue-50/70 p-3 rounded-xl border border-blue-100">
-                <span className="text-2xs font-bold uppercase tracking-wider text-blue-600 block mb-0.5">
-                  Standalone Admins
+              <div className="bg-emerald-50/70 p-3 rounded-xl border border-emerald-100">
+                <span className="text-2xs font-bold uppercase tracking-wider text-emerald-600 block mb-0.5">
+                  Financial Access
                 </span>
-                <span className="text-xl font-extrabold text-blue-800">
-                  {noStudentAccounts.filter(u => u.isAdmin).length}
-                </span>
-                <span className="text-2xs text-blue-700 block">Staff / No Students</span>
+                <span className="text-xl font-extrabold text-emerald-800">{financialAdminCount}</span>
+                <span className="text-2xs text-emerald-700 block">Ledgers & Reports</span>
               </div>
-              <div className="bg-purple-50/70 p-3 rounded-xl border border-purple-100">
-                <span className="text-2xs font-bold uppercase tracking-wider text-purple-600 block mb-0.5">
-                  Password Action
+              <div className="bg-indigo-50/70 p-3 rounded-xl border border-indigo-100">
+                <span className="text-2xs font-bold uppercase tracking-wider text-indigo-600 block mb-0.5">
+                  Asset Access
                 </span>
-                <span className="text-xl font-extrabold text-purple-800">
-                  {noStudentAccounts.filter(u => u.requiresPasswordChange).length}
+                <span className="text-xl font-extrabold text-indigo-800">{assetAdminCount}</span>
+                <span className="text-2xs text-indigo-700 block">Inventory & Custody</span>
+              </div>
+              <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
+                <span className="text-2xs font-bold uppercase tracking-wider text-slate-400 block mb-0.5">
+                  Staff Accounts
                 </span>
-                <span className="text-2xs text-purple-700 block">Pending First Login</span>
+                <span className="text-xl font-extrabold text-slate-800">{noStudentAccounts.length}</span>
+                <span className="text-2xs text-slate-500 block">No Linked Students</span>
               </div>
             </div>
           </div>
@@ -2253,8 +2319,19 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
           {/* Filter Toolbar */}
           <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              {/* Scope Switcher: No Students vs All Admins */}
-              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+              {/* Scope Switcher */}
+              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setAdminScopeFilter('allAdmins')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    adminScopeFilter === 'allAdmins'
+                      ? 'bg-white text-slate-800 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  All Admins ({allAdminAccounts.length})
+                </button>
                 <button
                   type="button"
                   onClick={() => setAdminScopeFilter('noStudents')}
@@ -2268,14 +2345,14 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAdminScopeFilter('allAdmins')}
+                  onClick={() => setAdminScopeFilter('allUsers')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                    adminScopeFilter === 'allAdmins'
+                    adminScopeFilter === 'allUsers'
                       ? 'bg-white text-slate-800 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  All Administrators ({allAdminAccounts.length})
+                  All Users ({allManageableUsers.length})
                 </button>
               </div>
 
@@ -2283,11 +2360,14 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
               <select
                 value={adminRoleFilter}
                 onChange={e => setAdminRoleFilter(e.target.value as any)}
-                className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-700 outline-none"
+                className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-700 outline-none cursor-pointer"
               >
                 <option value="all">All Roles</option>
-                <option value="admin">Administrators Only</option>
-                <option value="standard">Standard (Non-Admin)</option>
+                <option value="anyAdmin">Any Admin Role</option>
+                <option value="full">Full Admin</option>
+                <option value="financial">Financial Admin</option>
+                <option value="asset">Asset Admin</option>
+                <option value="standard">Standard User</option>
               </select>
             </div>
 
@@ -2297,7 +2377,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
-                  placeholder="Filter by name, email, or phone..."
+                  placeholder="Filter by name, email, or role..."
                   value={adminSearchQuery}
                   onChange={e => setAdminSearchQuery(e.target.value)}
                   className="w-full text-xs pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -2315,11 +2395,9 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 </div>
                 <h4 className="text-base font-bold text-slate-700">No Matching Accounts Found</h4>
                 <p className="text-xs text-slate-400 max-w-sm mx-auto mt-1 mb-4">
-                  {adminSearchQuery
-                    ? 'No accounts matched your search query.'
-                    : adminScopeFilter === 'noStudents'
-                    ? 'There are currently no user accounts without linked students. All registered users have students attached.'
-                    : 'No administrator accounts found.'}
+                  {adminSearchQuery || adminRoleFilter !== 'all'
+                    ? 'No accounts matched your current search or role filter.'
+                    : 'No accounts in this view yet. Switch to "All Users" to grant roles to an existing account, or create a new admin account.'}
                 </p>
                 <button
                   type="button"
@@ -2335,7 +2413,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                   <thead>
                     <tr className="bg-slate-50/80 border-b border-slate-200 text-2xs uppercase tracking-wider text-slate-500 font-bold">
                       <th className="py-3 px-4">Account / Personnel</th>
-                      <th className="py-3 px-4">Role & Privileges</th>
+                      <th className="py-3 px-4">Assigned Admin Roles</th>
                       <th className="py-3 px-4">Linked Students</th>
                       <th className="py-3 px-4">Security Status</th>
                       <th className="py-3 px-4">Contact</th>
@@ -2346,6 +2424,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                     {displayedAdminAccounts.map(u => {
                       const isCurrentUser = activeUser?.id === u.id;
                       const studentCount = u.students?.length || 0;
+                      const userRoles = getAdminRoles(u);
                       return (
                         <tr key={u.id} className="hover:bg-slate-50/60 transition-colors">
                           {/* Name & Email */}
@@ -2363,31 +2442,24 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                                     </span>
                                   )}
                                 </div>
-                                <span className="text-slate-400 text-2xs font-mono">{u.email}</span>
+                                <span className="text-slate-400 text-2xs font-mono">
+                                  {u.email || 'No email (login inactive)'}
+                                </span>
                               </div>
                             </div>
                           </td>
 
-                          {/* Role Badge & Quick Toggle */}
+                          {/* Granular Role Badges & Assign Roles Trigger */}
                           <td className="py-3.5 px-4">
-                            <div className="flex items-center gap-2">
-                              {u.isAdmin ? (
-                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-2xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
-                                  <Shield className="w-3 h-3 text-amber-600" />
-                                  Administrator
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-2xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
-                                  Standard Account
-                                </span>
-                              )}
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <AdminRoleBadges roles={userRoles} />
                               <button
                                 type="button"
-                                onClick={() => handleToggleAdminStatus(u)}
-                                className="text-2xs text-slate-500 hover:text-blue-600 hover:underline cursor-pointer"
-                                title={u.isAdmin ? 'Revoke admin access' : 'Grant admin access'}
+                                onClick={() => handleOpenAssignRoles(u)}
+                                className="text-2xs font-semibold text-blue-600 hover:text-blue-700 hover:underline cursor-pointer"
+                                title="Assign or revoke admin roles"
                               >
-                                {u.isAdmin ? 'Revoke' : 'Make Admin'}
+                                {userRoles.length > 0 ? 'Edit Roles' : 'Assign Role'}
                               </button>
                             </div>
                           </td>
@@ -3126,18 +3198,14 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 </div>
               </div>
 
-              {/* Admin Role Checkbox */}
-              <div className="flex items-center gap-2 pt-1">
-                <input
-                  type="checkbox"
-                  id="newAdminIsAdminCheck"
-                  checked={newAdminIsAdmin}
-                  onChange={e => setNewAdminIsAdmin(e.target.checked)}
-                  className="w-4 h-4 text-blue-600 rounded border-slate-300 cursor-pointer"
+              {/* Granular Admin Roles */}
+              <div className="space-y-1.5 pt-1">
+                <label className="block text-xs font-bold text-slate-700">Administrator Roles</label>
+                <AdminRoleSelector
+                  roles={newAdminRoles}
+                  onChange={setNewAdminRoles}
+                  compact
                 />
-                <label htmlFor="newAdminIsAdminCheck" className="text-xs font-semibold text-slate-800 cursor-pointer">
-                  Grant Full Administrator Privileges
-                </label>
               </div>
 
               <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
@@ -3165,7 +3233,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       {/* Edit Admin Account Modal */}
       {editAdminModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in">
-          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 p-6 space-y-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
                 <div className="p-2 bg-blue-50 text-blue-600 rounded-xl border border-blue-100">
@@ -3218,17 +3286,14 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 />
               </div>
 
-              <div className="flex items-center gap-2 pt-1">
-                <input
-                  type="checkbox"
-                  id="editIsAdminCheck"
-                  checked={editIsAdmin}
-                  onChange={e => setEditIsAdmin(e.target.checked)}
-                  className="w-4 h-4 text-blue-600 rounded border-slate-300 cursor-pointer"
+              <div className="space-y-1.5 pt-1">
+                <label className="block text-xs font-bold text-slate-700">Assigned Admin Roles</label>
+                <AdminRoleSelector
+                  roles={editRoles}
+                  onChange={setEditRoles}
+                  disableFullUncheck={isFullAdmin(editAdminModal) && fullAdminCount <= 1}
+                  compact
                 />
-                <label htmlFor="editIsAdminCheck" className="text-xs font-semibold text-slate-800 cursor-pointer">
-                  Grant Administrator Privileges
-                </label>
               </div>
 
               <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
@@ -3245,6 +3310,60 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                   className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer disabled:cursor-not-allowed"
                 >
                   <span>{isSavingAdmin ? 'Saving Changes...' : 'Save Changes'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Assign / Unassign Admin Roles Modal */}
+      {roleAssignModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-amber-50 text-amber-700 rounded-xl border border-amber-100">
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-800">Assign Admin Roles</h3>
+                  <p className="text-2xs text-slate-500">
+                    {roleAssignModal.name} {roleAssignModal.email ? `(${roleAssignModal.email})` : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRoleAssignModal(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveAssignedRoles} className="space-y-4">
+              <AdminRoleSelector
+                roles={roleAssignSelection}
+                onChange={setRoleAssignSelection}
+                disableFullUncheck={isFullAdmin(roleAssignModal) && fullAdminCount <= 1}
+              />
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setRoleAssignModal(null)}
+                  className="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingAdmin}
+                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>{isSavingAdmin ? 'Saving Roles...' : 'Save Roles'}</span>
                 </button>
               </div>
             </form>

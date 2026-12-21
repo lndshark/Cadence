@@ -18,6 +18,14 @@ import {
 } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
+import {
+  canManageFinances,
+  canManageAssets,
+  canManageSettings,
+  isFullAdmin,
+  hasAnyAdminRole,
+  getPrimaryRoleLabel,
+} from '../utils/permissions';
 
 interface NavigationProps {
   currentView: string;
@@ -34,6 +42,13 @@ export const Navigation: React.FC<NavigationProps> = ({
   siteSettings,
   onLogout,
 }) => {
+  const showFinancial = canManageFinances(activeUser);
+  const showAssets = canManageAssets(activeUser) && siteSettings.assetManagementEnabled !== false;
+  const showSettings = canManageSettings(activeUser);
+  const isAnyAdmin = hasAnyAdminRole(activeUser);
+  const roleLabel = getPrimaryRoleLabel(activeUser);
+  const showManagementHeader = showFinancial || showAssets || showSettings;
+
   return (
     <aside className="w-full md:w-64 bg-slate-900 text-slate-300 flex flex-col shrink-0 md:sticky top-0 md:h-screen z-20 select-none">
       <div className="p-5 border-b border-slate-800">
@@ -69,9 +84,26 @@ export const Navigation: React.FC<NavigationProps> = ({
             {siteSettings.title || 'LedgerSystem'}
           </div>
           <div className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
-            {activeUser.isAdmin ? (
-              <span className="text-amber-400 flex items-center gap-0.5">
-                <Shield className="w-3 h-3" /> Admin Portal
+            {isAnyAdmin ? (
+              <span
+                className={`flex items-center gap-1 truncate ${
+                  isFullAdmin(activeUser)
+                    ? 'text-amber-400'
+                    : showFinancial && showAssets
+                    ? 'text-teal-400'
+                    : showFinancial
+                    ? 'text-emerald-400'
+                    : 'text-indigo-400'
+                }`}
+              >
+                {isFullAdmin(activeUser) ? (
+                  <Shield className="w-3 h-3 shrink-0" />
+                ) : showFinancial ? (
+                  <DollarSign className="w-3 h-3 shrink-0" />
+                ) : (
+                  <Package className="w-3 h-3 shrink-0" />
+                )}
+                <span className="truncate">{roleLabel}</span>
               </span>
             ) : (
               <span className="text-blue-400">Student Account</span>
@@ -82,10 +114,10 @@ export const Navigation: React.FC<NavigationProps> = ({
     </div>
 
       <nav className="p-3 flex-1 space-y-1.5 overflow-y-auto">
-        {activeUser.isAdmin && (
+        {showFinancial && (
           <button
             onClick={() => setCurrentView('admin')}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
               currentView === 'admin'
                 ? 'bg-blue-600 text-white shadow-md'
                 : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
@@ -96,10 +128,10 @@ export const Navigation: React.FC<NavigationProps> = ({
           </button>
         )}
 
-        {siteSettings.masterAccountEnabled && activeUser.isAdmin && (
+        {siteSettings.masterAccountEnabled && showFinancial && (
           <button
             onClick={() => setCurrentView('masterDashboard')}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
               currentView === 'masterDashboard'
                 ? 'bg-blue-600 text-white shadow-md'
                 : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
@@ -112,7 +144,7 @@ export const Navigation: React.FC<NavigationProps> = ({
 
         <button
           onClick={() => setCurrentView('user')}
-          className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+          className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
             currentView === 'user'
               ? 'bg-blue-600 text-white shadow-md'
               : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
@@ -125,7 +157,7 @@ export const Navigation: React.FC<NavigationProps> = ({
         {Boolean(siteSettings.calendarFeedUrl && siteSettings.calendarFeedUrl.trim()) && (
           <button
             onClick={() => setCurrentView('calendar')}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
               currentView === 'calendar'
                 ? 'bg-blue-600 text-white shadow-md'
                 : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
@@ -136,40 +168,44 @@ export const Navigation: React.FC<NavigationProps> = ({
           </button>
         )}
 
-        {activeUser.isAdmin && (
+        {showManagementHeader && (
           <>
             <div className="pt-3 pb-1 px-3 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
               Management
             </div>
 
-            <button
-              onClick={() => setCurrentView('ledger')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                currentView === 'ledger'
-                  ? 'bg-blue-600 text-white shadow-md'
-                  : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <BookOpen className="w-4 h-4 shrink-0" />
-              <span>Student Ledger</span>
-            </button>
+            {showFinancial && (
+              <button
+                onClick={() => setCurrentView('ledger')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                  currentView === 'ledger'
+                    ? 'bg-blue-600 text-white shadow-md'
+                    : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <BookOpen className="w-4 h-4 shrink-0" />
+                <span>Student Ledger</span>
+              </button>
+            )}
 
-            <button
-              onClick={() => setCurrentView('directory')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                currentView === 'directory'
-                  ? 'bg-blue-600 text-white shadow-md'
-                  : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Users className="w-4 h-4 shrink-0" />
-              <span>Student Directory</span>
-            </button>
+            {showFinancial && (
+              <button
+                onClick={() => setCurrentView('directory')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                  currentView === 'directory'
+                    ? 'bg-blue-600 text-white shadow-md'
+                    : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Users className="w-4 h-4 shrink-0" />
+                <span>Student Directory</span>
+              </button>
+            )}
 
-            {siteSettings.assetManagementEnabled !== false && (
+            {showAssets && (
               <button
                 onClick={() => setCurrentView('assets')}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
                   currentView === 'assets'
                     ? 'bg-blue-600 text-white shadow-md'
                     : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
@@ -180,53 +216,61 @@ export const Navigation: React.FC<NavigationProps> = ({
               </button>
             )}
 
-            <button
-              onClick={() => setCurrentView('reports')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                currentView === 'reports'
-                  ? 'bg-blue-600 text-white shadow-md'
-                  : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <FileText className="w-4 h-4 shrink-0" />
-              <span>Reports</span>
-            </button>
+            {showFinancial && (
+              <button
+                onClick={() => setCurrentView('reports')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                  currentView === 'reports'
+                    ? 'bg-blue-600 text-white shadow-md'
+                    : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <FileText className="w-4 h-4 shrink-0" />
+                <span>Reports</span>
+              </button>
+            )}
 
-            <button
-              onClick={() => setCurrentView('adminFunctions')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                currentView === 'adminFunctions'
-                  ? 'bg-blue-600 text-white shadow-md'
-                  : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Wrench className="w-4 h-4 shrink-0" />
-              <span>Admin Tools</span>
-            </button>
+            {showFinancial && (
+              <button
+                onClick={() => setCurrentView('adminFunctions')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                  currentView === 'adminFunctions'
+                    ? 'bg-blue-600 text-white shadow-md'
+                    : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Wrench className="w-4 h-4 shrink-0" />
+                <span>Admin Tools</span>
+              </button>
+            )}
 
-            <button
-              onClick={() => setCurrentView('audit')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                currentView === 'audit'
-                  ? 'bg-blue-600 text-white shadow-md'
-                  : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400" />
-              <span>Audit & Health</span>
-            </button>
+            {showFinancial && (
+              <button
+                onClick={() => setCurrentView('audit')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                  currentView === 'audit'
+                    ? 'bg-blue-600 text-white shadow-md'
+                    : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400" />
+                <span>Audit & Health</span>
+              </button>
+            )}
 
-            <button
-              onClick={() => setCurrentView('settings')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                currentView === 'settings'
-                  ? 'bg-blue-600 text-white shadow-md'
-                  : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Settings className="w-4 h-4 shrink-0" />
-              <span>Settings</span>
-            </button>
+            {showSettings && (
+              <button
+                onClick={() => setCurrentView('settings')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                  currentView === 'settings'
+                    ? 'bg-blue-600 text-white shadow-md'
+                    : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Settings className="w-4 h-4 shrink-0" />
+                <span>Settings</span>
+              </button>
+            )}
           </>
         )}
       </nav>

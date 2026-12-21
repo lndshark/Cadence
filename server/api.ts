@@ -23,8 +23,55 @@ import {
   generateNaturalLanguageReport,
   isNaturalLanguageReportingAvailable,
 } from './nlReport';
+import {
+  AdminRole,
+  AuthenticatedActor,
+  normalizeAdminRoles,
+  validateIncomingRoles,
+  signAuthToken,
+  setSessionCookie,
+  clearSessionCookie,
+  resolveActorFromRequest,
+  actorHasAnyRole,
+  countFullAdmins,
+  resolveRoutePolicy,
+} from './auth';
 
 const router = Router();
+
+// Centralized server-side authentication & granular RBAC guard
+router.use(async (req: Request, res: Response, next) => {
+  try {
+    const policy = resolveRoutePolicy(req.method, req.path);
+    const db = await getDb();
+    const actor = resolveActorFromRequest(req, db);
+    res.locals.actor = actor;
+
+    if (policy.mode === 'public') {
+      return next();
+    }
+
+    if (!actor) {
+      return res.status(401).json({
+        status: 'error',
+        message: 'Authentication required. Please sign in again.',
+      });
+    }
+
+    if (policy.mode === 'roles' && policy.roles && policy.roles.length > 0) {
+      if (!actorHasAnyRole(actor, policy.roles)) {
+        return res.status(403).json({
+          status: 'error',
+          message: `Access denied: ${policy.label || 'Administrator'} permissions are required for this action.`,
+        });
+      }
+    }
+
+    return next();
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
 
 // Eagerly initialize database & default admin if no database file exists yet
 getDb().catch(err => console.error('Failed to initialize SQLite database on startup:', err));
@@ -202,20 +249,31 @@ router.post('/auth/login', async (req: Request, res: Response) => {
 
     // Never return the password_hash to the client!
     const { password_hash, ...safeUser } = user;
+    const adminRoles = normalizeAdminRoles(safeUser.admin_roles, safeUser.is_admin);
+    const authToken = signAuthToken(safeUser.id);
+    setSessionCookie(res, authToken);
+
     addAuditLog(db, 'USER_LOGIN', safeUser.name, safeUser.id, `User logged in from IP ${req.ip || 'unknown'}`);
     persistDb();
 
     return res.json({
       status: 'success',
+      authToken,
       user: {
         ...safeUser,
-        isAdmin: !!safeUser.is_admin,
+        isAdmin: adminRoles.length > 0,
+        adminRoles,
         requiresPasswordChange: !!safeUser.requires_password_change
       }
     });
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: err.message });
   }
+});
+
+router.post('/auth/logout', (_req: Request, res: Response) => {
+  clearSessionCookie(res);
+  return res.json({ status: 'success' });
 });
 
 router.post('/auth/change-password', async (req: Request, res: Response) => {
@@ -226,6 +284,24 @@ router.post('/auth/change-password', async (req: Request, res: Response) => {
     }
 
     const db = await getDb();
+    const targetUser = queryOne(db, 'SELECT * FROM users WHERE id = ?', [userId]);
+    if (!targetUser) {
+      return res.status(404).json({ status: 'error', message: 'User not found' });
+    }
+
+    // Require either a valid session for this user (or Full Admin), or a forced first-login password change
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const isSelf = actor?.id === userId;
+    const isFull = actorHasAnyRole(actor, ['full']);
+    const isForcedChange = Boolean(targetUser.requires_password_change);
+
+    if (!isSelf && !isFull && !isForcedChange) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Access denied: You are not authorized to change this password.',
+      });
+    }
+
     const salt = bcrypt.genSaltSync(10);
     const hash = bcrypt.hashSync(newPassword.trim(), salt);
 
@@ -234,10 +310,19 @@ router.post('/auth/change-password', async (req: Request, res: Response) => {
       [hash, userId]
     );
 
-    addAuditLog(db, 'PASSWORD_CHANGE', 'User', userId, 'Password updated');
+    const authToken = signAuthToken(userId);
+    if (!actor || isSelf) {
+      setSessionCookie(res, authToken);
+    }
+
+    addAuditLog(db, 'PASSWORD_CHANGE', actor?.name || targetUser.name || 'User', actor?.id || userId, 'Password updated');
     persistDb();
 
-    return res.json({ status: 'success', message: 'Password updated successfully' });
+    return res.json({
+      status: 'success',
+      authToken: !actor || isSelf ? authToken : undefined,
+      message: 'Password updated successfully'
+    });
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: err.message });
   }
@@ -392,6 +477,7 @@ router.get('/data', async (_req: Request, res: Response) => {
         u.email, 
         u.phone_number as phoneNumber,
         u.is_admin as isAdmin, 
+        u.admin_roles as adminRoles,
         u.requires_password_change as requiresPasswordChange,
         u.created_at as createdAt,
         u.last_emailed as lastEmailed,
@@ -504,14 +590,18 @@ router.get('/data', async (_req: Request, res: Response) => {
       });
     }
 
-    const users = userRows.map(u => ({
-      ...u,
-      isAdmin: Boolean(u.isAdmin),
-      requiresPasswordChange: Boolean(u.requiresPasswordChange),
-      needsReview: Boolean(u.needsReview),
-      students: studentsByUser[u.id] || [],
-      notes: notesByUser[u.id] || []
-    }));
+    const users = userRows.map(u => {
+      const normalizedRoles = normalizeAdminRoles(u.adminRoles, u.isAdmin);
+      return {
+        ...u,
+        isAdmin: normalizedRoles.length > 0,
+        adminRoles: normalizedRoles,
+        requiresPasswordChange: Boolean(u.requiresPasswordChange),
+        needsReview: Boolean(u.needsReview),
+        students: studentsByUser[u.id] || [],
+        notes: notesByUser[u.id] || []
+      };
+    });
 
     // 3. Fetch all transactions
     const transactions = queryAll(db, `
@@ -1643,9 +1733,38 @@ router.post('/seniors/batch-write-off', async (req: Request, res: Response) => {
 
 router.post('/users', async (req: Request, res: Response) => {
   try {
-    const { name, email, phoneNumber, students, isAdmin, initialPassword, requiresPasswordChange } = req.body;
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const { name, email, phoneNumber, students, isAdmin, adminRoles, initialPassword, requiresPasswordChange } = req.body;
     if (!name || !name.trim()) {
       return res.status(400).json({ status: 'error', message: 'Account name is required' });
+    }
+
+    let resolvedRoles: AdminRole[] = [];
+    if (adminRoles !== undefined) {
+      const validation = validateIncomingRoles(adminRoles);
+      if (!validation.valid) {
+        return res.status(400).json({ status: 'error', message: validation.error });
+      }
+      resolvedRoles = validation.roles;
+    } else if (isAdmin) {
+      resolvedRoles = ['full'];
+    }
+
+    // Creating any admin account requires Full Admin; creating a regular family account requires Financial Admin or Full Admin
+    if (resolvedRoles.length > 0) {
+      if (!actorHasAnyRole(actor, ['full'])) {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Access denied: Only a Full Admin can create administrator accounts or assign admin roles.',
+        });
+      }
+    } else {
+      if (!actorHasAnyRole(actor, ['financial'])) {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Access denied: Financial Admin or Full Admin permissions are required to create accounts.',
+        });
+      }
     }
 
     const cleanEmail = email && typeof email === 'string' && email.trim() ? email.trim() : null;
@@ -1677,13 +1796,15 @@ router.post('/users', async (req: Request, res: Response) => {
 
     const userId = `user_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const now = new Date().toISOString();
+    const isAdminFlag = resolvedRoles.length > 0 ? 1 : 0;
+    const rolesJson = JSON.stringify(resolvedRoles);
 
     db.run('BEGIN TRANSACTION;');
     try {
       db.run(
-        `INSERT INTO users (id, name, email, phone_number, password_hash, is_admin, requires_password_change, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [userId, name.trim(), cleanEmail, phoneNumber || null, hash, isAdmin ? 1 : 0, mustChange, now]
+        `INSERT INTO users (id, name, email, phone_number, password_hash, is_admin, admin_roles, requires_password_change, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [userId, name.trim(), cleanEmail, phoneNumber || null, hash, isAdminFlag, rolesJson, mustChange, now]
       );
 
       const schoolYearStartSetting = queryOne(db, "SELECT value FROM settings WHERE key = 'schoolYearStart'");
@@ -1712,11 +1833,18 @@ router.post('/users', async (req: Request, res: Response) => {
         }
       }
 
-      addAuditLog(db, 'CREATE_USER', 'Admin', null, `Created user ${name.trim()} (${cleanEmail || 'no email - login inactive'})`);
+      const roleSummary = resolvedRoles.length > 0 ? ` [Roles: ${resolvedRoles.join(', ')}]` : '';
+      addAuditLog(
+        db,
+        'CREATE_USER',
+        actor?.name || 'Admin',
+        actor?.id || null,
+        `Created user ${name.trim()} (${cleanEmail || 'no email - login inactive'})${roleSummary}`
+      );
       db.run('COMMIT;');
       persistDb();
 
-      return res.json({ status: 'success', userId, tempPassword });
+      return res.json({ status: 'success', userId, tempPassword, adminRoles: resolvedRoles });
     } catch (innerErr: any) {
       db.run('ROLLBACK;');
       throw innerErr;
@@ -1726,10 +1854,25 @@ router.post('/users', async (req: Request, res: Response) => {
   }
 });
 
-router.put('/users/:id', async (req: Request, res: Response) => {
+router.put('/users/:id/roles', async (req: Request, res: Response) => {
   try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actorHasAnyRole(actor, ['full'])) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Access denied: Only a Full Admin can assign or unassign administrator roles.',
+      });
+    }
+
     const { id } = req.params;
-    const { name, email, phoneNumber, students, isAdmin, newPassword } = req.body;
+    if (id === 'system_master_account') {
+      return res.status(400).json({ status: 'error', message: 'Cannot assign roles to the system master account.' });
+    }
+
+    const validation = validateIncomingRoles(req.body?.adminRoles);
+    if (!validation.valid) {
+      return res.status(400).json({ status: 'error', message: validation.error });
+    }
 
     const db = await getDb();
     const existing = queryOne(db, 'SELECT * FROM users WHERE id = ?', [id]);
@@ -1737,11 +1880,121 @@ router.put('/users/:id', async (req: Request, res: Response) => {
       return res.status(404).json({ status: 'error', message: 'User not found' });
     }
 
-    // Safety: Protect the only admin from losing admin status
-    if (existing.is_admin && isAdmin === false) {
-      const admins = queryAll(db, "SELECT id FROM users WHERE is_admin = 1 AND id != 'system_master_account'");
-      if (admins.length <= 1) {
-        return res.status(400).json({ status: 'error', message: 'Action denied: Cannot remove admin privileges from the only administrator.' });
+    const existingRoles = normalizeAdminRoles(existing.admin_roles, existing.is_admin);
+    const nextRoles = validation.roles;
+
+    // Safety: Never allow removing the last remaining Full Admin
+    if (existingRoles.includes('full') && !nextRoles.includes('full')) {
+      const otherFullAdmins = countFullAdmins(db, id);
+      if (otherFullAdmins < 1) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Action denied: At least one Full Admin must remain in the system.',
+        });
+      }
+    }
+
+    const nextIsAdmin = nextRoles.length > 0 ? 1 : 0;
+    db.run(
+      'UPDATE users SET admin_roles = ?, is_admin = ? WHERE id = ?',
+      [JSON.stringify(nextRoles), nextIsAdmin, id]
+    );
+
+    const prevDesc = existingRoles.length > 0 ? existingRoles.join(', ') : 'standard';
+    const nextDesc = nextRoles.length > 0 ? nextRoles.join(', ') : 'standard';
+    addAuditLog(
+      db,
+      'UPDATE_USER_ROLES',
+      actor?.name || 'Full Admin',
+      actor?.id || null,
+      `Updated roles for ${existing.name} (${existing.email || id}): [${prevDesc}] → [${nextDesc}]`
+    );
+    persistDb();
+
+    return res.json({
+      status: 'success',
+      userId: id,
+      isAdmin: nextRoles.length > 0,
+      adminRoles: nextRoles,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.put('/users/:id', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const { id } = req.params;
+    const { name, email, phoneNumber, students, isAdmin, adminRoles, newPassword } = req.body;
+
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ status: 'error', message: 'Account name is required' });
+    }
+
+    const db = await getDb();
+    const existing = queryOne(db, 'SELECT * FROM users WHERE id = ?', [id]);
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'User not found' });
+    }
+
+    const existingRoles = normalizeAdminRoles(existing.admin_roles, existing.is_admin);
+    let nextRoles: AdminRole[] = existingRoles;
+    let roleChangeRequested = false;
+
+    if (adminRoles !== undefined) {
+      const validation = validateIncomingRoles(adminRoles);
+      if (!validation.valid) {
+        return res.status(400).json({ status: 'error', message: validation.error });
+      }
+      nextRoles = validation.roles;
+      roleChangeRequested = JSON.stringify(nextRoles) !== JSON.stringify(existingRoles);
+    } else if (isAdmin !== undefined) {
+      const requestedBool = Boolean(isAdmin);
+      const currentBool = existingRoles.length > 0;
+      if (requestedBool !== currentBool) {
+        roleChangeRequested = true;
+        nextRoles = requestedBool ? ['full'] : [];
+      }
+    }
+
+    const isSelf = actor?.id === id;
+
+    // Authorization matrix for PUT /users/:id:
+    // - Changing admin roles or editing another admin account requires Full Admin.
+    // - Self-profile update (without changing roles) is allowed for the authenticated user.
+    // - Editing a non-admin family account requires Financial Admin or Full Admin.
+    if (roleChangeRequested) {
+      if (!actorHasAnyRole(actor, ['full'])) {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Access denied: Only a Full Admin can assign or modify administrator roles.',
+        });
+      }
+    } else if (!isSelf) {
+      if (existingRoles.length > 0) {
+        if (!actorHasAnyRole(actor, ['full'])) {
+          return res.status(403).json({
+            status: 'error',
+            message: 'Access denied: Only a Full Admin can modify administrator accounts.',
+          });
+        }
+      } else if (!actorHasAnyRole(actor, ['financial'])) {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Access denied: Financial Admin or Full Admin permissions are required to edit accounts.',
+        });
+      }
+    }
+
+    // Safety: Protect the last remaining Full Admin from losing Full Admin status
+    if (existingRoles.includes('full') && !nextRoles.includes('full')) {
+      const otherFullAdmins = countFullAdmins(db, id);
+      if (otherFullAdmins < 1) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Action denied: At least one Full Admin must remain in the system.',
+        });
       }
     }
 
@@ -1790,6 +2043,7 @@ router.put('/users/:id', async (req: Request, res: Response) => {
           email = ?, 
           phone_number = ?, 
           is_admin = ?, 
+          admin_roles = ?,
           password_hash = ?, 
           requires_password_change = ?
          WHERE id = ?`,
@@ -1797,7 +2051,8 @@ router.put('/users/:id', async (req: Request, res: Response) => {
           name.trim(),
           cleanEmail,
           phoneNumber || null,
-          isAdmin !== undefined ? (isAdmin ? 1 : 0) : existing.is_admin,
+          nextRoles.length > 0 ? 1 : 0,
+          JSON.stringify(nextRoles),
           hash,
           requiresChange,
           id
@@ -1856,16 +2111,25 @@ router.put('/users/:id', async (req: Request, res: Response) => {
             db,
             removedStudentIds,
             `Automatically checked in because student was removed from account ${name.trim()}`,
-            'Admin'
+            actor?.name || 'Admin'
           );
         }
       }
 
-      addAuditLog(db, 'UPDATE_USER', 'Admin', null, `Updated user ${name} (${id})`);
+      const roleDetail = roleChangeRequested
+        ? ` [Roles: ${nextRoles.length > 0 ? nextRoles.join(', ') : 'standard'}]`
+        : '';
+      addAuditLog(
+        db,
+        roleChangeRequested ? 'UPDATE_USER_ROLES' : 'UPDATE_USER',
+        actor?.name || 'Admin',
+        actor?.id || null,
+        `Updated user ${name.trim()} (${id})${roleDetail}`
+      );
       db.run('COMMIT;');
       persistDb();
 
-      return res.json({ status: 'success' });
+      return res.json({ status: 'success', adminRoles: nextRoles });
     } catch (innerErr: any) {
       db.run('ROLLBACK;');
       throw innerErr;
@@ -1877,18 +2141,40 @@ router.put('/users/:id', async (req: Request, res: Response) => {
 
 router.delete('/users/:id', async (req: Request, res: Response) => {
   try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
     const { id } = req.params;
+    if (actor?.id === id) {
+      return res.status(400).json({ status: 'error', message: 'Action denied: You cannot delete your own account.' });
+    }
+
     const db = await getDb();
     const existing = queryOne(db, 'SELECT * FROM users WHERE id = ?', [id]);
     if (!existing) {
       return res.status(404).json({ status: 'error', message: 'User not found' });
     }
 
-    if (existing.is_admin) {
-      const admins = queryAll(db, "SELECT id FROM users WHERE is_admin = 1 AND id != 'system_master_account'");
-      if (admins.length <= 1) {
-        return res.status(400).json({ status: 'error', message: 'Action denied: At least one administrator must remain in the system.' });
+    const existingRoles = normalizeAdminRoles(existing.admin_roles, existing.is_admin);
+    if (existingRoles.length > 0) {
+      if (!actorHasAnyRole(actor, ['full'])) {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Access denied: Only a Full Admin can delete administrator accounts.',
+        });
       }
+      if (existingRoles.includes('full')) {
+        const otherFullAdmins = countFullAdmins(db, id);
+        if (otherFullAdmins < 1) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Action denied: At least one Full Admin must remain in the system.',
+          });
+        }
+      }
+    } else if (!actorHasAnyRole(actor, ['financial'])) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Access denied: Financial Admin or Full Admin permissions are required to delete accounts.',
+      });
     }
 
     db.run('BEGIN TRANSACTION;');
@@ -1907,7 +2193,7 @@ router.delete('/users/:id', async (req: Request, res: Response) => {
 
       // Release any assets checked out to this user or their students
       const userStudentIds = queryAll(db, 'SELECT id FROM students WHERE user_id = ?', [id]).map(r => String(r.id));
-      releaseAssetsForStudentIds(db, userStudentIds, `Automatically checked in because account ${existing.name} was deleted`, 'Admin');
+      releaseAssetsForStudentIds(db, userStudentIds, `Automatically checked in because account ${existing.name} was deleted`, actor?.name || 'Admin');
       const remainingUserAssets = queryAll(db, "SELECT id, asset_tag, location, condition FROM assets WHERE checked_out_user_id = ? AND status = 'checked_out'", [id]);
       const releaseNow = new Date().toISOString();
       for (const a of remainingUserAssets) {
@@ -1919,11 +2205,12 @@ router.delete('/users/:id', async (req: Request, res: Response) => {
         );
         db.run(
           `INSERT INTO asset_history (id, asset_id, action, student_id, student_name, user_id, actor_name, notes, condition, location, timestamp)
-           VALUES (?, ?, 'checked_in', NULL, NULL, ?, 'Admin', ?, ?, ?, ?)`,
+           VALUES (?, ?, 'checked_in', NULL, NULL, ?, ?, ?, ?, ?, ?)`,
           [
             `ah_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
             a.id,
             id,
+            actor?.name || 'Admin',
             `Automatically checked in because account ${existing.name} was deleted`,
             a.condition || null,
             a.location || null,
@@ -1938,7 +2225,13 @@ router.delete('/users/:id', async (req: Request, res: Response) => {
       db.run('DELETE FROM user_notes WHERE user_id = ?', [id]);
       db.run('DELETE FROM users WHERE id = ?', [id]);
 
-      addAuditLog(db, 'DELETE_USER', 'Admin', null, `Deleted user ${existing.name} (${existing.email}) - preserved master account revenue`);
+      addAuditLog(
+        db,
+        'DELETE_USER',
+        actor?.name || 'Admin',
+        actor?.id || null,
+        `Deleted user ${existing.name} (${existing.email || id}) - preserved master account revenue`
+      );
       db.run('COMMIT;');
       persistDb();
 
@@ -2453,7 +2746,34 @@ router.post('/email-queue/cancel', async (_req: Request, res: Response) => {
 
 router.post('/settings', async (req: Request, res: Response) => {
   try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
     const newSettings = req.body;
+    if (!newSettings || typeof newSettings !== 'object' || Array.isArray(newSettings)) {
+      return res.status(400).json({ status: 'error', message: 'Invalid settings payload' });
+    }
+
+    // Scoped permissions for non-Full Admins:
+    // - Asset Admin may update ONLY assetReminderSubject and assetReminderTemplate
+    // - Financial Admin may update ONLY reminderTemplate
+    if (!actorHasAnyRole(actor, ['full'])) {
+      const allowedKeys = new Set<string>();
+      if (actorHasAnyRole(actor, ['asset'])) {
+        allowedKeys.add('assetReminderSubject');
+        allowedKeys.add('assetReminderTemplate');
+      }
+      if (actorHasAnyRole(actor, ['financial'])) {
+        allowedKeys.add('reminderTemplate');
+      }
+      const keys = Object.keys(newSettings);
+      const unauthorizedKey = keys.find(k => !allowedKeys.has(k));
+      if (keys.length === 0 || unauthorizedKey) {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Access denied: Full Admin privileges are required to modify system settings.',
+        });
+      }
+    }
+
     const db = await getDb();
 
     db.run('BEGIN TRANSACTION;');
@@ -2474,7 +2794,13 @@ router.post('/settings', async (req: Request, res: Response) => {
         db.run("UPDATE users SET name = ? WHERE id = 'system_master_account'", [String(newSettings.masterAccountName).trim()]);
       }
 
-      addAuditLog(db, 'UPDATE_SETTINGS', 'Admin', null, 'System settings updated');
+      addAuditLog(
+        db,
+        'UPDATE_SETTINGS',
+        actor?.name || 'Admin',
+        actor?.id || null,
+        `Settings updated (${Object.keys(newSettings).join(', ')})`
+      );
       db.run('COMMIT;');
       persistDb();
 
@@ -2578,6 +2904,7 @@ router.post('/payments/square/test-connection', async (req: Request, res: Respon
 
 router.post('/payments/square/process', async (req: Request, res: Response) => {
   try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
     const {
       userId,
       studentId,
@@ -2588,6 +2915,13 @@ router.post('/payments/square/process', async (req: Request, res: Response) => {
       buyerEmail,
       buyerName,
     } = req.body;
+
+    if (!actor || (actor.id !== userId && !actorHasAnyRole(actor, ['financial']))) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Access denied: You can only submit payments for your own account.',
+      });
+    }
 
     // Strict validation: studentId must be provided, non-empty, and cannot be a generic placeholder
     if (!studentId || typeof studentId !== 'string' || !studentId.trim() || studentId === 'unknown' || studentId === 'null' || studentId === 'undefined') {
