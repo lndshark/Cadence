@@ -267,7 +267,7 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
       background-color: #f8fafd !important;
     }
 
-    /* Google Material Navigation Drawer */
+    /* Google Material Navigation Drawer & Mobile Bar */
     [data-theme-style="google"] aside.bg-slate-900 {
       background-color: #f8fafd !important;
       border-right: 1px solid #e0e2ec !important;
@@ -275,9 +275,28 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
       box-shadow: none !important;
     }
 
+    [data-theme-style="google"] header.mobile-nav-bar {
+      background-color: #f8fafd !important;
+      border-bottom: 1px solid #e0e2ec !important;
+      color: #1f1f1f !important;
+    }
+
+    [data-theme-style="google"] header.mobile-nav-bar button {
+      color: #444746 !important;
+    }
+
+    [data-theme-style="google"] header.mobile-nav-bar button:hover {
+      background-color: #eaeff8 !important;
+      color: #1f1f1f !important;
+    }
+
     [data-theme-style="google"] aside .border-b.border-slate-800,
     [data-theme-style="google"] aside .border-t.border-slate-800 {
       border-color: #e0e2ec !important;
+    }
+
+    [data-theme-style="google"] aside .bg-slate-800 {
+      background-color: #e0e2ec !important;
     }
 
     [data-theme-style="google"] aside .text-white {
@@ -290,6 +309,11 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
     }
 
     [data-theme-style="google"] aside .text-slate-300 {
+      color: #1f1f1f !important;
+    }
+
+    [data-theme-style="google"] aside button:hover:not(.bg-blue-600) {
+      background-color: #eaeff8 !important;
       color: #1f1f1f !important;
     }
 
@@ -679,7 +703,7 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
       background-color: #f5f5f7 !important;
     }
 
-    /* macOS Translucent Frosted Sidebar */
+    /* macOS Translucent Frosted Sidebar & Mobile Bar */
     [data-theme-style="apple"] aside.bg-slate-900 {
       background: rgba(246, 246, 248, 0.94) !important;
       backdrop-filter: blur(28px) saturate(190%) !important;
@@ -688,9 +712,30 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
       color: #1d1d1f !important;
     }
 
+    [data-theme-style="apple"] header.mobile-nav-bar {
+      background: rgba(246, 246, 248, 0.9) !important;
+      backdrop-filter: blur(24px) saturate(180%) !important;
+      -webkit-backdrop-filter: blur(24px) saturate(180%) !important;
+      border-bottom: 1px solid rgba(0, 0, 0, 0.08) !important;
+      color: #1d1d1f !important;
+    }
+
+    [data-theme-style="apple"] header.mobile-nav-bar button {
+      color: #333336 !important;
+    }
+
+    [data-theme-style="apple"] header.mobile-nav-bar button:hover {
+      background-color: rgba(0, 0, 0, 0.06) !important;
+      color: #1d1d1f !important;
+    }
+
     [data-theme-style="apple"] aside .border-b.border-slate-800,
     [data-theme-style="apple"] aside .border-t.border-slate-800 {
       border-color: rgba(0, 0, 0, 0.06) !important;
+    }
+
+    [data-theme-style="apple"] aside .bg-slate-800 {
+      background-color: rgba(0, 0, 0, 0.08) !important;
     }
 
     [data-theme-style="apple"] aside .text-white {
@@ -703,6 +748,11 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
     }
 
     [data-theme-style="apple"] aside .text-slate-300 {
+      color: #1d1d1f !important;
+    }
+
+    [data-theme-style="apple"] aside button:hover:not(.bg-blue-600) {
+      background-color: rgba(0, 0, 0, 0.05) !important;
       color: #1d1d1f !important;
     }
 

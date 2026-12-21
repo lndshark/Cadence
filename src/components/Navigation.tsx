@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   BarChart,
   PieChart,
@@ -16,6 +16,10 @@ import {
   Calendar as CalendarIcon,
   Package,
   Music,
+  Menu,
+  X,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -28,12 +32,51 @@ import {
   getPrimaryRoleLabel,
 } from '../utils/permissions';
 
+const SIDEBAR_STORAGE_KEY = 'ledger_sidebar_collapsed_v1';
+
 interface NavigationProps {
   currentView: string;
   setCurrentView: (view: string) => void;
   activeUser: User;
   siteSettings: SiteSettings;
   onLogout: () => void;
+}
+
+interface NavItemDef {
+  id: string;
+  label: string;
+  icon: React.ReactNode;
+}
+
+function getMobileViewTitle(view: string, siteSettings: SiteSettings): string {
+  switch (view) {
+    case 'admin':
+      return 'Dashboard';
+    case 'masterDashboard':
+      return siteSettings.masterAccountName?.trim() || 'Master Ledger';
+    case 'user':
+      return 'My Account';
+    case 'calendar':
+      return siteSettings.calendarName?.trim() || 'Calendar';
+    case 'musicLibrary':
+      return 'Music Library';
+    case 'ledger':
+      return 'Student Ledger';
+    case 'directory':
+      return 'Student Directory';
+    case 'assets':
+      return 'Asset Management';
+    case 'reports':
+      return 'Reports';
+    case 'adminFunctions':
+      return 'Admin Tools';
+    case 'audit':
+      return 'Audit & Health';
+    case 'settings':
+      return 'Settings';
+    default:
+      return '';
+  }
 }
 
 export const Navigation: React.FC<NavigationProps> = ({
@@ -43,6 +86,54 @@ export const Navigation: React.FC<NavigationProps> = ({
   siteSettings,
   onLogout,
 }) => {
+  const [isMobileOpen, setIsMobileOpen] = useState(false);
+  const [isDesktopCollapsed, setIsDesktopCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  // Persist desktop collapsed preference
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, isDesktopCollapsed ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [isDesktopCollapsed]);
+
+  // Close mobile drawer on Escape key and lock background scroll while open
+  useEffect(() => {
+    if (!isMobileOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsMobileOpen(false);
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isMobileOpen]);
+
+  // Auto-close mobile drawer if viewport expands past md breakpoint
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 768px)');
+    const handleChange = (e: MediaQueryListEvent) => {
+      if (e.matches) setIsMobileOpen(false);
+    };
+    mq.addEventListener('change', handleChange);
+    return () => mq.removeEventListener('change', handleChange);
+  }, []);
+
+  const handleSelectView = (view: string) => {
+    setCurrentView(view);
+    setIsMobileOpen(false);
+  };
+
   const showFinancial = canManageFinances(activeUser);
   const showAssets = canManageAssets(activeUser) && siteSettings.assetManagementEnabled !== false;
   const showMusicLibrary =
@@ -52,269 +143,356 @@ export const Navigation: React.FC<NavigationProps> = ({
   const isAnyAdmin = hasAnyAdminRole(activeUser);
   const roleLabel = getPrimaryRoleLabel(activeUser);
   const showManagementHeader = showFinancial || showAssets || showSettings;
+  const mobilePageTitle = getMobileViewTitle(currentView, siteSettings);
+
+  const primaryItems: NavItemDef[] = [];
+  if (showFinancial) {
+    primaryItems.push({
+      id: 'admin',
+      label: 'Dashboard',
+      icon: <BarChart className="w-4 h-4 shrink-0" />,
+    });
+  }
+  if (siteSettings.masterAccountEnabled && showFinancial) {
+    primaryItems.push({
+      id: 'masterDashboard',
+      label: siteSettings.masterAccountName || 'Master Ledger',
+      icon: <PieChart className="w-4 h-4 shrink-0" />,
+    });
+  }
+  primaryItems.push({
+    id: 'user',
+    label: 'My Account',
+    icon: <UserIcon className="w-4 h-4 shrink-0" />,
+  });
+  if (Boolean(siteSettings.calendarFeedUrl && siteSettings.calendarFeedUrl.trim())) {
+    primaryItems.push({
+      id: 'calendar',
+      label: siteSettings.calendarName?.trim() || 'Calendar',
+      icon: <CalendarIcon className="w-4 h-4 shrink-0 text-amber-400" />,
+    });
+  }
+  if (showMusicLibrary) {
+    primaryItems.push({
+      id: 'musicLibrary',
+      label: 'Music Library',
+      icon: <Music className="w-4 h-4 shrink-0 text-indigo-400" />,
+    });
+  }
+
+  const managementItems: NavItemDef[] = [];
+  if (showFinancial) {
+    managementItems.push({
+      id: 'ledger',
+      label: 'Student Ledger',
+      icon: <BookOpen className="w-4 h-4 shrink-0" />,
+    });
+    managementItems.push({
+      id: 'directory',
+      label: 'Student Directory',
+      icon: <Users className="w-4 h-4 shrink-0" />,
+    });
+  }
+  if (showAssets) {
+    managementItems.push({
+      id: 'assets',
+      label: 'Asset Management',
+      icon: <Package className="w-4 h-4 shrink-0 text-indigo-400" />,
+    });
+  }
+  if (showFinancial) {
+    managementItems.push({
+      id: 'reports',
+      label: 'Reports',
+      icon: <FileText className="w-4 h-4 shrink-0" />,
+    });
+    managementItems.push({
+      id: 'adminFunctions',
+      label: 'Admin Tools',
+      icon: <Wrench className="w-4 h-4 shrink-0" />,
+    });
+    managementItems.push({
+      id: 'audit',
+      label: 'Audit & Health',
+      icon: <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400" />,
+    });
+  }
+  if (showSettings) {
+    managementItems.push({
+      id: 'settings',
+      label: 'Settings',
+      icon: <Settings className="w-4 h-4 shrink-0" />,
+    });
+  }
+
+  const renderNavButton = (item: NavItemDef) => {
+    const isActive = currentView === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => handleSelectView(item.id)}
+        title={isDesktopCollapsed ? item.label : undefined}
+        aria-label={item.label}
+        aria-current={isActive ? 'page' : undefined}
+        className={`w-full flex items-center min-h-[44px] md:min-h-[40px] rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+          isDesktopCollapsed
+            ? 'gap-3 px-3.5 py-2.5 md:justify-center md:px-0'
+            : 'gap-3 px-3.5 py-2.5'
+        } ${
+          isActive
+            ? 'bg-blue-600 text-white shadow-md'
+            : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+        }`}
+      >
+        {item.icon}
+        <span className={`truncate whitespace-nowrap ${isDesktopCollapsed ? 'md:hidden' : ''}`}>
+          {item.label}
+        </span>
+      </button>
+    );
+  };
 
   return (
-    <aside className="w-full md:w-64 bg-slate-900 text-slate-300 flex flex-col shrink-0 md:sticky top-0 md:h-screen z-20 select-none">
-      <div className="p-5 border-b border-slate-800">
-        {/* Apple macOS Window Control Dots Indicator */}
-        <div className="apple-traffic-lights hidden items-center gap-1.5 mb-2.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-[#ff5f56] inline-block shadow-2xs"></span>
-          <span className="w-2.5 h-2.5 rounded-full bg-[#ffbd2e] inline-block shadow-2xs"></span>
-          <span className="w-2.5 h-2.5 rounded-full bg-[#27c93f] inline-block shadow-2xs"></span>
-        </div>
-
-        {/* Google Material 4-Color Accent Bar */}
-        <div className="google-brand-bar hidden h-1 w-16 rounded-full overflow-hidden mb-2.5 shadow-2xs">
-          <div className="flex h-full w-full">
-            <div className="w-1/4 bg-[#1a73e8]"></div>
-            <div className="w-1/4 bg-[#ea4335]"></div>
-            <div className="w-1/4 bg-[#fbbc04]"></div>
-            <div className="w-1/4 bg-[#34a853]"></div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3 text-white font-bold text-lg">
+    <>
+      {/* Mobile Compact Sticky Top Bar (< md) */}
+      <header className="mobile-nav-bar md:hidden sticky top-0 z-30 h-14 bg-slate-900 text-white border-b border-slate-800 px-2 flex items-center justify-between gap-3 shrink-0 select-none">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setIsMobileOpen(true)}
+            aria-label="Open navigation menu"
+            aria-expanded={isMobileOpen}
+            aria-controls="app-sidebar-nav"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
           <img
             src={siteSettings.logo || DEFAULT_LOGO_URL}
             alt="Logo"
             onError={handleLogoImageError}
-            className="w-9 h-9 rounded-xl object-cover bg-white shrink-0 shadow-md"
+            className="w-7 h-7 rounded-lg object-cover bg-white shrink-0"
           />
-        <div className="truncate">
-          <div
-            className="truncate text-base"
+          <span
+            className="font-bold text-sm truncate"
             style={{ fontFamily: siteSettings.titleFont || 'Inter' }}
           >
             {siteSettings.title || 'LedgerSystem'}
-          </div>
-          <div className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
-            {isAnyAdmin ? (
-              <span
-                className={`flex items-center gap-1 truncate ${
-                  isFullAdmin(activeUser)
-                    ? 'text-amber-400'
-                    : showFinancial && showAssets
-                    ? 'text-teal-400'
-                    : showFinancial
-                    ? 'text-emerald-400'
-                    : 'text-indigo-400'
-                }`}
-              >
-                {isFullAdmin(activeUser) ? (
-                  <Shield className="w-3 h-3 shrink-0" />
-                ) : showFinancial ? (
-                  <DollarSign className="w-3 h-3 shrink-0" />
-                ) : (
-                  <Package className="w-3 h-3 shrink-0" />
-                )}
-                <span className="truncate">{roleLabel}</span>
-              </span>
-            ) : (
-              <span className="text-blue-400">Student Account</span>
-            )}
-          </div>
+          </span>
         </div>
-      </div>
-    </div>
 
-      <nav className="p-3 flex-1 space-y-1.5 overflow-y-auto">
-        {showFinancial && (
-          <button
-            onClick={() => setCurrentView('admin')}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-              currentView === 'admin'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <BarChart className="w-4 h-4 shrink-0" />
-            <span>Dashboard</span>
-          </button>
+        {mobilePageTitle && (
+          <span className="text-xs font-medium text-slate-400 truncate max-w-[140px] pr-2 shrink-0">
+            {mobilePageTitle}
+          </span>
         )}
+      </header>
 
-        {siteSettings.masterAccountEnabled && showFinancial && (
-          <button
-            onClick={() => setCurrentView('masterDashboard')}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-              currentView === 'masterDashboard'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <PieChart className="w-4 h-4 shrink-0" />
-            <span className="truncate">{siteSettings.masterAccountName || 'Master Ledger'}</span>
-          </button>
-        )}
+      {/* Mobile Drawer Backdrop */}
+      {isMobileOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-40 bg-slate-950/55 backdrop-blur-[1px] transition-opacity"
+          onClick={() => setIsMobileOpen(false)}
+          aria-hidden="true"
+        />
+      )}
 
-        <button
-          onClick={() => setCurrentView('user')}
-          className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-            currentView === 'user'
-              ? 'bg-blue-600 text-white shadow-md'
-              : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+      {/* Collapsible Sidebar (Slide-over Drawer on Mobile, Collapsible Rail on Desktop) */}
+      <aside
+        id="app-sidebar-nav"
+        aria-label="Main navigation"
+        className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] bg-slate-900 text-slate-300 flex flex-col shrink-0 select-none transition-all duration-200 ease-out motion-reduce:transition-none md:sticky md:top-0 md:h-screen md:z-20 md:max-w-none md:translate-x-0 md:shadow-none ${
+          isMobileOpen
+            ? 'translate-x-0 shadow-2xl visible pointer-events-auto'
+            : '-translate-x-full invisible pointer-events-none md:visible md:pointer-events-auto'
+        } ${isDesktopCollapsed ? 'md:w-[74px]' : 'md:w-64'}`}
+      >
+        {/* Brand & Collapse Header */}
+        <div
+          className={`border-b border-slate-800 transition-all ${
+            isDesktopCollapsed ? 'p-4 md:px-3 md:py-4' : 'p-4 md:p-5'
           }`}
         >
-          <UserIcon className="w-4 h-4 shrink-0" />
-          <span>My Account</span>
-        </button>
+          {/* Apple macOS Window Control Dots Indicator */}
+          {!isDesktopCollapsed && (
+            <div className="apple-traffic-lights hidden items-center gap-1.5 mb-2.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-[#ff5f56] inline-block shadow-2xs"></span>
+              <span className="w-2.5 h-2.5 rounded-full bg-[#ffbd2e] inline-block shadow-2xs"></span>
+              <span className="w-2.5 h-2.5 rounded-full bg-[#27c93f] inline-block shadow-2xs"></span>
+            </div>
+          )}
 
-        {Boolean(siteSettings.calendarFeedUrl && siteSettings.calendarFeedUrl.trim()) && (
-          <button
-            onClick={() => setCurrentView('calendar')}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-              currentView === 'calendar'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+          {/* Google Material 4-Color Accent Bar */}
+          {!isDesktopCollapsed && (
+            <div className="google-brand-bar hidden h-1 w-16 rounded-full overflow-hidden mb-2.5 shadow-2xs">
+              <div className="flex h-full w-full">
+                <div className="w-1/4 bg-[#1a73e8]"></div>
+                <div className="w-1/4 bg-[#ea4335]"></div>
+                <div className="w-1/4 bg-[#fbbc04]"></div>
+                <div className="w-1/4 bg-[#34a853]"></div>
+              </div>
+            </div>
+          )}
+
+          <div
+            className={`flex items-center gap-2.5 ${
+              isDesktopCollapsed ? 'justify-between md:flex-col md:justify-center md:gap-2.5' : 'justify-between'
             }`}
           >
-            <CalendarIcon className="w-4 h-4 shrink-0 text-amber-400" />
-            <span className="truncate">{siteSettings.calendarName?.trim() || 'Calendar'}</span>
-          </button>
-        )}
-
-        {showMusicLibrary && (
-          <button
-            onClick={() => setCurrentView('musicLibrary')}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-              currentView === 'musicLibrary'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Music className="w-4 h-4 shrink-0 text-indigo-400" />
-            <span className="truncate">Music Library</span>
-          </button>
-        )}
-
-        {showManagementHeader && (
-          <>
-            <div className="pt-3 pb-1 px-3 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-              Management
+            <div
+              className={`flex items-center gap-3 text-white font-bold text-lg min-w-0 ${
+                isDesktopCollapsed ? 'md:justify-center' : ''
+              }`}
+            >
+              <img
+                src={siteSettings.logo || DEFAULT_LOGO_URL}
+                alt="Logo"
+                onError={handleLogoImageError}
+                title={isDesktopCollapsed ? siteSettings.title || 'LedgerSystem' : undefined}
+                className="w-9 h-9 rounded-xl object-cover bg-white shrink-0 shadow-md"
+              />
+              <div className={`truncate min-w-0 ${isDesktopCollapsed ? 'md:hidden' : ''}`}>
+                <div
+                  className="truncate text-base"
+                  style={{ fontFamily: siteSettings.titleFont || 'Inter' }}
+                >
+                  {siteSettings.title || 'LedgerSystem'}
+                </div>
+                <div className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
+                  {isAnyAdmin ? (
+                    <span
+                      className={`flex items-center gap-1 truncate ${
+                        isFullAdmin(activeUser)
+                          ? 'text-amber-400'
+                          : showFinancial && showAssets
+                          ? 'text-teal-400'
+                          : showFinancial
+                          ? 'text-emerald-400'
+                          : 'text-indigo-400'
+                      }`}
+                    >
+                      {isFullAdmin(activeUser) ? (
+                        <Shield className="w-3 h-3 shrink-0" />
+                      ) : showFinancial ? (
+                        <DollarSign className="w-3 h-3 shrink-0" />
+                      ) : (
+                        <Package className="w-3 h-3 shrink-0" />
+                      )}
+                      <span className="truncate">{roleLabel}</span>
+                    </span>
+                  ) : (
+                    <span className="text-blue-400">Student Account</span>
+                  )}
+                </div>
+              </div>
             </div>
 
-            {showFinancial && (
-              <button
-                onClick={() => setCurrentView('ledger')}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                  currentView === 'ledger'
-                    ? 'bg-blue-600 text-white shadow-md'
-                    : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <BookOpen className="w-4 h-4 shrink-0" />
-                <span>Student Ledger</span>
-              </button>
-            )}
+            {/* Mobile Close Drawer Button */}
+            <button
+              type="button"
+              onClick={() => setIsMobileOpen(false)}
+              aria-label="Close navigation menu"
+              className="md:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
 
-            {showFinancial && (
-              <button
-                onClick={() => setCurrentView('directory')}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                  currentView === 'directory'
-                    ? 'bg-blue-600 text-white shadow-md'
-                    : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Users className="w-4 h-4 shrink-0" />
-                <span>Student Directory</span>
-              </button>
-            )}
-
-            {showAssets && (
-              <button
-                onClick={() => setCurrentView('assets')}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                  currentView === 'assets'
-                    ? 'bg-blue-600 text-white shadow-md'
-                    : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Package className="w-4 h-4 shrink-0 text-indigo-400" />
-                <span>Asset Management</span>
-              </button>
-            )}
-
-            {showFinancial && (
-              <button
-                onClick={() => setCurrentView('reports')}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                  currentView === 'reports'
-                    ? 'bg-blue-600 text-white shadow-md'
-                    : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <FileText className="w-4 h-4 shrink-0" />
-                <span>Reports</span>
-              </button>
-            )}
-
-            {showFinancial && (
-              <button
-                onClick={() => setCurrentView('adminFunctions')}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                  currentView === 'adminFunctions'
-                    ? 'bg-blue-600 text-white shadow-md'
-                    : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Wrench className="w-4 h-4 shrink-0" />
-                <span>Admin Tools</span>
-              </button>
-            )}
-
-            {showFinancial && (
-              <button
-                onClick={() => setCurrentView('audit')}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                  currentView === 'audit'
-                    ? 'bg-blue-600 text-white shadow-md'
-                    : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400" />
-                <span>Audit & Health</span>
-              </button>
-            )}
-
-            {showSettings && (
-              <button
-                onClick={() => setCurrentView('settings')}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                  currentView === 'settings'
-                    ? 'bg-blue-600 text-white shadow-md'
-                    : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Settings className="w-4 h-4 shrink-0" />
-                <span>Settings</span>
-              </button>
-            )}
-          </>
-        )}
-      </nav>
-
-      <div className="p-3 border-t border-slate-800 space-y-2">
-        <a
-          href={`mailto:${siteSettings.treasurerEmail || 'treasurer@example.com'}`}
-          className="w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-200 text-xs transition-colors"
-        >
-          <HelpCircle className="w-4 h-4 shrink-0" />
-          <div className="text-left truncate">
-            <div className="font-semibold truncate">Treasurer Support</div>
-            <div className="text-[10px] text-slate-500 truncate">
-              {siteSettings.treasurerName}
-            </div>
+            {/* Desktop Collapse / Expand Toggle */}
+            <button
+              type="button"
+              onClick={() => setIsDesktopCollapsed(prev => !prev)}
+              aria-label={isDesktopCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-expanded={!isDesktopCollapsed}
+              title={isDesktopCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              className="hidden md:inline-flex w-8 h-8 items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+            >
+              {isDesktopCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
           </div>
-        </a>
+        </div>
 
-        <button
-          onClick={onLogout}
-          className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-rose-400 hover:bg-rose-950/40 hover:text-rose-300 text-xs font-semibold transition-colors"
-        >
-          <LogOut className="w-4 h-4 shrink-0" />
-          <span>Sign Out</span>
-        </button>
-      </div>
-    </aside>
+        {/* Navigation Links */}
+        <nav className="p-3 flex-1 space-y-1.5 overflow-y-auto">
+          {primaryItems.map(renderNavButton)}
+
+          {showManagementHeader && (
+            <>
+              <div
+                className={`pt-3 pb-1 ${
+                  isDesktopCollapsed ? 'md:px-1 md:pt-2.5 md:pb-1.5' : 'px-3'
+                }`}
+              >
+                <div
+                  className={`text-[11px] font-semibold text-slate-500 uppercase tracking-wider ${
+                    isDesktopCollapsed ? 'md:hidden' : ''
+                  }`}
+                >
+                  Management
+                </div>
+                {isDesktopCollapsed && (
+                  <div
+                    className="hidden md:block h-px bg-slate-800 mx-2"
+                    aria-hidden="true"
+                  />
+                )}
+              </div>
+
+              {managementItems.map(renderNavButton)}
+            </>
+          )}
+        </nav>
+
+        {/* Footer Actions */}
+        <div className="p-3 border-t border-slate-800 space-y-2">
+          <a
+            href={`mailto:${siteSettings.treasurerEmail || 'treasurer@example.com'}`}
+            title={
+              isDesktopCollapsed
+                ? `Treasurer Support (${siteSettings.treasurerName})`
+                : undefined
+            }
+            aria-label="Treasurer Support"
+            className={`w-full flex items-center min-h-[44px] md:min-h-[40px] rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-200 text-xs transition-colors ${
+              isDesktopCollapsed
+                ? 'gap-3 px-3.5 py-2 md:justify-center md:px-0'
+                : 'gap-3 px-3.5 py-2'
+            }`}
+          >
+            <HelpCircle className="w-4 h-4 shrink-0" />
+            <div className={`text-left truncate ${isDesktopCollapsed ? 'md:hidden' : ''}`}>
+              <div className="font-semibold truncate">Treasurer Support</div>
+              <div className="text-[10px] text-slate-500 truncate">
+                {siteSettings.treasurerName}
+              </div>
+            </div>
+          </a>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsMobileOpen(false);
+              onLogout();
+            }}
+            title={isDesktopCollapsed ? 'Sign Out' : undefined}
+            aria-label="Sign Out"
+            className={`w-full flex items-center min-h-[44px] md:min-h-[40px] rounded-xl text-rose-400 hover:bg-rose-950/40 hover:text-rose-300 text-xs font-semibold transition-colors cursor-pointer ${
+              isDesktopCollapsed
+                ? 'gap-3 px-3.5 py-2.5 md:justify-center md:px-0'
+                : 'gap-3 px-3.5 py-2.5'
+            }`}
+          >
+            <LogOut className="w-4 h-4 shrink-0" />
+            <span className={`whitespace-nowrap ${isDesktopCollapsed ? 'md:hidden' : ''}`}>
+              Sign Out
+            </span>
+          </button>
+        </div>
+      </aside>
+    </>
   );
 };
