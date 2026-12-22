@@ -236,6 +236,7 @@ export async function apiAssessFees(payload: {
   targetLevel?: string;
   targetCohort?: string;
   targetSection?: string;
+  cohortSchoolYear?: 'current' | 'next';
   studentIds?: string[];
   amount: number;
   description: string;

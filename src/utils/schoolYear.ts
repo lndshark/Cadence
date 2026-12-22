@@ -104,6 +104,57 @@ export function getStudentSchoolLevel(
   return 'High School';
 }
 
+export type CohortSchoolYearMode = 'current' | 'next';
+export type StudentCohortLevel = 'High School' | 'Middle School' | 'Graduated';
+
+/**
+ * Returns SchoolYearInfo shifted by a number of academic years (e.g. 0 = current, 1 = next).
+ */
+export function getOffsetSchoolYearInfo(
+  schoolYearStartStr: string = '08-01',
+  yearOffset: number = 0,
+  refDate: Date = new Date()
+): SchoolYearInfo {
+  const base = getSchoolYearInfo(schoolYearStartStr, refDate);
+  const startYear = base.startYear + yearOffset;
+  const endYear = base.endYear + yearOffset;
+  return {
+    startYear,
+    endYear,
+    seniorGradYear: String(endYear),
+    msTargetGradYear: String(endYear + 4),
+    schoolYearLabel: `${startYear}–${endYear}`,
+    isPastStartThisYear: base.isPastStartThisYear,
+  };
+}
+
+/**
+ * Determines a student's cohort level ('High School' | 'Middle School' | 'Graduated')
+ * for a specific academic year (identified by its endYear / seniorGradYear).
+ *
+ * - Graduated: gradYear < endYear
+ * - High School (Grades 9–12): endYear <= gradYear <= endYear + 3
+ * - Middle School (Grades 6–8): gradYear >= endYear + 4
+ */
+export function getStudentCohortLevelForSchoolYear(
+  graduationYear: number | string | undefined | null,
+  schoolYearEndYear: number
+): StudentCohortLevel {
+  if (graduationYear === undefined || graduationYear === null || String(graduationYear).trim() === '') {
+    return 'High School';
+  }
+  const yr = typeof graduationYear === 'number' ? graduationYear : parseInt(String(graduationYear).trim(), 10);
+  if (isNaN(yr)) return 'High School';
+
+  if (yr < schoolYearEndYear) {
+    return 'Graduated';
+  }
+  if (yr >= schoolYearEndYear + 4) {
+    return 'Middle School';
+  }
+  return 'High School';
+}
+
 export interface SchoolYearDateRange {
   startYear: number;
   endYear: number;

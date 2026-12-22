@@ -19,7 +19,11 @@ import {
 } from 'lucide-react';
 import { User, Student, SiteSettings, Transaction } from '../../types/ledger';
 import { formatCurrency } from '../../utils/formatters';
-import { getSchoolYearInfo, getStudentSchoolLevel } from '../../utils/schoolYear';
+import {
+  CohortSchoolYearMode,
+  getOffsetSchoolYearInfo,
+  getStudentCohortLevelForSchoolYear,
+} from '../../utils/schoolYear';
 import {
   formatFiscalYearLabel,
   getFiscalYearOptions,
@@ -44,6 +48,7 @@ interface AssessFeesModalProps {
     targetLevel: string;
     targetCohort: string;
     targetSection: string;
+    cohortSchoolYear: CohortSchoolYearMode;
     studentIds: string[];
     amount: number;
     description: string;
@@ -62,6 +67,7 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
   onClose,
   onSubmit,
 }) => {
+  const [cohortSchoolYear, setCohortSchoolYear] = useState<CohortSchoolYearMode>('current');
   const [targetLevel, setTargetLevel] = useState<string>('Both');
   const [targetCohort, setTargetCohort] = useState<string>('all');
   const [targetSection, setTargetSection] = useState<string>('all');
@@ -79,11 +85,7 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
   const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
 
-  // Assessment Date parsed into a Date object for academic year calculations
-  const assessmentDateObj = useMemo(() => {
-    const d = new Date(date);
-    return isNaN(d.getTime()) ? new Date() : d;
-  }, [date]);
+  const schoolYearStart = siteSettings?.schoolYearStart || '08-01';
 
   const fiscalYearStart = siteSettings?.fiscalYearStart || '07-01';
 
@@ -115,10 +117,17 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
 
   const isFyOverridden = selectedFiscalYear !== dateDefaultFy;
 
-  // School Year info evaluated as of the selected Assessment Date
-  const schoolYearInfo = useMemo(() => {
-    return getSchoolYearInfo(siteSettings?.schoolYearStart || '08-01', assessmentDateObj);
-  }, [siteSettings?.schoolYearStart, assessmentDateObj]);
+  // Current and Next School Year definitions anchored to today's academic calendar
+  const currentSchoolYearInfo = useMemo(
+    () => getOffsetSchoolYearInfo(schoolYearStart, 0),
+    [schoolYearStart]
+  );
+  const nextSchoolYearInfo = useMemo(
+    () => getOffsetSchoolYearInfo(schoolYearStart, 1),
+    [schoolYearStart]
+  );
+  const activeSchoolYearInfo =
+    cohortSchoolYear === 'next' ? nextSchoolYearInfo : currentSchoolYearInfo;
 
   // Flatten all enrolled students across accounts (excluding master account)
   const allStudents = useMemo<EnrichedStudent[]>(() => {
@@ -141,14 +150,38 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
     return list;
   }, [users]);
 
-  // Cohort options with student counts and friendly academic labels as of Assessment Date
+  // Helper to check whether a student matches the active School Level Scope & Cohort
+  const matchesLevelAndCohort = (
+    student: EnrichedStudent,
+    levelScope: string,
+    cohortFilter: string
+  ): boolean => {
+    const studentLevel = getStudentCohortLevelForSchoolYear(
+      student.graduationYear,
+      activeSchoolYearInfo.endYear
+    );
+    const matchesCohort =
+      cohortFilter === 'all' ||
+      String(student.graduationYear).trim() === String(cohortFilter).trim();
+    if (!matchesCohort) return false;
+
+    if (levelScope === 'High School') return studentLevel === 'High School';
+    if (levelScope === 'Middle School') return studentLevel === 'Middle School';
+
+    // 'Both' (All Levels): include active High School & Middle School students;
+    // exclude Graduated students unless their specific class year is explicitly chosen.
+    if (cohortFilter !== 'all') return true;
+    return studentLevel !== 'Graduated';
+  };
+
+  // Cohort options with student counts and friendly academic labels for the chosen school year
   const cohortOptions = useMemo(() => {
-    const seniorYear = parseInt(schoolYearInfo.seniorGradYear, 10);
+    const seniorYear = parseInt(activeSchoolYearInfo.seniorGradYear, 10);
     const cohortYearSet = new Set<string>();
 
-    // Add standard high school & middle school cohort years based on academic year at assessment date
+    // Add standard high school & middle school cohort years for the selected school year
     if (!isNaN(seniorYear)) {
-      for (let i = 0; i <= 4; i++) {
+      for (let i = 0; i <= 5; i++) {
         cohortYearSet.add(String(seniorYear + i));
       }
     }
@@ -167,14 +200,16 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
       let roleLabel = '';
       if (!isNaN(seniorYear)) {
         const diff = yrNum - seniorYear;
-        if (diff === 0) roleLabel = 'Seniors';
+        if (diff < 0) roleLabel = 'Graduated';
+        else if (diff === 0) roleLabel = 'Seniors';
         else if (diff === 1) roleLabel = 'Juniors';
         else if (diff === 2) roleLabel = 'Sophomores';
         else if (diff === 3) roleLabel = 'Freshmen';
         else if (diff === 4) roleLabel = '8th Grade / Middle School';
+        else if (diff === 5) roleLabel = '7th Grade / Middle School';
+        else if (diff === 6) roleLabel = '6th Grade / Middle School';
       }
 
-      // Count students in this cohort
       const count = allStudents.filter(s => String(s.graduationYear).trim() === yr).length;
       const label = roleLabel ? `Class of ${yr} (${roleLabel})` : `Class of ${yr}`;
 
@@ -184,17 +219,44 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
         count,
       };
     });
-  }, [allStudents, schoolYearInfo]);
+  }, [allStudents, activeSchoolYearInfo]);
 
-  // Available sections within the currently selected cohort and level (evaluated at Assessment Date)
-  const sectionOptions = useMemo(() => {
-    // Filter students by selected level and selected cohort at the Assessment Date
-    const cohortStudents = allStudents.filter(s => {
-      const studentLevel = getStudentSchoolLevel(s.graduationYear, assessmentDateObj, siteSettings?.schoolYearStart);
-      const matchesLevel = targetLevel === 'Both' || studentLevel === targetLevel;
-      const matchesCohort = targetCohort === 'all' || String(s.graduationYear).trim() === String(targetCohort).trim();
-      return matchesLevel && matchesCohort;
+  // Live counts per School Level Scope (within selected cohort) for instant feedback when toggling school year
+  const levelCounts = useMemo(() => {
+    let all = 0;
+    let highSchool = 0;
+    let middleSchool = 0;
+    let graduatedExcluded = 0;
+
+    allStudents.forEach(s => {
+      const matchesCohort =
+        targetCohort === 'all' ||
+        String(s.graduationYear).trim() === String(targetCohort).trim();
+      if (!matchesCohort) return;
+
+      const lvl = getStudentCohortLevelForSchoolYear(s.graduationYear, activeSchoolYearInfo.endYear);
+      if (lvl === 'High School') {
+        highSchool++;
+        all++;
+      } else if (lvl === 'Middle School') {
+        middleSchool++;
+        all++;
+      } else {
+        graduatedExcluded++;
+        if (targetCohort !== 'all') {
+          all++;
+        }
+      }
     });
+
+    return { all, highSchool, middleSchool, graduatedExcluded };
+  }, [allStudents, targetCohort, activeSchoolYearInfo.endYear]);
+
+  // Available sections within the currently selected cohort, level, and school year
+  const sectionOptions = useMemo(() => {
+    const cohortStudents = allStudents.filter(s =>
+      matchesLevelAndCohort(s, targetLevel, targetCohort)
+    );
 
     const sectionCounts: Record<string, number> = {};
     let unassignedCount = 0;
@@ -218,7 +280,7 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
       })),
       unassignedCount,
     };
-  }, [allStudents, targetLevel, targetCohort, assessmentDateObj, siteSettings?.schoolYearStart]);
+  }, [allStudents, targetLevel, targetCohort, activeSchoolYearInfo.endYear]);
 
   // If the selected section is no longer present in the updated cohort, reset to 'all'
   useEffect(() => {
@@ -232,23 +294,19 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
     }
   }, [sectionOptions, targetSection]);
 
-  // Compute matching students based on targetLevel, targetCohort, targetSection at Assessment Date
+  // Compute matching students based on cohortSchoolYear, targetLevel, targetCohort, and targetSection
   const matchingStudents = useMemo(() => {
     return allStudents.filter(s => {
-      const studentLevel = getStudentSchoolLevel(s.graduationYear, assessmentDateObj, siteSettings?.schoolYearStart);
-      const matchesLevel = targetLevel === 'Both' || studentLevel === targetLevel;
-      const matchesCohort = targetCohort === 'all' || String(s.graduationYear).trim() === String(targetCohort).trim();
-      let matchesSection = true;
+      if (!matchesLevelAndCohort(s, targetLevel, targetCohort)) return false;
       if (targetSection !== 'all') {
         if (targetSection === '__unassigned__') {
-          matchesSection = !s.section || !s.section.trim();
-        } else {
-          matchesSection = (s.section || '').trim().toLowerCase() === targetSection.trim().toLowerCase();
+          return !s.section || !s.section.trim();
         }
+        return (s.section || '').trim().toLowerCase() === targetSection.trim().toLowerCase();
       }
-      return matchesLevel && matchesCohort && matchesSection;
+      return true;
     });
-  }, [allStudents, targetLevel, targetCohort, targetSection, assessmentDateObj, siteSettings?.schoolYearStart]);
+  }, [allStudents, targetLevel, targetCohort, targetSection, activeSchoolYearInfo.endYear]);
 
   // Automatically select all matching students whenever cohort/section/level criteria change
   useEffect(() => {
@@ -321,6 +379,7 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
         targetLevel,
         targetCohort,
         targetSection,
+        cohortSchoolYear,
         studentIds: selectedStudentIds,
         amount: numAmount,
         description: description.trim() || 'Fee Assessment',
@@ -383,6 +442,53 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
               </span>
             </div>
 
+            {/* Cohort School Year Basis (Current vs Next School Year) */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                <span>Determine Cohorts By School Year</span>
+              </label>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                {[
+                  {
+                    id: 'current' as CohortSchoolYearMode,
+                    title: 'Current School Year',
+                    sublabel: currentSchoolYearInfo.schoolYearLabel,
+                  },
+                  {
+                    id: 'next' as CohortSchoolYearMode,
+                    title: 'Next School Year',
+                    sublabel: nextSchoolYearInfo.schoolYearLabel,
+                  },
+                ].map(opt => {
+                  const isActive = cohortSchoolYear === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setCohortSchoolYear(opt.id)}
+                      className={`py-2 px-3 rounded-xl font-semibold border text-left transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                        isActive
+                          ? 'bg-purple-600 text-white border-purple-600 shadow-2xs'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="truncate">{opt.title}</span>
+                      <span
+                        className={`text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 ${
+                          isActive
+                            ? 'bg-white/20 text-white'
+                            : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
+                        {opt.sublabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               {/* Target Cohort Dropdown */}
               <div>
@@ -396,7 +502,15 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none bg-white font-medium text-slate-800 focus:ring-2 focus:ring-purple-500 cursor-pointer shadow-2xs"
                 >
                   <option value="all">
-                    All Cohorts ({allStudents.length} total students)
+                    All Active Cohorts ({activeSchoolYearInfo.schoolYearLabel} —{' '}
+                    {allStudents.filter(
+                      s =>
+                        getStudentCohortLevelForSchoolYear(
+                          s.graduationYear,
+                          activeSchoolYearInfo.endYear
+                        ) !== 'Graduated'
+                    ).length}{' '}
+                    students)
                   </option>
                   {cohortOptions.map(opt => (
                     <option key={opt.year} value={opt.year}>
@@ -437,13 +551,13 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
             {/* Optional Cohort Level (High School / Middle School) */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                School Level Scope
+                School Level Scope ({activeSchoolYearInfo.schoolYearLabel})
               </label>
               <div className="grid grid-cols-3 gap-2 text-xs">
                 {[
-                  { id: 'Both', label: 'All Levels' },
-                  { id: 'High School', label: 'High School' },
-                  { id: 'Middle School', label: 'Middle School' },
+                  { id: 'Both', label: 'All Levels', count: levelCounts.all },
+                  { id: 'High School', label: 'High School', count: levelCounts.highSchool },
+                  { id: 'Middle School', label: 'Middle School', count: levelCounts.middleSchool },
                 ].map(opt => (
                   <button
                     key={opt.id}
@@ -455,14 +569,40 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
                         : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
                     }`}
                   >
-                    {opt.label}
+                    {opt.label}{' '}
+                    <span className={targetLevel === opt.id ? 'text-purple-100' : 'text-slate-400'}>
+                      ({opt.count})
+                    </span>
                   </button>
                 ))}
               </div>
               <div className="mt-2.5 flex items-start gap-2 p-2.5 rounded-xl bg-purple-50/80 border border-purple-200/70 text-2xs text-purple-900 leading-relaxed">
                 <Info className="w-3.5 h-3.5 text-purple-600 shrink-0 mt-0.5" />
                 <span>
-                  <strong>Reminder:</strong> Student level (High School vs. Middle School) is determined dynamically from each student's Graduation Date relative to the Assessment Date ({date || 'selected date'}), not by the date when the transaction is actually entered.
+                  {cohortSchoolYear === 'next' ? (
+                    <>
+                      <strong>Next School Year ({activeSchoolYearInfo.schoolYearLabel}):</strong>{' '}
+                      High School includes Classes of {activeSchoolYearInfo.endYear}–
+                      {activeSchoolYearInfo.endYear + 3} (including rising 8th graders), Middle School
+                      includes Class of {activeSchoolYearInfo.endYear + 4}+.
+                      {levelCounts.graduatedExcluded > 0 && targetCohort === 'all' && (
+                        <>
+                          {' '}
+                          {levelCounts.graduatedExcluded} graduating student
+                          {levelCounts.graduatedExcluded === 1 ? '' : 's'} (Class of{' '}
+                          {activeSchoolYearInfo.endYear - 1} &amp; earlier) excluded.
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <strong>Current School Year ({activeSchoolYearInfo.schoolYearLabel}):</strong>{' '}
+                      High School includes Classes of {activeSchoolYearInfo.endYear}–
+                      {activeSchoolYearInfo.endYear + 3}, and Middle School includes Class of{' '}
+                      {activeSchoolYearInfo.endYear + 4}+. Switch to Next School Year above to
+                      preview or assess rising cohorts.
+                    </>
+                  )}
                 </span>
               </div>
             </div>
@@ -571,9 +711,23 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
                             <span className="px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 text-2xs font-semibold">
                               Class of {student.graduationYear || '—'}
                             </span>
-                            <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-700 text-2xs font-medium">
-                              {getStudentSchoolLevel(student.graduationYear, assessmentDateObj, siteSettings?.schoolYearStart)}
-                            </span>
+                            {(() => {
+                              const studentLevel = getStudentCohortLevelForSchoolYear(
+                                student.graduationYear,
+                                activeSchoolYearInfo.endYear
+                              );
+                              const badgeClass =
+                                studentLevel === 'Graduated'
+                                  ? 'bg-amber-50 border-amber-200 text-amber-700'
+                                  : studentLevel === 'Middle School'
+                                  ? 'bg-teal-50 border-teal-200 text-teal-700'
+                                  : 'bg-indigo-50 border-indigo-200 text-indigo-700';
+                              return (
+                                <span className={`px-2 py-0.5 rounded-md border text-2xs font-medium ${badgeClass}`}>
+                                  {studentLevel}
+                                </span>
+                              );
+                            })()}
                           </div>
                         </div>
                       );
@@ -711,6 +865,7 @@ export const AssessFeesModal: React.FC<AssessFeesModalProps> = ({
                 </div>
                 <p className="text-[11px] text-slate-600 pl-6">
                   {selectedStudentIds.length} student{selectedStudentIds.length === 1 ? '' : 's'} × {formatCurrency(numAmount)} per student
+                  {cohortSchoolYear === 'next' && ` • Next SY (${activeSchoolYearInfo.schoolYearLabel})`}
                   {targetCohort !== 'all' && ` • Class of ${targetCohort}`}
                   {targetSection !== 'all' && ` • ${targetSection === '__unassigned__' ? 'Unassigned Section' : targetSection}`}
                   {isFyOverridden && ` • ${formatFiscalYearLabel(selectedFiscalYear, fiscalYearStart)}`}

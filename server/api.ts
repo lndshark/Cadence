@@ -1334,6 +1334,7 @@ router.post('/transactions/assess-fees', async (req: Request, res: Response) => 
       targetLevel,
       targetCohort,
       targetSection,
+      cohortSchoolYear,
       studentIds,
       amount,
       description,
@@ -1342,6 +1343,7 @@ router.post('/transactions/assess-fees', async (req: Request, res: Response) => 
       fiscalYear,
       authorName,
     } = req.body;
+    const cohortSyMode: 'current' | 'next' = cohortSchoolYear === 'next' ? 'next' : 'current';
 
     const numAmount = parseFloat(amount);
     if (isNaN(numAmount) || numAmount <= 0) {
@@ -1385,11 +1387,33 @@ router.post('/transactions/assess-fees', async (req: Request, res: Response) => 
       }
 
       let allCandidates = queryAll(db, sql, params);
+
+      // Evaluate cohort levels against current or next school year
+      const [mStr, dStr] = currentSchoolYearStart.split('-');
+      const syStartMonth = Math.min(12, Math.max(1, parseInt(mStr, 10) || 8));
+      const syStartDay = Math.min(31, Math.max(1, parseInt(dStr, 10) || 1));
+      const today = new Date();
+      const isAfterSyStart =
+        today.getMonth() + 1 > syStartMonth ||
+        (today.getMonth() + 1 === syStartMonth && today.getDate() >= syStartDay);
+      const baseAcademicStartYear = isAfterSyStart ? today.getFullYear() : today.getFullYear() - 1;
+      const targetSeniorGradYear = baseAcademicStartYear + 1 + (cohortSyMode === 'next' ? 1 : 0);
+
+      const getCandidateLevel = (gradYear: any): 'High School' | 'Middle School' | 'Graduated' => {
+        if (gradYear === undefined || gradYear === null || String(gradYear).trim() === '') {
+          return 'High School';
+        }
+        const yr = parseInt(String(gradYear).trim(), 10);
+        if (isNaN(yr)) return 'High School';
+        if (yr < targetSeniorGradYear) return 'Graduated';
+        if (yr >= targetSeniorGradYear + 4) return 'Middle School';
+        return 'High School';
+      };
+
       if (targetLevel && targetLevel !== 'Both' && targetLevel !== 'all') {
-        allCandidates = allCandidates.filter(s => {
-          const studentLevel = computeStudentSchoolLevel(s.graduation_year, date, currentSchoolYearStart);
-          return studentLevel === targetLevel;
-        });
+        allCandidates = allCandidates.filter(s => getCandidateLevel(s.graduation_year) === targetLevel);
+      } else if (!targetCohort || targetCohort === 'all') {
+        allCandidates = allCandidates.filter(s => getCandidateLevel(s.graduation_year) !== 'Graduated');
       }
       students = allCandidates;
     }
@@ -1428,6 +1452,7 @@ router.post('/transactions/assess-fees', async (req: Request, res: Response) => 
       }
 
       const scopeDetails: string[] = [];
+      if (cohortSyMode === 'next') scopeDetails.push('Next School Year Cohorts');
       if (targetCohort && targetCohort !== 'all') scopeDetails.push(`Class of ${targetCohort}`);
       if (targetSection && targetSection !== 'all') scopeDetails.push(`Section: ${targetSection}`);
       if (targetLevel && targetLevel !== 'Both' && targetLevel !== 'all') scopeDetails.push(targetLevel);
