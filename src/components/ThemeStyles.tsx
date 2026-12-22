@@ -317,6 +317,18 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
       color: #1f1f1f !important;
     }
 
+    [data-theme-style="google"] aside button.sidebar-collapse-toggle {
+      background-color: #ffffff !important;
+      border-color: #e0e2ec !important;
+      color: #5f6368 !important;
+    }
+
+    [data-theme-style="google"] aside button.sidebar-collapse-toggle:hover {
+      background-color: #f0f4f9 !important;
+      border-color: #c4c7c5 !important;
+      color: #1f1f1f !important;
+    }
+
     [data-theme-style="google"] aside nav button {
       border-radius: 9999px !important;
       font-weight: 500 !important;
@@ -753,6 +765,19 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
 
     [data-theme-style="apple"] aside button:hover:not(.bg-blue-600) {
       background-color: rgba(0, 0, 0, 0.05) !important;
+      color: #1d1d1f !important;
+    }
+
+    [data-theme-style="apple"] aside button.sidebar-collapse-toggle {
+      background-color: #ffffff !important;
+      border-color: rgba(0, 0, 0, 0.1) !important;
+      color: #86868b !important;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06) !important;
+    }
+
+    [data-theme-style="apple"] aside button.sidebar-collapse-toggle:hover {
+      background-color: #f5f5f7 !important;
+      border-color: rgba(0, 0, 0, 0.16) !important;
       color: #1d1d1f !important;
     }
 

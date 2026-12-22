@@ -18,8 +18,7 @@ import {
   Music,
   Menu,
   X,
-  PanelLeftClose,
-  PanelLeftOpen,
+  ChevronLeft,
 } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -302,7 +301,7 @@ export const Navigation: React.FC<NavigationProps> = ({
       <aside
         id="app-sidebar-nav"
         aria-label="Main navigation"
-        className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] bg-slate-900 text-slate-300 flex flex-col shrink-0 select-none transition-all duration-200 ease-out motion-reduce:transition-none md:sticky md:top-0 md:h-screen md:z-20 md:max-w-none md:translate-x-0 md:shadow-none ${
+        className={`group/sidebar fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] bg-slate-900 text-slate-300 flex flex-col shrink-0 select-none transition-all duration-200 ease-out motion-reduce:transition-none md:sticky md:top-0 md:h-screen md:z-20 md:max-w-none md:translate-x-0 md:shadow-none ${
           isMobileOpen
             ? 'translate-x-0 shadow-2xl visible pointer-events-auto'
             : '-translate-x-full invisible pointer-events-none md:visible md:pointer-events-auto'
@@ -310,7 +309,7 @@ export const Navigation: React.FC<NavigationProps> = ({
       >
         {/* Brand & Collapse Header */}
         <div
-          className={`border-b border-slate-800 transition-all ${
+          className={`relative border-b border-slate-800 transition-all ${
             isDesktopCollapsed ? 'p-4 md:px-3 md:py-4' : 'p-4 md:p-5'
           }`}
         >
@@ -337,7 +336,7 @@ export const Navigation: React.FC<NavigationProps> = ({
 
           <div
             className={`flex items-center gap-2.5 ${
-              isDesktopCollapsed ? 'justify-between md:flex-col md:justify-center md:gap-2.5' : 'justify-between'
+              isDesktopCollapsed ? 'justify-between md:justify-center' : 'justify-between'
             }`}
           >
             <div
@@ -397,23 +396,24 @@ export const Navigation: React.FC<NavigationProps> = ({
             >
               <X className="w-5 h-5" />
             </button>
-
-            {/* Desktop Collapse / Expand Toggle */}
-            <button
-              type="button"
-              onClick={() => setIsDesktopCollapsed(prev => !prev)}
-              aria-label={isDesktopCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              aria-expanded={!isDesktopCollapsed}
-              title={isDesktopCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              className="hidden md:inline-flex w-8 h-8 items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-            >
-              {isDesktopCollapsed ? (
-                <PanelLeftOpen className="w-4 h-4" />
-              ) : (
-                <PanelLeftClose className="w-4 h-4" />
-              )}
-            </button>
           </div>
+
+          {/* Subtle Desktop Edge Collapse / Expand Toggle */}
+          <button
+            type="button"
+            onClick={() => setIsDesktopCollapsed(prev => !prev)}
+            aria-label={isDesktopCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!isDesktopCollapsed}
+            title={isDesktopCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="sidebar-collapse-toggle hidden md:inline-flex items-center justify-center absolute -right-3 -bottom-3 z-30 w-6 h-6 rounded-full bg-slate-900 border border-slate-700/80 text-slate-400 hover:text-white hover:bg-slate-800 hover:border-slate-500 shadow-xs opacity-60 group-hover/sidebar:opacity-100 hover:opacity-100 focus-visible:opacity-100 transition-all duration-150 cursor-pointer"
+          >
+            <ChevronLeft
+              strokeWidth={1.75}
+              className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                isDesktopCollapsed ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
         </div>
 
         {/* Navigation Links */}
