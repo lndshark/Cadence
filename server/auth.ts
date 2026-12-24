@@ -5,11 +5,15 @@ import type { Request, Response } from 'express';
 import type { Database } from 'sql.js';
 
 export type AdminRole = 'full' | 'financial' | 'asset';
+export type LoginType = 'primary' | 'parent' | 'student';
 
 export const VALID_ADMIN_ROLES: readonly AdminRole[] = ['full', 'financial', 'asset'] as const;
 
 export interface AuthenticatedActor {
   id: string;
+  loginId?: string | null;
+  loginType: LoginType;
+  studentId?: string | null;
   name: string;
   email: string | null;
   isAdmin: boolean;
@@ -117,14 +121,17 @@ export function validateIncomingRoles(rawRoles: unknown): {
   };
 }
 
-export function signAuthToken(userId: string): string {
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: userId,
-      exp: Date.now() + TOKEN_TTL_MS,
-      nonce: crypto.randomBytes(8).toString('hex'),
-    })
-  ).toString('base64url');
+export function signAuthToken(userId: string, options?: { loginId?: string | null }): string {
+  const tokenBody: Record<string, any> = {
+    sub: userId,
+    exp: Date.now() + TOKEN_TTL_MS,
+    nonce: crypto.randomBytes(8).toString('hex'),
+  };
+  if (options?.loginId) {
+    tokenBody.lid = options.loginId;
+  }
+
+  const payload = Buffer.from(JSON.stringify(tokenBody)).toString('base64url');
 
   const sig = crypto
     .createHmac('sha256', getSessionSecret())
@@ -134,7 +141,7 @@ export function signAuthToken(userId: string): string {
   return `${payload}.${sig}`;
 }
 
-export function verifyAuthToken(token: string): { userId: string; exp: number } | null {
+export function verifyAuthToken(token: string): { userId: string; loginId?: string | null; exp: number } | null {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
@@ -160,7 +167,11 @@ export function verifyAuthToken(token: string): { userId: string; exp: number } 
     if (Date.now() > parsed.exp) {
       return null;
     }
-    return { userId: parsed.sub, exp: parsed.exp };
+    return {
+      userId: parsed.sub,
+      loginId: typeof parsed.lid === 'string' && parsed.lid.trim() ? parsed.lid.trim() : null,
+      exp: parsed.exp,
+    };
   } catch {
     return null;
   }
@@ -240,6 +251,42 @@ export function resolveActorFromRequest(req: Request, db: Database): Authenticat
   const verified = verifyAuthToken(token);
   if (!verified) return null;
 
+  if (verified.loginId) {
+    const login = queryRow(
+      db,
+      `SELECT l.id, l.user_id, l.login_type, l.student_id, l.name, l.email
+       FROM account_logins l
+       INNER JOIN users u ON u.id = l.user_id
+       WHERE l.id = ? AND l.user_id = ? AND u.id != 'system_master_account'`,
+      [verified.loginId, verified.userId]
+    );
+    if (!login) return null;
+
+    const loginType: LoginType = login.login_type === 'student' ? 'student' : 'parent';
+    let studentId: string | null = null;
+    if (loginType === 'student') {
+      if (!login.student_id) return null;
+      const studentRow = queryRow(
+        db,
+        'SELECT id FROM students WHERE id = ? AND user_id = ?',
+        [login.student_id, login.user_id]
+      );
+      if (!studentRow) return null;
+      studentId = String(studentRow.id);
+    }
+
+    return {
+      id: String(login.user_id),
+      loginId: String(login.id),
+      loginType,
+      studentId,
+      name: String(login.name || 'User'),
+      email: login.email ? String(login.email) : null,
+      isAdmin: false,
+      adminRoles: [],
+    };
+  }
+
   const row = queryRow(
     db,
     'SELECT id, name, email, is_admin, admin_roles FROM users WHERE id = ?',
@@ -250,6 +297,9 @@ export function resolveActorFromRequest(req: Request, db: Database): Authenticat
   const adminRoles = normalizeAdminRoles(row.admin_roles, row.is_admin);
   return {
     id: String(row.id),
+    loginId: null,
+    loginType: 'primary',
+    studentId: null,
     name: String(row.name || 'User'),
     email: row.email ? String(row.email) : null,
     isAdmin: adminRoles.length > 0,
@@ -299,7 +349,7 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
   // 1. Public authentication & initial SPA hydration / public payment portal / calendar feeds
   if (
     (m === 'POST' && (p === '/auth/login' || p === '/auth/logout' || p === '/auth/change-password' || p === '/auth/forgot-password' || p === '/auth/reset-password')) ||
-    (m === 'GET' && (p === '/data' || p === '/default-logo.svg' || p === '/logo' || p.startsWith('/logo/') || p.startsWith('/receipts/') || p === '/payments/public-config' || p === '/calendar/events' || p === '/calendar/export.ics' || p === '/reports/nl-status')) ||
+    (m === 'GET' && (p === '/data' || p === '/default-logo.svg' || p === '/logo' || p.startsWith('/logo/') || p.startsWith('/receipts/') || p === '/payments/public-config' || p === '/calendar/events' || p === '/calendar/feed.ics' || p === '/calendar/export.ics' || /^\/calendar\/events\/[^/]+\.ics$/.test(p) || p === '/reports/nl-status')) ||
     (m === 'POST' && p === '/payments/public/process')
   ) {
     return { mode: 'public' };
@@ -308,7 +358,7 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
   // 2. Full Admin exclusive routes (role management, backups, branding logo, test connections)
   if (
     (m === 'PUT' && /^\/users\/[^/]+\/roles$/.test(p)) ||
-    (m === 'POST' && (p === '/upload/logo' || p === '/payments/square/test-connection' || p === '/calendar/test-feed' || p === '/backup' || p === '/backup/trigger-auto' || p === '/backup/upload-restore' || /^\/backups\/[^/]+\/restore$/.test(p))) ||
+    (m === 'POST' && (p === '/upload/logo' || p === '/payments/square/test-connection' || p === '/backup' || p === '/backup/trigger-auto' || p === '/backup/upload-restore' || /^\/backups\/[^/]+\/restore$/.test(p))) ||
     (m === 'GET' && (p === '/backup/schedule' || p === '/backups' || /^\/backups\/[^/]+\/download$/.test(p))) ||
     (m === 'DELETE' && (p === '/logo' || /^\/backups\/[^/]+$/.test(p)))
   ) {
@@ -317,6 +367,14 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
 
   // 3. Settings route (Full Admin for all settings; scoped template exceptions checked inside handler)
   if (m === 'POST' && p === '/settings') {
+    return { mode: 'roles', roles: ['full', 'financial', 'asset'], label: 'Admin' };
+  }
+
+  // 3b. Native Calendar Event mutations (any Admin role: Full, Financial, or Asset)
+  if (
+    (m === 'POST' && p === '/calendar/events') ||
+    ((m === 'PUT' || m === 'DELETE') && /^\/calendar\/events\/[^/]+$/.test(p))
+  ) {
     return { mode: 'roles', roles: ['full', 'financial', 'asset'], label: 'Admin' };
   }
 
@@ -364,10 +422,12 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
     return { mode: 'roles', roles: ['financial'], label: 'Financial Admin or Full Admin' };
   }
 
-  // 8. User CRUD & Square self-payment (require auth; contextual role/ownership checks enforced inside handlers)
+  // 8. User CRUD, individual family logins & Square self-payment (require auth; contextual role/ownership checks enforced inside handlers)
   if (
     (m === 'POST' && p === '/users') ||
     ((m === 'PUT' || m === 'DELETE') && /^\/users\/[^/]+$/.test(p)) ||
+    (m === 'POST' && /^\/users\/[^/]+\/logins$/.test(p)) ||
+    ((m === 'PUT' || m === 'DELETE') && /^\/users\/[^/]+\/logins\/[^/]+$/.test(p)) ||
     (m === 'POST' && p === '/payments/square/process')
   ) {
     return { mode: 'auth' };

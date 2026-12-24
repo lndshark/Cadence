@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Plus, Minus, X, Upload, CheckCircle2, AlertTriangle, AlertCircle, Edit3, User as UserIcon } from 'lucide-react';
-import { User, Transaction, SiteSettings } from '../../types/ledger';
+import { Plus, Minus, X, Upload, CheckCircle2, AlertTriangle, AlertCircle, Edit3, User as UserIcon, Banknote, FileCheck2, CreditCard } from 'lucide-react';
+import { User, Transaction, SiteSettings, CreditPaymentType } from '../../types/ledger';
 import { SearchableSelect, CategoryCombobox } from '../SearchableSelect';
 import { apiUploadReceipt } from '../../services/api';
 import {
@@ -30,6 +30,7 @@ interface TransactionModalProps {
     fiscalYear?: number | null;
     description: string;
     category?: string;
+    paymentType?: CreditPaymentType | null;
     entity?: string;
     receiptFile?: string | null;
   }) => Promise<void>;
@@ -83,6 +84,13 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [category, setCategory] = useState<string>(() => {
     if (editingTransaction) return editingTransaction.category || (editingTransaction.type === 'credit' ? 'Payment' : 'General');
     return txType === 'credit' ? 'Payment' : 'General';
+  });
+
+  const [paymentType, setPaymentType] = useState<CreditPaymentType | ''>(() => {
+    if (editingTransaction?.type === 'credit' && editingTransaction.paymentType) {
+      return editingTransaction.paymentType;
+    }
+    return '';
   });
 
   const [entity, setEntity] = useState<string>(() => {
@@ -234,6 +242,8 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
     setSubmitting(true);
     try {
+      const effectivePaymentType: CreditPaymentType | null =
+        txType === 'credit' && category !== 'Discount' && paymentType ? paymentType : null;
       await onSubmit({
         userId: type === 'master' ? 'system_master_account' : selectedUserId,
         studentId: type === 'master' || selectedUserId === 'system_master_account' ? null : selectedStudentId,
@@ -243,6 +253,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         fiscalYear: selectedFiscalYear === dateDefaultFy ? null : selectedFiscalYear,
         description,
         category,
+        paymentType: effectivePaymentType,
         entity: type === 'master' || selectedUserId === 'system_master_account' ? entity : undefined,
         receiptFile: receiptUrl,
       });
@@ -447,6 +458,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                   const newT = e.target.value as 'credit' | 'debit';
                   setTxType(newT);
                   setCategory(newT === 'credit' ? 'Payment' : 'General');
+                  if (newT === 'debit') setPaymentType('');
                 }}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none bg-white font-medium"
               >
@@ -504,7 +516,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     name="cat"
                     value="Discount"
                     checked={category === 'Discount'}
-                    onChange={() => setCategory('Discount')}
+                    onChange={() => {
+                      setCategory('Discount');
+                      setPaymentType('');
+                    }}
                     className="text-emerald-600"
                   />
                   <span className="font-semibold text-slate-700">Discount / Waiver</span>
@@ -518,6 +533,52 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               />
             )}
           </div>
+
+          {/* Payment Type (Credit Payments Only) */}
+          {txType === 'credit' && category !== 'Discount' && (
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Payment Type <span className="text-slate-400 font-normal">(Optional)</span>
+                </label>
+                {paymentType && (
+                  <button
+                    type="button"
+                    onClick={() => setPaymentType('')}
+                    className="text-[10px] font-semibold text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                {(
+                  [
+                    { value: 'Cash', label: 'Cash', icon: <Banknote className="w-3.5 h-3.5 shrink-0" /> },
+                    { value: 'Check', label: 'Check', icon: <FileCheck2 className="w-3.5 h-3.5 shrink-0" /> },
+                    { value: 'Online/Card', label: 'Online/Card', icon: <CreditCard className="w-3.5 h-3.5 shrink-0" /> },
+                  ] as const
+                ).map(opt => {
+                  const isActive = paymentType === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setPaymentType(isActive ? '' : opt.value)}
+                      className={`py-2 px-2.5 rounded-xl font-semibold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-800'
+                      }`}
+                    >
+                      {opt.icon}
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Date & Time + Fiscal Year */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

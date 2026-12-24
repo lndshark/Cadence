@@ -36,11 +36,13 @@ import {
   apiCheckinAsset,
   apiFetchAssetHistory,
   apiSendEmail,
+  apiSendEmailBatch,
 } from '../services/api';
 import { canManageAssets } from '../utils/permissions';
 import { formatDate, formatDateTime, exportCSV } from '../utils/formatters';
 import { generateNextAssetTag } from '../utils/assetId';
 import { renderAssetReminderEmail } from '../utils/assetReminders';
+import { getAssetReminderRecipients, formatRecipientSummary } from '../utils/parentEmails';
 import {
   MUSIC_GENRES,
   MUSIC_DIFFICULTIES,
@@ -237,6 +239,11 @@ export const MusicLibraryView: React.FC<MusicLibraryViewProps> = ({
 
   const isOwnedByActiveUser = (piece: Asset): boolean => {
     if (piece.status !== 'checked_out') return false;
+    if (activeUser.activeLoginType === 'student') {
+      return Boolean(
+        activeUser.activeStudentId && piece.checkedOutStudentId === activeUser.activeStudentId
+      );
+    }
     if (piece.checkedOutUserId && piece.checkedOutUserId === activeUser.id) return true;
     if (piece.checkedOutStudentId && ownStudentIds.has(piece.checkedOutStudentId)) return true;
     return false;
@@ -350,7 +357,13 @@ export const MusicLibraryView: React.FC<MusicLibraryViewProps> = ({
       overdue,
       mine,
     };
-  }, [musicPieces, activeUser.id, ownStudentIds]);
+  }, [
+    musicPieces,
+    activeUser.id,
+    activeUser.activeLoginType,
+    activeUser.activeStudentId,
+    ownStudentIds,
+  ]);
 
   // Filtered and sorted music list
   const filteredPieces = useMemo(() => {
@@ -438,6 +451,8 @@ export const MusicLibraryView: React.FC<MusicLibraryViewProps> = ({
     sortBy,
     canManage,
     activeUser.id,
+    activeUser.activeLoginType,
+    activeUser.activeStudentId,
     ownStudentIds,
   ]);
 
@@ -575,10 +590,10 @@ export const MusicLibraryView: React.FC<MusicLibraryViewProps> = ({
   const openReminderModal = (piece: Asset) => {
     if (!canManage) return;
     const account = getAccountForPiece(piece);
-    const email = account?.email?.trim() || '';
-    if (!email) {
+    const recipients = getAssetReminderRecipients(account, piece.checkedOutStudentId);
+    if (recipients.length === 0) {
       showToast(
-        `No email address on file for ${account?.name || piece.checkedOutParentName || 'this account'}.`,
+        `No parent or student email address on file for ${account?.name || piece.checkedOutParentName || 'this account'}.`,
         'error'
       );
       return;
@@ -589,8 +604,10 @@ export const MusicLibraryView: React.FC<MusicLibraryViewProps> = ({
       siteSettings,
     });
     setReminderPiece(piece);
-    setReminderToEmail(email);
-    setReminderToName(account?.name || piece.checkedOutParentName || '');
+    setReminderToEmail(recipients.map(r => r.email).join(', '));
+    setReminderToName(
+      formatRecipientSummary(recipients, account?.name || piece.checkedOutParentName || 'Family')
+    );
     setReminderSubject(rendered.subject);
     setReminderMessage(rendered.message);
   };
@@ -730,21 +747,48 @@ export const MusicLibraryView: React.FC<MusicLibraryViewProps> = ({
     setIsSendingReminder(true);
     try {
       const account = getAccountForPiece(reminderPiece);
-      const res = await apiSendEmail({
-        to: reminderToEmail.trim(),
-        toName: reminderToName.trim() || undefined,
-        subject: reminderSubject.trim() || `Music Return Reminder: ${reminderPiece.name}`,
-        message: reminderMessage,
-        userId: account?.id,
-        actorName: activeUser.name,
-      });
-      if (res.simulated) {
-        showToast(
-          `Return reminder simulated for ${reminderToEmail.trim()} (SMTP not configured).`,
-          'info'
+      const recipients = getAssetReminderRecipients(account, reminderPiece.checkedOutStudentId);
+      const subject = reminderSubject.trim() || `Music Return Reminder: ${reminderPiece.name}`;
+
+      if (recipients.length > 1) {
+        const res = await apiSendEmailBatch(
+          recipients.map(r => ({
+            to: r.email,
+            toName: r.name,
+            subject,
+            message: reminderMessage,
+            userId: account?.id,
+          })),
+          activeUser.name
         );
+        if (res.simulatedMode) {
+          showToast(
+            `Return reminder simulated for ${recipients.length} recipients (SMTP not configured).`,
+            'info'
+          );
+        } else {
+          showToast(
+            `Return reminder queued for ${formatRecipientSummary(recipients, account?.name || reminderPiece.checkedOutParentName || 'the account')}.`
+          );
+        }
       } else {
-        showToast(`Return reminder queued for ${reminderToEmail.trim()}.`);
+        const targetEmail = recipients[0]?.email || reminderToEmail.trim();
+        const res = await apiSendEmail({
+          to: targetEmail,
+          toName: recipients[0]?.name || reminderToName.trim() || undefined,
+          subject,
+          message: reminderMessage,
+          userId: account?.id,
+          actorName: activeUser.name,
+        });
+        if (res.simulated) {
+          showToast(
+            `Return reminder simulated for ${targetEmail} (SMTP not configured).`,
+            'info'
+          );
+        } else {
+          showToast(`Return reminder queued for ${targetEmail}.`);
+        }
       }
       setReminderPiece(null);
     } catch (err: any) {

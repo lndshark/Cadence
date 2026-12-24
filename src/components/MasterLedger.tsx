@@ -878,8 +878,21 @@ export const MasterLedger: React.FC<MasterLedgerProps> = ({
                         )}
                       </td>
                       <td className="px-6 py-3.5 text-slate-700">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span>{displayDesc}</span>
+                          {t.type === 'credit' && t.paymentType && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border whitespace-nowrap ${
+                                t.paymentType === 'Cash'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : t.paymentType === 'Check'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-blue-50 text-blue-700 border-blue-200'
+                              }`}
+                            >
+                              {t.paymentType}
+                            </span>
+                          )}
                           {t.receiptFile && (
                             <span title="Receipt attached">
                               <Paperclip className="w-3.5 h-3.5 text-blue-500 shrink-0" />

@@ -5,7 +5,11 @@ import fs from 'fs';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { getDb, persistDb, restoreDbFromBuffer } from './db';
-import { fetchCalendarFeed, normalizeCalendarUrl, clearFeedCache } from './calendar';
+import {
+  generateCalendarIcs,
+  generateSingleEventIcs,
+  NativeCalendarEvent,
+} from './calendar';
 import {
   startBackupScheduler,
   getScheduleMetadata,
@@ -224,46 +228,169 @@ function computeStudentSchoolLevel(
   return gradYearNum >= seniorGradYear + 4 ? 'Middle School' : 'High School';
 }
 
+const ALLOWED_CREDIT_PAYMENT_TYPES = ['Cash', 'Check', 'Online/Card'] as const;
+type CreditPaymentTypeValue = (typeof ALLOWED_CREDIT_PAYMENT_TYPES)[number];
+
+function parseOptionalPaymentType(
+  raw: unknown
+): { valid: boolean; value: CreditPaymentTypeValue | null } {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return { valid: true, value: null };
+  }
+  const trimmed = String(raw).trim();
+  if ((ALLOWED_CREDIT_PAYMENT_TYPES as readonly string[]).includes(trimmed)) {
+    return { valid: true, value: trimmed as CreditPaymentTypeValue };
+  }
+  return { valid: false, value: null };
+}
+
 // ==========================================
 // AUTHENTICATION ENDPOINTS
 // ==========================================
 
+function isEmailTaken(
+  db: any,
+  email: string,
+  exclude?: { userId?: string; loginId?: string }
+): boolean {
+  const clean = email.trim().toLowerCase();
+  if (!clean) return false;
+
+  const existingUser = exclude?.userId
+    ? queryOne(db, 'SELECT id FROM users WHERE email IS NOT NULL AND LOWER(email) = ? AND id != ?', [clean, exclude.userId])
+    : queryOne(db, 'SELECT id FROM users WHERE email IS NOT NULL AND LOWER(email) = ?', [clean]);
+  if (existingUser) return true;
+
+  const existingLogin = exclude?.loginId
+    ? queryOne(db, 'SELECT id FROM account_logins WHERE LOWER(email) = ? AND id != ?', [clean, exclude.loginId])
+    : queryOne(db, 'SELECT id FROM account_logins WHERE LOWER(email) = ?', [clean]);
+  return Boolean(existingLogin);
+}
+
+function canManageAccountLogins(
+  actor: AuthenticatedActor | null,
+  targetUserId: string,
+  targetRoles: AdminRole[]
+): boolean {
+  if (!actor) return false;
+  if (actor.loginType === 'student') return false;
+  if (actor.id === targetUserId) return true;
+  if (targetRoles.length > 0) {
+    return actorHasAnyRole(actor, ['full']);
+  }
+  return actorHasAnyRole(actor, ['financial']);
+}
+
 router.post('/auth/login', async (req: Request, res: Response) => {
   try {
     const { email, password } = req.body;
-    if (!email || !password || !email.trim()) {
+    if (!email || !password || !String(email).trim()) {
       return res.status(400).json({ status: 'error', message: 'Email and password required' });
     }
 
+    const cleanEmail = String(email).trim();
     const db = await getDb();
-    const user = queryOne(db, 'SELECT * FROM users WHERE email IS NOT NULL AND LOWER(email) = LOWER(?)', [email.trim()]);
+    const user = queryOne(db, 'SELECT * FROM users WHERE email IS NOT NULL AND LOWER(email) = LOWER(?)', [cleanEmail]);
 
-    if (!user || !user.password_hash || user.password_hash.startsWith('LOCKED_')) {
+    if (user) {
+      if (!user.password_hash || user.password_hash.startsWith('LOCKED_')) {
+        return res.status(401).json({ status: 'error', message: 'Invalid email or password' });
+      }
+
+      const isValid = bcrypt.compareSync(password, user.password_hash);
+      if (!isValid) {
+        return res.status(401).json({ status: 'error', message: 'Invalid email or password' });
+      }
+
+      // Never return the password_hash to the client!
+      const { password_hash, ...safeUser } = user;
+      const adminRoles = normalizeAdminRoles(safeUser.admin_roles, safeUser.is_admin);
+      const authToken = signAuthToken(safeUser.id);
+      setSessionCookie(res, authToken);
+
+      addAuditLog(db, 'USER_LOGIN', safeUser.name, safeUser.id, `User logged in from IP ${req.ip || 'unknown'}`);
+      persistDb();
+
+      return res.json({
+        status: 'success',
+        authToken,
+        user: {
+          ...safeUser,
+          phoneNumber: safeUser.phone_number,
+          isAdmin: adminRoles.length > 0,
+          adminRoles,
+          requiresPasswordChange: !!safeUser.requires_password_change,
+          activeLoginId: null,
+          activeLoginType: 'primary',
+          activeStudentId: null,
+          activeLoginName: safeUser.name,
+          activeLoginEmail: safeUser.email,
+        }
+      });
+    }
+
+    // Fallback: check individual parent / student logins in account_logins
+    const loginRow = queryOne(
+      db,
+      'SELECT * FROM account_logins WHERE LOWER(email) = LOWER(?)',
+      [cleanEmail]
+    );
+    if (!loginRow || !loginRow.password_hash || String(loginRow.password_hash).startsWith('LOCKED_')) {
       return res.status(401).json({ status: 'error', message: 'Invalid email or password' });
     }
 
-    const isValid = bcrypt.compareSync(password, user.password_hash);
-    if (!isValid) {
+    const isLoginValid = bcrypt.compareSync(password, loginRow.password_hash);
+    if (!isLoginValid) {
       return res.status(401).json({ status: 'error', message: 'Invalid email or password' });
     }
 
-    // Never return the password_hash to the client!
-    const { password_hash, ...safeUser } = user;
-    const adminRoles = normalizeAdminRoles(safeUser.admin_roles, safeUser.is_admin);
-    const authToken = signAuthToken(safeUser.id);
+    const familyUser = queryOne(db, 'SELECT * FROM users WHERE id = ?', [loginRow.user_id]);
+    if (!familyUser || familyUser.id === 'system_master_account') {
+      return res.status(401).json({ status: 'error', message: 'Associated family account no longer exists' });
+    }
+
+    if (loginRow.login_type === 'student') {
+      const studentRow = queryOne(
+        db,
+        'SELECT id FROM students WHERE id = ? AND user_id = ?',
+        [loginRow.student_id, familyUser.id]
+      );
+      if (!studentRow) {
+        return res.status(401).json({ status: 'error', message: 'Associated student profile no longer exists' });
+      }
+    }
+
+    const authToken = signAuthToken(familyUser.id, { loginId: loginRow.id });
     setSessionCookie(res, authToken);
 
-    addAuditLog(db, 'USER_LOGIN', safeUser.name, safeUser.id, `User logged in from IP ${req.ip || 'unknown'}`);
+    addAuditLog(
+      db,
+      'USER_LOGIN',
+      loginRow.name,
+      familyUser.id,
+      `${loginRow.login_type === 'student' ? 'Student' : 'Parent'} login (${loginRow.email}) signed in from IP ${req.ip || 'unknown'}`
+    );
     persistDb();
 
     return res.json({
       status: 'success',
       authToken,
       user: {
-        ...safeUser,
-        isAdmin: adminRoles.length > 0,
-        adminRoles,
-        requiresPasswordChange: !!safeUser.requires_password_change
+        id: familyUser.id,
+        name: familyUser.name,
+        email: familyUser.email,
+        phoneNumber: familyUser.phone_number,
+        isAdmin: false,
+        adminRoles: [],
+        requiresPasswordChange: Boolean(loginRow.requires_password_change),
+        createdAt: familyUser.created_at,
+        balance: 0,
+        students: [],
+        activeLoginId: loginRow.id,
+        activeLoginType: loginRow.login_type === 'student' ? 'student' : 'parent',
+        activeStudentId: loginRow.student_id || null,
+        activeLoginName: loginRow.name,
+        activeLoginEmail: loginRow.email,
       }
     });
   } catch (err: any) {
@@ -278,24 +405,73 @@ router.post('/auth/logout', (_req: Request, res: Response) => {
 
 router.post('/auth/change-password', async (req: Request, res: Response) => {
   try {
-    const { userId, newPassword } = req.body;
-    if (!userId || !newPassword || newPassword.trim().length < 6) {
+    const { userId, loginId, newPassword } = req.body;
+    if ((!userId && !loginId) || !newPassword || String(newPassword).trim().length < 6) {
       return res.status(400).json({ status: 'error', message: 'Password must be at least 6 characters' });
     }
 
     const db = await getDb();
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const resolvedLoginId = loginId || (actor?.loginId && (!userId || userId === actor.id) ? actor.loginId : null);
+
+    if (resolvedLoginId) {
+      const targetLogin = queryOne(db, 'SELECT * FROM account_logins WHERE id = ?', [resolvedLoginId]);
+      if (!targetLogin) {
+        return res.status(404).json({ status: 'error', message: 'Login account not found' });
+      }
+
+      const isSelfLogin = actor?.loginId === targetLogin.id;
+      const isFamilyParent = Boolean(actor && actor.id === targetLogin.user_id && actor.loginType !== 'student');
+      const isFull = actorHasAnyRole(actor, ['full']);
+      const isForcedChange = Boolean(targetLogin.requires_password_change);
+
+      if (!isSelfLogin && !isFamilyParent && !isFull && !isForcedChange) {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Access denied: You are not authorized to change this password.',
+        });
+      }
+
+      const salt = bcrypt.genSaltSync(10);
+      const hash = bcrypt.hashSync(String(newPassword).trim(), salt);
+
+      db.run(
+        'UPDATE account_logins SET password_hash = ?, requires_password_change = 0 WHERE id = ?',
+        [hash, targetLogin.id]
+      );
+
+      const authToken = signAuthToken(targetLogin.user_id, { loginId: targetLogin.id });
+      if (!actor || isSelfLogin) {
+        setSessionCookie(res, authToken);
+      }
+
+      addAuditLog(
+        db,
+        'PASSWORD_CHANGE',
+        actor?.name || targetLogin.name || 'User',
+        actor?.id || targetLogin.user_id,
+        `Password updated for ${targetLogin.login_type} login (${targetLogin.email})`
+      );
+      persistDb();
+
+      return res.json({
+        status: 'success',
+        authToken: !actor || isSelfLogin ? authToken : undefined,
+        message: 'Password updated successfully'
+      });
+    }
+
     const targetUser = queryOne(db, 'SELECT * FROM users WHERE id = ?', [userId]);
     if (!targetUser) {
       return res.status(404).json({ status: 'error', message: 'User not found' });
     }
 
-    // Require either a valid session for this user (or Full Admin), or a forced first-login password change
-    const actor = res.locals.actor as AuthenticatedActor | null;
-    const isSelf = actor?.id === userId;
+    // Require either a valid primary session for this user (or Full Admin), or a forced first-login password change
+    const isSelfPrimary = Boolean(actor && actor.id === userId && actor.loginType === 'primary');
     const isFull = actorHasAnyRole(actor, ['full']);
     const isForcedChange = Boolean(targetUser.requires_password_change);
 
-    if (!isSelf && !isFull && !isForcedChange) {
+    if (!isSelfPrimary && !isFull && !isForcedChange) {
       return res.status(403).json({
         status: 'error',
         message: 'Access denied: You are not authorized to change this password.',
@@ -303,7 +479,7 @@ router.post('/auth/change-password', async (req: Request, res: Response) => {
     }
 
     const salt = bcrypt.genSaltSync(10);
-    const hash = bcrypt.hashSync(newPassword.trim(), salt);
+    const hash = bcrypt.hashSync(String(newPassword).trim(), salt);
 
     db.run(
       'UPDATE users SET password_hash = ?, requires_password_change = 0 WHERE id = ?',
@@ -311,7 +487,7 @@ router.post('/auth/change-password', async (req: Request, res: Response) => {
     );
 
     const authToken = signAuthToken(userId);
-    if (!actor || isSelf) {
+    if (!actor || isSelfPrimary) {
       setSessionCookie(res, authToken);
     }
 
@@ -320,7 +496,7 @@ router.post('/auth/change-password', async (req: Request, res: Response) => {
 
     return res.json({
       status: 'success',
-      authToken: !actor || isSelf ? authToken : undefined,
+      authToken: !actor || isSelfPrimary ? authToken : undefined,
       message: 'Password updated successfully'
     });
   } catch (err: any) {
@@ -331,32 +507,40 @@ router.post('/auth/change-password', async (req: Request, res: Response) => {
 router.post('/auth/forgot-password', async (req: Request, res: Response) => {
   try {
     const { email } = req.body;
-    if (!email || !email.trim()) {
+    if (!email || !String(email).trim()) {
       return res.status(400).json({ status: 'error', message: 'Email address is required' });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = String(email).trim().toLowerCase();
     const db = await getDb();
     const user = queryOne(db, 'SELECT * FROM users WHERE email IS NOT NULL AND LOWER(email) = ?', [cleanEmail]);
+    const loginRow = !user
+      ? queryOne(db, 'SELECT * FROM account_logins WHERE LOWER(email) = ?', [cleanEmail])
+      : null;
 
-    if (!user) {
+    if (!user && !loginRow) {
       return res.status(404).json({ status: 'error', message: 'No registered account found with that email address' });
     }
 
+    const targetUserId = user ? user.id : loginRow.user_id;
+    const targetLoginId = loginRow ? loginRow.id : null;
+    const targetEmail = user ? user.email : loginRow.email;
+    const targetName = user ? user.name : loginRow.name;
+
     // Generate random 6-digit numeric verification code
-    const resetCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const resetCode = String(crypto.randomInt(100000, 1000000));
     const resetId = `pr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 15 * 60 * 1000).toISOString(); // 15 mins
 
-    // Invalidate previous unused reset tokens for this user
-    db.run('UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0', [user.id]);
+    // Invalidate previous unused reset tokens for this email
+    db.run('UPDATE password_resets SET used = 1 WHERE LOWER(email) = ? AND used = 0', [cleanEmail]);
 
     // Insert new reset token
     db.run(
-      `INSERT INTO password_resets (id, user_id, email, token, expires_at, used, created_at)
-       VALUES (?, ?, ?, ?, ?, 0, ?)`,
-      [resetId, user.id, user.email, resetCode, expiresAt, now.toISOString()]
+      `INSERT INTO password_resets (id, user_id, login_id, email, token, expires_at, used, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+      [resetId, targetUserId, targetLoginId, targetEmail, resetCode, expiresAt, now.toISOString()]
     );
 
     // Retrieve settings for organization branding
@@ -373,30 +557,30 @@ router.post('/auth/forgot-password', async (req: Request, res: Response) => {
     try {
       const dispatchResult = await enqueueEmail(
         {
-          to: user.email,
-          toName: user.name,
+          to: targetEmail,
+          toName: targetName,
           subject: `${orgTitle} - Password Reset Verification Code`,
-          message: `Hello ${user.name},\n\nYou requested to reset your password for your ${orgTitle} account.\n\nYour 6-digit verification code is:\n\n${resetCode}\n\nThis verification code expires in 15 minutes.\n\nIf you did not request a password reset, please contact your administrator or ignore this email.\n\nSincerely,\n${fromName}`,
-          userId: user.id,
-          actorName: user.name,
+          message: `Hello ${targetName},\n\nYou requested to reset your password for your ${orgTitle} account.\n\nYour 6-digit verification code is:\n\n${resetCode}\n\nThis verification code expires in 15 minutes.\n\nIf you did not request a password reset, please contact your administrator or ignore this email.\n\nSincerely,\n${fromName}`,
+          userId: targetUserId,
+          actorName: targetName,
           auditAction: 'PASSWORD_RESET_REQUEST',
-          auditDetails: `Password reset code emailed to ${user.email}`,
+          auditDetails: `Password reset code emailed to ${targetEmail}`,
         },
         { priority: 1, waitForSend: true }
       );
       emailSent = dispatchResult.sent && !dispatchResult.simulated;
     } catch (mailErr: any) {
       console.warn('Failed to send reset email via SMTP:', mailErr.message);
-      addAuditLog(db, 'PASSWORD_RESET_SIMULATED', user.name, user.id, `Password reset code generated for ${user.email} (SMTP send failed)`);
+      addAuditLog(db, 'PASSWORD_RESET_SIMULATED', targetName, targetUserId, `Password reset code generated for ${targetEmail} (SMTP send failed)`);
       persistDb();
     }
 
     return res.json({
       status: 'success',
       message: emailSent
-        ? `A 6-digit password reset code has been sent to ${user.email}.`
+        ? `A 6-digit password reset code has been sent to ${targetEmail}.`
         : `Password reset code generated. (SMTP is not configured, code provided for instant testing)`,
-      email: user.email,
+      email: targetEmail,
       simulated: !emailSent,
       resetCode: !emailSent ? resetCode : undefined
     });
@@ -412,12 +596,12 @@ router.post('/auth/reset-password', async (req: Request, res: Response) => {
       return res.status(400).json({ status: 'error', message: 'Email, verification code, and new password are required' });
     }
 
-    if (newPassword.trim().length < 6) {
+    if (String(newPassword).trim().length < 6) {
       return res.status(400).json({ status: 'error', message: 'Password must be at least 6 characters' });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanCode = code.trim();
+    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanCode = String(code).trim();
     const db = await getDb();
 
     const reset = queryOne(
@@ -434,23 +618,37 @@ router.post('/auth/reset-password', async (req: Request, res: Response) => {
       return res.status(400).json({ status: 'error', message: 'Verification code has expired. Please request a new password reset.' });
     }
 
-    const user = queryOne(db, 'SELECT * FROM users WHERE id = ?', [reset.user_id]);
-    if (!user) {
-      return res.status(404).json({ status: 'error', message: 'User not found' });
-    }
-
     const salt = bcrypt.genSaltSync(10);
-    const hash = bcrypt.hashSync(newPassword.trim(), salt);
+    const hash = bcrypt.hashSync(String(newPassword).trim(), salt);
 
-    db.run(
-      'UPDATE users SET password_hash = ?, requires_password_change = 0 WHERE id = ?',
-      [hash, user.id]
-    );
+    if (reset.login_id) {
+      const loginRow = queryOne(db, 'SELECT * FROM account_logins WHERE id = ?', [reset.login_id]);
+      if (!loginRow) {
+        return res.status(404).json({ status: 'error', message: 'Login account not found' });
+      }
+      db.run(
+        'UPDATE account_logins SET password_hash = ?, requires_password_change = 0 WHERE id = ?',
+        [hash, loginRow.id]
+      );
+      db.run('UPDATE password_resets SET used = 1 WHERE id = ?', [reset.id]);
+      addAuditLog(db, 'PASSWORD_RESET_SUCCESS', loginRow.name, loginRow.user_id, `Password reset via verification code for ${loginRow.email}`);
+      persistDb();
+    } else {
+      const user = queryOne(db, 'SELECT * FROM users WHERE id = ?', [reset.user_id]);
+      if (!user) {
+        return res.status(404).json({ status: 'error', message: 'User not found' });
+      }
 
-    db.run('UPDATE password_resets SET used = 1 WHERE id = ?', [reset.id]);
+      db.run(
+        'UPDATE users SET password_hash = ?, requires_password_change = 0 WHERE id = ?',
+        [hash, user.id]
+      );
 
-    addAuditLog(db, 'PASSWORD_RESET_SUCCESS', user.name, user.id, `Password successfully reset via verification code`);
-    persistDb();
+      db.run('UPDATE password_resets SET used = 1 WHERE id = ?', [reset.id]);
+
+      addAuditLog(db, 'PASSWORD_RESET_SUCCESS', user.name, user.id, `Password successfully reset via verification code`);
+      persistDb();
+    }
 
     return res.json({
       status: 'success',
@@ -590,8 +788,39 @@ router.get('/data', async (_req: Request, res: Response) => {
       });
     }
 
+    // 2c. Fetch individual account logins (never select password_hash!)
+    const loginRows = queryAll(db, `
+      SELECT
+        id,
+        user_id as userId,
+        login_type as loginType,
+        student_id as studentId,
+        name,
+        email,
+        phone_number as phoneNumber,
+        requires_password_change as requiresPasswordChange,
+        created_at as createdAt
+      FROM account_logins
+      ORDER BY CASE WHEN login_type = 'parent' THEN 0 ELSE 1 END, name ASC
+    `);
+
+    const loginsByUser: Record<string, any[]> = {};
+    for (const l of loginRows) {
+      if (!loginsByUser[l.userId]) loginsByUser[l.userId] = [];
+      loginsByUser[l.userId].push({
+        ...l,
+        requiresPasswordChange: Boolean(l.requiresPasswordChange),
+      });
+    }
+
+    const actor = (res.locals.actor as AuthenticatedActor | null) || null;
+    const isAdminActor = actorHasAnyRole(actor, ['full', 'financial', 'asset']);
+
     const users = userRows.map(u => {
       const normalizedRoles = normalizeAdminRoles(u.adminRoles, u.isAdmin);
+      const canSeeLogins =
+        isAdminActor ||
+        Boolean(actor && actor.id === u.id && actor.loginType !== 'student');
       return {
         ...u,
         isAdmin: normalizedRoles.length > 0,
@@ -599,7 +828,8 @@ router.get('/data', async (_req: Request, res: Response) => {
         requiresPasswordChange: Boolean(u.requiresPasswordChange),
         needsReview: Boolean(u.needsReview),
         students: studentsByUser[u.id] || [],
-        notes: notesByUser[u.id] || []
+        notes: isAdminActor ? (notesByUser[u.id] || []) : [],
+        logins: canSeeLogins ? (loginsByUser[u.id] || []) : [],
       };
     });
 
@@ -615,6 +845,7 @@ router.get('/data', async (_req: Request, res: Response) => {
         fiscal_year as fiscalYear,
         description, 
         category, 
+        payment_type as paymentType,
         entity, 
         receipt_url as receiptFile, 
         original_tx_id as originalTxId, 
@@ -638,8 +869,10 @@ router.get('/data', async (_req: Request, res: Response) => {
         row.key === 'masterAccountEnabled' ||
         row.key === 'masterAccountMirroring' ||
         row.key === 'smtpSecure' ||
+        row.key === 'calendarEnabled' ||
         row.key === 'assetManagementEnabled' ||
-        row.key === 'musicLibraryEnabled'
+        row.key === 'musicLibraryEnabled' ||
+        row.key === 'studentShowFinancials'
       ) {
         settings[row.key] = row.value === '1';
       } else {
@@ -649,15 +882,20 @@ router.get('/data', async (_req: Request, res: Response) => {
     if (settings.masterAccountMirroring === undefined) {
       settings.masterAccountMirroring = true;
     }
+    if (settings.calendarEnabled === undefined) {
+      settings.calendarEnabled = true;
+    }
     if (settings.assetManagementEnabled === undefined) {
       settings.assetManagementEnabled = true;
     }
     if (settings.musicLibraryEnabled === undefined) {
       settings.musicLibraryEnabled = true;
     }
+    if (settings.studentShowFinancials === undefined) {
+      settings.studentShowFinancials = false;
+    }
 
     // 6. Fetch assets with student & parent context (redacting other families' custody PII for non-asset-admins)
-    const actor = (res.locals.actor as AuthenticatedActor | null) || null;
     const rawAssets = queryAssetsWithDetails(db);
     const assets = sanitizeAssetsForActor(rawAssets, actor);
 
@@ -674,10 +912,40 @@ router.get('/data', async (_req: Request, res: Response) => {
       settings.logo = '/default-logo.svg';
     }
 
+    // Strict server-side scoping when signed in via an individual Student login
+    let scopedUsers = users;
+    let scopedTransactions = transactions;
+    if (actor && actor.loginType === 'student') {
+      const showFin = Boolean(settings.studentShowFinancials);
+      scopedUsers = users
+        .filter(u => u.id === actor.id)
+        .map(u => {
+          const ownStudents = (u.students || [])
+            .filter((s: any) => s.id === actor.studentId)
+            .map((s: any) => ({
+              ...s,
+              balance: showFin ? s.balance : 0,
+            }));
+          const ownBalance = showFin
+            ? ownStudents.reduce((sum: number, s: any) => sum + (Number(s.balance) || 0), 0)
+            : 0;
+          return {
+            ...u,
+            balance: ownBalance,
+            students: ownStudents,
+            notes: [],
+            logins: [],
+          };
+        });
+      scopedTransactions = showFin
+        ? transactions.filter(t => t.userId === actor.id && t.studentId === actor.studentId)
+        : [];
+    }
+
     return res.json({
       status: 'success',
-      users,
-      transactions,
+      users: scopedUsers,
+      transactions: scopedTransactions,
       assets,
       settings,
       categories: { credit: creditCategories, debit: debitCategories }
@@ -721,6 +989,7 @@ router.post('/transactions', async (req: Request, res: Response) => {
       fiscalYear,
       description,
       category,
+      paymentType,
       entity,
       receiptFile,
       authorName
@@ -735,6 +1004,12 @@ router.post('/transactions', async (req: Request, res: Response) => {
     if (!parsedFy.valid) {
       return res.status(400).json({ status: 'error', message: 'Invalid fiscal year value' });
     }
+
+    const parsedPaymentType = parseOptionalPaymentType(paymentType);
+    if (!parsedPaymentType.valid) {
+      return res.status(400).json({ status: 'error', message: 'Invalid payment type. Allowed values: Cash, Check, Online/Card' });
+    }
+    const effectivePaymentType = type === 'credit' ? parsedPaymentType.value : null;
 
     const db = await getDb();
 
@@ -764,8 +1039,8 @@ router.post('/transactions', async (req: Request, res: Response) => {
     try {
       db.run(
         `INSERT INTO transactions 
-         (id, user_id, student_id, type, amount, date, fiscal_year, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+         (id, user_id, student_id, type, amount, date, fiscal_year, description, category, payment_type, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
         [
           txId,
           userId,
@@ -776,6 +1051,7 @@ router.post('/transactions', async (req: Request, res: Response) => {
           parsedFy.value,
           description || 'Transaction',
           category || (type === 'credit' ? 'Payment' : 'General'),
+          effectivePaymentType,
           entity || null,
           receiptFile || null,
           actor,
@@ -795,8 +1071,8 @@ router.post('/transactions', async (req: Request, res: Response) => {
 
         db.run(
           `INSERT INTO transactions 
-           (id, user_id, student_id, type, amount, date, fiscal_year, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
-           VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, ?, 'Fees', ?, NULL, ?, ?, ?, ?)`,
+           (id, user_id, student_id, type, amount, date, fiscal_year, description, category, payment_type, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+           VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, ?, 'Fees', ?, ?, NULL, ?, ?, ?, ?)`,
           [
             masterTxId,
             studentId || null,
@@ -804,6 +1080,7 @@ router.post('/transactions', async (req: Request, res: Response) => {
             txDate,
             parsedFy.value,
             masterDesc,
+            effectivePaymentType,
             studentName,
             txId,
             actor,
@@ -814,7 +1091,8 @@ router.post('/transactions', async (req: Request, res: Response) => {
       }
 
       const fyNote = parsedFy.value !== null ? ` [FY ${parsedFy.value}-${parsedFy.value + 1}]` : '';
-      addAuditLog(db, 'ADD_TRANSACTION', actor, null, `Created ${type} of $${numAmount} for user ${userId}${fyNote}`);
+      const ptNote = effectivePaymentType ? ` [${effectivePaymentType}]` : '';
+      addAuditLog(db, 'ADD_TRANSACTION', actor, null, `Created ${type} of $${numAmount} for user ${userId}${ptNote}${fyNote}`);
       db.run('COMMIT;');
       persistDb();
 
@@ -1048,6 +1326,7 @@ router.put('/transactions/:id', async (req: Request, res: Response) => {
       fiscalYear,
       description,
       category,
+      paymentType,
       entity,
       receiptFile,
       authorName
@@ -1071,6 +1350,16 @@ router.put('/transactions/:id', async (req: Request, res: Response) => {
         return res.status(400).json({ status: 'error', message: 'Invalid fiscal year value' });
       }
       nextFiscalYear = parsedFy.value;
+    }
+
+    let nextPaymentType: CreditPaymentTypeValue | null =
+      type === 'credit' ? (existing.payment_type ?? null) : null;
+    if (paymentType !== undefined) {
+      const parsedPt = parseOptionalPaymentType(paymentType);
+      if (!parsedPt.valid) {
+        return res.status(400).json({ status: 'error', message: 'Invalid payment type. Allowed values: Cash, Check, Online/Card' });
+      }
+      nextPaymentType = type === 'credit' ? parsedPt.value : null;
     }
 
     if (existing.user_id !== 'system_master_account') {
@@ -1106,6 +1395,7 @@ router.put('/transactions/:id', async (req: Request, res: Response) => {
           fiscal_year = ?,
           description = ?, 
           category = ?, 
+          payment_type = ?,
           entity = ?, 
           receipt_url = ?, 
           original_tx_id = CASE WHEN ? THEN NULL ELSE original_tx_id END,
@@ -1120,6 +1410,7 @@ router.put('/transactions/:id', async (req: Request, res: Response) => {
           nextFiscalYear,
           description,
           category || existing.category,
+          nextPaymentType,
           entity !== undefined ? entity : existing.entity,
           receiptFile !== undefined ? receiptFile : existing.receipt_url,
           clearLegacyOrigin ? 1 : 0,
@@ -1145,6 +1436,7 @@ router.put('/transactions/:id', async (req: Request, res: Response) => {
               date = ?, 
               fiscal_year = ?,
               description = ?, 
+              payment_type = ?,
               last_modified_by = ?, 
               last_modified_at = ?
              WHERE id = ?`,
@@ -1155,6 +1447,7 @@ router.put('/transactions/:id', async (req: Request, res: Response) => {
               date ? new Date(date).toISOString() : mirrored.date,
               nextFiscalYear,
               masterDesc,
+              nextPaymentType,
               actor,
               now,
               mirrored.id
@@ -1221,7 +1514,7 @@ router.delete('/transactions/:id', async (req: Request, res: Response) => {
 // Batch transactions
 router.post('/transactions/batch', async (req: Request, res: Response) => {
   try {
-    const { targets, type, amount, fiscalYear, description, category, authorName } = req.body;
+    const { targets, type, amount, fiscalYear, description, category, paymentType, authorName } = req.body;
     // targets = array of { userId, studentId }
     const numAmount = parseFloat(amount);
     if (!Array.isArray(targets) || targets.length === 0 || isNaN(numAmount) || numAmount <= 0) {
@@ -1232,6 +1525,12 @@ router.post('/transactions/batch', async (req: Request, res: Response) => {
     if (!parsedFy.valid) {
       return res.status(400).json({ status: 'error', message: 'Invalid fiscal year value' });
     }
+
+    const parsedPt = parseOptionalPaymentType(paymentType);
+    if (!parsedPt.valid) {
+      return res.status(400).json({ status: 'error', message: 'Invalid payment type. Allowed values: Cash, Check, Online/Card' });
+    }
+    const effectivePaymentType = type === 'credit' ? parsedPt.value : null;
 
     const db = await getDb();
 
@@ -1268,8 +1567,8 @@ router.post('/transactions/batch', async (req: Request, res: Response) => {
         const txId = `tx_batch_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`;
         db.run(
           `INSERT INTO transactions 
-           (id, user_id, student_id, type, amount, date, fiscal_year, description, category, created_by, last_modified_by, last_modified_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, user_id, student_id, type, amount, date, fiscal_year, description, category, payment_type, created_by, last_modified_by, last_modified_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             txId,
             t.userId,
@@ -1280,6 +1579,7 @@ router.post('/transactions/batch', async (req: Request, res: Response) => {
             parsedFy.value,
             `${description} (Batch)`,
             category || (type === 'credit' ? 'Payment' : 'General'),
+            effectivePaymentType,
             actor,
             actor,
             now
@@ -1293,8 +1593,8 @@ router.post('/transactions/batch', async (req: Request, res: Response) => {
           const masterDesc = `${description} from ${studentName}`;
           db.run(
             `INSERT INTO transactions 
-             (id, user_id, student_id, type, amount, date, fiscal_year, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
-             VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, ?, 'Fees', ?, NULL, ?, ?, ?, ?)`,
+             (id, user_id, student_id, type, amount, date, fiscal_year, description, category, payment_type, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+             VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, ?, 'Fees', ?, ?, NULL, ?, ?, ?, ?)`,
             [
               masterTxId,
               t.studentId || null,
@@ -1302,6 +1602,7 @@ router.post('/transactions/batch', async (req: Request, res: Response) => {
               now,
               parsedFy.value,
               masterDesc,
+              effectivePaymentType,
               studentName,
               txId,
               actor,
@@ -1313,7 +1614,8 @@ router.post('/transactions/batch', async (req: Request, res: Response) => {
       }
 
       const fyNote = parsedFy.value !== null ? ` [FY ${parsedFy.value}-${parsedFy.value + 1}]` : '';
-      addAuditLog(db, 'BATCH_TRANSACTIONS', actor, null, `Applied batch ${type} of $${numAmount} to ${targets.length} targets${fyNote}`);
+      const ptNote = effectivePaymentType ? ` [${effectivePaymentType}]` : '';
+      addAuditLog(db, 'BATCH_TRANSACTIONS', actor, null, `Applied batch ${type} of $${numAmount} to ${targets.length} targets${ptNote}${fyNote}`);
       db.run('COMMIT;');
       persistDb();
 
@@ -1575,6 +1877,9 @@ router.delete(['/students/:id', '/users/:userId/students/:id'], async (req: Requ
       // Release any assets checked out to this student back to available
       releaseAssetsForStudentIds(db, [id], `Automatically checked in because student ${student.name} was deleted`, actor);
 
+      // Delete any student login tied to this student
+      db.run('DELETE FROM account_logins WHERE student_id = ?', [id]);
+
       // Delete the student record
       db.run('DELETE FROM students WHERE id = ?', [id]);
 
@@ -1802,9 +2107,8 @@ router.post('/users', async (req: Request, res: Response) => {
 
     const db = await getDb();
     if (cleanEmail) {
-      const existing = queryOne(db, 'SELECT id FROM users WHERE LOWER(email) = LOWER(?)', [cleanEmail]);
-      if (existing) {
-        return res.status(400).json({ status: 'error', message: 'A user with this email already exists' });
+      if (isEmailTaken(db, cleanEmail)) {
+        return res.status(400).json({ status: 'error', message: 'A login with this email already exists' });
       }
     }
 
@@ -1989,11 +2293,18 @@ router.put('/users/:id', async (req: Request, res: Response) => {
       }
     }
 
-    const isSelf = actor?.id === id;
+    if (actor?.loginType === 'student') {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Access denied: Student logins cannot modify family account details.',
+      });
+    }
+
+    const isSelf = actor?.id === id && actor.loginType === 'primary';
 
     // Authorization matrix for PUT /users/:id:
     // - Changing admin roles or editing another admin account requires Full Admin.
-    // - Self-profile update (without changing roles) is allowed for the authenticated user.
+    // - Self-profile update (without changing roles) is allowed for the primary account holder.
     // - Editing a non-admin family account requires Financial Admin or Full Admin.
     if (roleChangeRequested) {
       if (!actorHasAnyRole(actor, ['full'])) {
@@ -2031,9 +2342,8 @@ router.put('/users/:id', async (req: Request, res: Response) => {
 
     const cleanEmail = email && typeof email === 'string' && email.trim() ? email.trim() : null;
     if (cleanEmail) {
-      const existingEmail = queryOne(db, 'SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND id != ?', [cleanEmail, id]);
-      if (existingEmail) {
-        return res.status(400).json({ status: 'error', message: 'A user with this email already exists' });
+      if (isEmailTaken(db, cleanEmail, { userId: id })) {
+        return res.status(400).json({ status: 'error', message: 'A login with this email already exists' });
       }
     }
 
@@ -2144,6 +2454,9 @@ router.put('/users/:id', async (req: Request, res: Response) => {
             `Automatically checked in because student was removed from account ${name.trim()}`,
             actor?.name || 'Admin'
           );
+          for (const removedId of removedStudentIds) {
+            db.run('DELETE FROM account_logins WHERE student_id = ?', [removedId]);
+          }
         }
       }
 
@@ -2250,8 +2563,9 @@ router.delete('/users/:id', async (req: Request, res: Response) => {
         );
       }
 
-      // Delete non-master transactions, students, notes, and user
+      // Delete non-master transactions, students, notes, individual logins, and user
       db.run('DELETE FROM transactions WHERE user_id = ? AND user_id != "system_master_account"', [id]);
+      db.run('DELETE FROM account_logins WHERE user_id = ?', [id]);
       db.run('DELETE FROM students WHERE user_id = ?', [id]);
       db.run('DELETE FROM user_notes WHERE user_id = ?', [id]);
       db.run('DELETE FROM users WHERE id = ?', [id]);
@@ -2271,6 +2585,260 @@ router.delete('/users/:id', async (req: Request, res: Response) => {
       db.run('ROLLBACK;');
       throw innerErr;
     }
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// ==========================================
+// INDIVIDUAL PARENT & STUDENT LOGINS CRUD
+// ==========================================
+
+router.post('/users/:userId/logins', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const { userId } = req.params;
+    const { loginType, studentId, name, email, phoneNumber, initialPassword, requiresPasswordChange } = req.body;
+
+    if (loginType !== 'parent' && loginType !== 'student') {
+      return res.status(400).json({ status: 'error', message: 'Login type must be "parent" or "student".' });
+    }
+
+    const cleanName = typeof name === 'string' ? name.trim() : '';
+    const cleanEmail = typeof email === 'string' ? email.trim() : '';
+    if (!cleanName) {
+      return res.status(400).json({ status: 'error', message: 'Name is required.' });
+    }
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ status: 'error', message: 'A valid email address is required.' });
+    }
+
+    const db = await getDb();
+    const targetUser = queryOne(db, 'SELECT * FROM users WHERE id = ?', [userId]);
+    if (!targetUser || targetUser.id === 'system_master_account') {
+      return res.status(404).json({ status: 'error', message: 'Family account not found.' });
+    }
+
+    const targetRoles = normalizeAdminRoles(targetUser.admin_roles, targetUser.is_admin);
+    if (!canManageAccountLogins(actor, userId, targetRoles)) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Access denied: You are not authorized to add logins to this family account.',
+      });
+    }
+
+    if (isEmailTaken(db, cleanEmail)) {
+      return res.status(400).json({ status: 'error', message: 'A login with this email already exists.' });
+    }
+
+    let resolvedStudentId: string | null = null;
+    if (loginType === 'student') {
+      if (!studentId || typeof studentId !== 'string') {
+        return res.status(400).json({ status: 'error', message: 'Please select a student for this student login.' });
+      }
+      const student = queryOne(db, 'SELECT id, name FROM students WHERE id = ? AND user_id = ?', [studentId, userId]);
+      if (!student) {
+        return res.status(400).json({ status: 'error', message: 'Selected student does not belong to this family account.' });
+      }
+      const existingStudentLogin = queryOne(
+        db,
+        "SELECT id FROM account_logins WHERE student_id = ? AND login_type = 'student'",
+        [student.id]
+      );
+      if (existingStudentLogin) {
+        return res.status(400).json({
+          status: 'error',
+          message: `${student.name} already has a student login. Edit or reset it instead.`,
+        });
+      }
+      resolvedStudentId = String(student.id);
+    }
+
+    const providedPass = typeof initialPassword === 'string' ? initialPassword.trim() : '';
+    if (providedPass && providedPass.length < 6) {
+      return res.status(400).json({ status: 'error', message: 'Password must be at least 6 characters.' });
+    }
+    const finalPassword = providedPass || crypto.randomBytes(6).toString('base64url');
+    const hash = bcrypt.hashSync(finalPassword, bcrypt.genSaltSync(10));
+    const mustChange = requiresPasswordChange !== undefined ? (requiresPasswordChange ? 1 : 0) : 1;
+
+    const loginId = `login_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const now = new Date().toISOString();
+    const cleanPhone = typeof phoneNumber === 'string' && phoneNumber.trim() ? phoneNumber.trim() : null;
+
+    db.run(
+      `INSERT INTO account_logins (id, user_id, login_type, student_id, name, email, phone_number, password_hash, requires_password_change, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [loginId, userId, loginType, resolvedStudentId, cleanName, cleanEmail, cleanPhone, hash, mustChange, now]
+    );
+
+    addAuditLog(
+      db,
+      'CREATE_ACCOUNT_LOGIN',
+      actor?.name || 'User',
+      actor?.id || null,
+      `Created ${loginType} login for ${cleanName} (${cleanEmail}) on account ${targetUser.name}`
+    );
+    persistDb();
+
+    return res.json({
+      status: 'success',
+      tempPassword: finalPassword,
+      login: {
+        id: loginId,
+        userId,
+        loginType,
+        studentId: resolvedStudentId,
+        name: cleanName,
+        email: cleanEmail,
+        phoneNumber: cleanPhone,
+        requiresPasswordChange: Boolean(mustChange),
+        createdAt: now,
+      },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.put('/users/:userId/logins/:loginId', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const { userId, loginId } = req.params;
+    const { name, email, phoneNumber, newPassword, requiresPasswordChange } = req.body;
+
+    const db = await getDb();
+    const targetUser = queryOne(db, 'SELECT * FROM users WHERE id = ?', [userId]);
+    if (!targetUser || targetUser.id === 'system_master_account') {
+      return res.status(404).json({ status: 'error', message: 'Family account not found.' });
+    }
+
+    const existingLogin = queryOne(
+      db,
+      'SELECT * FROM account_logins WHERE id = ? AND user_id = ?',
+      [loginId, userId]
+    );
+    if (!existingLogin) {
+      return res.status(404).json({ status: 'error', message: 'Login not found.' });
+    }
+
+    const targetRoles = normalizeAdminRoles(targetUser.admin_roles, targetUser.is_admin);
+    if (!canManageAccountLogins(actor, userId, targetRoles)) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Access denied: You are not authorized to update logins on this family account.',
+      });
+    }
+
+    const cleanName = typeof name === 'string' && name.trim() ? name.trim() : existingLogin.name;
+    const cleanEmail = typeof email === 'string' && email.trim() ? email.trim() : existingLogin.email;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ status: 'error', message: 'A valid email address is required.' });
+    }
+    if (isEmailTaken(db, cleanEmail, { loginId })) {
+      return res.status(400).json({ status: 'error', message: 'A login with this email already exists.' });
+    }
+
+    const cleanPhone =
+      phoneNumber !== undefined
+        ? (typeof phoneNumber === 'string' && phoneNumber.trim() ? phoneNumber.trim() : null)
+        : existingLogin.phone_number;
+
+    let hash = existingLogin.password_hash;
+    let mustChange = existingLogin.requires_password_change;
+    const providedPass = typeof newPassword === 'string' ? newPassword.trim() : '';
+    if (providedPass) {
+      if (providedPass.length < 6) {
+        return res.status(400).json({ status: 'error', message: 'Password must be at least 6 characters.' });
+      }
+      hash = bcrypt.hashSync(providedPass, bcrypt.genSaltSync(10));
+      mustChange = requiresPasswordChange !== undefined ? (requiresPasswordChange ? 1 : 0) : 0;
+    } else if (requiresPasswordChange !== undefined) {
+      mustChange = requiresPasswordChange ? 1 : 0;
+    }
+
+    db.run(
+      `UPDATE account_logins
+       SET name = ?, email = ?, phone_number = ?, password_hash = ?, requires_password_change = ?
+       WHERE id = ? AND user_id = ?`,
+      [cleanName, cleanEmail, cleanPhone, hash, mustChange, loginId, userId]
+    );
+
+    addAuditLog(
+      db,
+      'UPDATE_ACCOUNT_LOGIN',
+      actor?.name || 'User',
+      actor?.id || null,
+      `Updated ${existingLogin.login_type} login ${cleanName} (${cleanEmail}) on account ${targetUser.name}`
+    );
+    persistDb();
+
+    return res.json({
+      status: 'success',
+      login: {
+        id: existingLogin.id,
+        userId,
+        loginType: existingLogin.login_type,
+        studentId: existingLogin.student_id || null,
+        name: cleanName,
+        email: cleanEmail,
+        phoneNumber: cleanPhone,
+        requiresPasswordChange: Boolean(mustChange),
+        createdAt: existingLogin.created_at,
+      },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+router.delete('/users/:userId/logins/:loginId', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const { userId, loginId } = req.params;
+
+    if (actor?.loginId === loginId) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'You cannot delete the login you are currently signed in with.',
+      });
+    }
+
+    const db = await getDb();
+    const targetUser = queryOne(db, 'SELECT * FROM users WHERE id = ?', [userId]);
+    if (!targetUser || targetUser.id === 'system_master_account') {
+      return res.status(404).json({ status: 'error', message: 'Family account not found.' });
+    }
+
+    const existingLogin = queryOne(
+      db,
+      'SELECT * FROM account_logins WHERE id = ? AND user_id = ?',
+      [loginId, userId]
+    );
+    if (!existingLogin) {
+      return res.status(404).json({ status: 'error', message: 'Login not found.' });
+    }
+
+    const targetRoles = normalizeAdminRoles(targetUser.admin_roles, targetUser.is_admin);
+    if (!canManageAccountLogins(actor, userId, targetRoles)) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Access denied: You are not authorized to remove logins on this family account.',
+      });
+    }
+
+    db.run('DELETE FROM account_logins WHERE id = ? AND user_id = ?', [loginId, userId]);
+
+    addAuditLog(
+      db,
+      'DELETE_ACCOUNT_LOGIN',
+      actor?.name || 'User',
+      actor?.id || null,
+      `Removed ${existingLogin.login_type} login ${existingLogin.name} (${existingLogin.email}) from account ${targetUser.name}`
+    );
+    persistDb();
+
+    return res.json({ status: 'success' });
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: err.message });
   }
@@ -2809,14 +3377,8 @@ router.post('/settings', async (req: Request, res: Response) => {
 
     db.run('BEGIN TRANSACTION;');
     try {
-      if (newSettings.calendarFeedUrl !== undefined) {
-        if (typeof newSettings.calendarFeedUrl === 'string' && newSettings.calendarFeedUrl.trim()) {
-          newSettings.calendarFeedUrl = normalizeCalendarUrl(newSettings.calendarFeedUrl);
-        }
-        clearFeedCache();
-      }
-
       for (const [key, value] of Object.entries(newSettings)) {
+        if (key === 'calendarFeedUrl') continue;
         const valStr = typeof value === 'boolean' ? (value ? '1' : '0') : String(value ?? '');
         db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, valStr]);
       }
@@ -3108,8 +3670,8 @@ router.post('/payments/square/process', async (req: Request, res: Response) => {
       // 1. Credit student account
       db.run(
         `INSERT INTO transactions
-         (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
-         VALUES (?, ?, ?, 'credit', ?, ?, ?, 'Payment', ?, ?, NULL, 'Square Payments API', 'Square Payments API', ?)`,
+         (id, user_id, student_id, type, amount, date, description, category, payment_type, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+         VALUES (?, ?, ?, 'credit', ?, ?, ?, 'Payment', 'Online/Card', ?, ?, NULL, 'Square Payments API', 'Square Payments API', ?)`,
         [
           txId,
           userId,
@@ -3130,8 +3692,8 @@ router.post('/payments/square/process', async (req: Request, res: Response) => {
 
         db.run(
           `INSERT INTO transactions
-           (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
-           VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, 'Fees', ?, NULL, ?, 'Square Payments API', 'Square Payments API', ?)`,
+           (id, user_id, student_id, type, amount, date, description, category, payment_type, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+           VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, 'Fees', 'Online/Card', ?, NULL, ?, 'Square Payments API', 'Square Payments API', ?)`,
           [
             masterTxId,
             studentRow.id,
@@ -3604,8 +4166,8 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
 
           db.run(
             `INSERT INTO transactions
-             (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
-             VALUES (?, 'system_master_account', NULL, 'credit', ?, ?, ?, 'Donation', ?, ?, NULL, 'Public Payment Portal', 'Public Payment Portal', ?)`,
+             (id, user_id, student_id, type, amount, date, description, category, payment_type, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+             VALUES (?, 'system_master_account', NULL, 'credit', ?, ?, ?, 'Donation', 'Online/Card', ?, ?, NULL, 'Public Payment Portal', 'Public Payment Portal', ?)`,
             [
               donationTxId,
               numAmount,
@@ -3659,8 +4221,8 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
     try {
       db.run(
         `INSERT INTO transactions
-         (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
-         VALUES (?, ?, ?, 'credit', ?, ?, ?, 'Payment', ?, ?, NULL, 'Public Payment Portal', 'Public Payment Portal', ?)`,
+         (id, user_id, student_id, type, amount, date, description, category, payment_type, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+         VALUES (?, ?, ?, 'credit', ?, ?, ?, 'Payment', 'Online/Card', ?, ?, NULL, 'Public Payment Portal', 'Public Payment Portal', ?)`,
         [
           txId,
           userRow.id,
@@ -3679,8 +4241,8 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
         const masterDesc = `Public Online Payment: ${trimmedDescription} from ${effectiveStudentName}`;
         db.run(
           `INSERT INTO transactions
-           (id, user_id, student_id, type, amount, date, description, category, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
-           VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, 'Fees', ?, NULL, ?, 'Public Payment Portal', 'Public Payment Portal', ?)`,
+           (id, user_id, student_id, type, amount, date, description, category, payment_type, entity, receipt_url, original_tx_id, created_by, last_modified_by, last_modified_at)
+           VALUES (?, 'system_master_account', ?, 'credit', ?, ?, ?, 'Fees', 'Online/Card', ?, NULL, ?, 'Public Payment Portal', 'Public Payment Portal', ?)`,
           [
             masterTxId,
             studentRow.id,
@@ -3811,94 +4373,432 @@ router.get('/system/health', async (_req: Request, res: Response) => {
 });
 
 // ==========================================
-// EXTERNAL CALENDAR FEED (MICROSOFT 365 / GOOGLE CALENDAR)
+// NATIVE CALENDAR & EVENT MANAGEMENT
 // ==========================================
 
-router.get('/calendar/events', async (req: Request, res: Response) => {
+function mapCalendarEventRow(row: any): NativeCalendarEvent {
+  return {
+    id: String(row.id),
+    uid: `${row.id}@ledgersystem.local`,
+    title: String(row.title || ''),
+    description: String(row.description || ''),
+    category: String(row.category || 'General'),
+    location: String(row.location || ''),
+    locationAddress: row.location_address || null,
+    latitude: typeof row.latitude === 'number' && Number.isFinite(row.latitude) ? row.latitude : null,
+    longitude: typeof row.longitude === 'number' && Number.isFinite(row.longitude) ? row.longitude : null,
+    placeId: row.place_id || null,
+    start: String(row.start_date),
+    end: String(row.end_date),
+    isAllDay: Boolean(row.is_all_day),
+    startDateStr: row.start_date_str || null,
+    endDateStr: row.end_date_str || null,
+    status: 'CONFIRMED',
+    createdBy: row.created_by || null,
+    createdAt: row.created_at || null,
+    updatedAt: row.updated_at || null,
+  };
+}
+
+function getCalendarConfig(db: any): { enabled: boolean; calendarName: string } {
+  const rows = queryAll(db, "SELECT key, value FROM settings WHERE key IN ('calendarEnabled', 'calendarName', 'title')");
+  const map: Record<string, string> = {};
+  rows.forEach(r => { map[r.key] = r.value; });
+  const enabled = map['calendarEnabled'] === undefined ? true : map['calendarEnabled'] === '1';
+  const calendarName = (map['calendarName'] || '').trim() || (map['title'] ? `${map['title'].trim()} Calendar` : 'Organization Calendar');
+  return { enabled, calendarName };
+}
+
+function validateAndNormalizeCalendarPayload(body: any): {
+  ok: true;
+  data: {
+    title: string;
+    description: string;
+    category: string;
+    location: string;
+    locationAddress: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    placeId: string | null;
+    startDate: string;
+    endDate: string;
+    isAllDay: boolean;
+    startDateStr: string | null;
+    endDateStr: string | null;
+  };
+} | { ok: false; message: string } {
+  const title = typeof body?.title === 'string' ? body.title.trim() : '';
+  if (!title) return { ok: false, message: 'Event title is required.' };
+  if (title.length > 200) return { ok: false, message: 'Event title must be 200 characters or fewer.' };
+
+  const description = typeof body?.description === 'string' ? body.description.trim().slice(0, 4000) : '';
+  const categoryRaw = typeof body?.category === 'string' ? body.category.trim() : '';
+  const category = (categoryRaw || 'General').slice(0, 60);
+  const location = typeof body?.location === 'string' ? body.location.trim().slice(0, 250) : '';
+  const locationAddress =
+    typeof body?.locationAddress === 'string' && body.locationAddress.trim()
+      ? body.locationAddress.trim().slice(0, 400)
+      : null;
+  const placeId =
+    typeof body?.placeId === 'string' && body.placeId.trim()
+      ? body.placeId.trim().slice(0, 200)
+      : null;
+
+  let latitude: number | null = null;
+  let longitude: number | null = null;
+  if (body?.latitude !== undefined && body?.latitude !== null && body?.latitude !== '') {
+    const parsedLat = Number(body.latitude);
+    if (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90) {
+      return { ok: false, message: 'Invalid latitude coordinate.' };
+    }
+    latitude = parsedLat;
+  }
+  if (body?.longitude !== undefined && body?.longitude !== null && body?.longitude !== '') {
+    const parsedLng = Number(body.longitude);
+    if (!Number.isFinite(parsedLng) || parsedLng < -180 || parsedLng > 180) {
+      return { ok: false, message: 'Invalid longitude coordinate.' };
+    }
+    longitude = parsedLng;
+  }
+  if ((latitude === null) !== (longitude === null)) {
+    latitude = null;
+    longitude = null;
+  }
+
+  const isAllDay = Boolean(body?.isAllDay);
+  const dateOnlyRegex = /^\d{4}-\d{2}-\d{2}$/;
+
+  let startDate: string;
+  let endDate: string;
+  let startDateStr: string | null = null;
+  let endDateStr: string | null = null;
+
+  if (isAllDay) {
+    const rawStartStr =
+      typeof body?.startDateStr === 'string' && dateOnlyRegex.test(body.startDateStr.trim())
+        ? body.startDateStr.trim()
+        : typeof body?.start === 'string' && dateOnlyRegex.test(body.start.trim().slice(0, 10))
+        ? body.start.trim().slice(0, 10)
+        : '';
+    if (!rawStartStr) {
+      return { ok: false, message: 'A valid start date (YYYY-MM-DD) is required for all-day events.' };
+    }
+    const rawEndStr =
+      typeof body?.endDateStr === 'string' && dateOnlyRegex.test(body.endDateStr.trim())
+        ? body.endDateStr.trim()
+        : typeof body?.end === 'string' && dateOnlyRegex.test(body.end.trim().slice(0, 10))
+        ? body.end.trim().slice(0, 10)
+        : rawStartStr;
+
+    if (rawEndStr < rawStartStr) {
+      return { ok: false, message: 'End date cannot be earlier than start date.' };
+    }
+    startDateStr = rawStartStr;
+    endDateStr = rawEndStr;
+    startDate = `${rawStartStr}T12:00:00.000Z`;
+    endDate = `${rawEndStr}T12:00:00.000Z`;
+  } else {
+    const parsedStart = new Date(body?.start);
+    if (!body?.start || isNaN(parsedStart.getTime())) {
+      return { ok: false, message: 'A valid start date and time is required.' };
+    }
+    const parsedEnd = body?.end ? new Date(body.end) : new Date(parsedStart.getTime() + 60 * 60 * 1000);
+    if (isNaN(parsedEnd.getTime())) {
+      return { ok: false, message: 'A valid end date and time is required.' };
+    }
+    if (parsedEnd.getTime() < parsedStart.getTime()) {
+      return { ok: false, message: 'End time cannot be earlier than start time.' };
+    }
+    startDate = parsedStart.toISOString();
+    endDate = parsedEnd.toISOString();
+  }
+
+  return {
+    ok: true,
+    data: {
+      title,
+      description,
+      category,
+      location,
+      locationAddress,
+      latitude,
+      longitude,
+      placeId,
+      startDate,
+      endDate,
+      isAllDay,
+      startDateStr,
+      endDateStr,
+    },
+  };
+}
+
+router.get('/calendar/events', async (_req: Request, res: Response) => {
   try {
     const db = await getDb();
-    const rows = queryAll(db, "SELECT key, value FROM settings WHERE key IN ('calendarFeedUrl', 'calendarName', 'title')");
-    const map: Record<string, string> = {};
-    rows.forEach(r => { map[r.key] = r.value; });
+    const { enabled, calendarName } = getCalendarConfig(db);
 
-    const feedUrl = map['calendarFeedUrl']?.trim();
-    if (!feedUrl) {
+    if (!enabled) {
       return res.json({
         status: 'success',
-        configured: false,
-        calendarName: map['calendarName'] || map['title'] || 'Organization Calendar',
+        enabled: false,
+        calendarName,
         events: [],
         totalCount: 0,
       });
     }
 
-    const forceRefresh = req.query.force === 'true';
-    const { result } = await fetchCalendarFeed(feedUrl, { forceRefresh });
+    const rows = queryAll(db, 'SELECT * FROM calendar_events ORDER BY start_date ASC, title ASC');
+    const events = rows.map(mapCalendarEventRow);
 
     return res.json({
       status: 'success',
-      configured: true,
-      feedUrl,
-      calendarName: map['calendarName'] || result.calendarName || map['title'] || 'Organization Calendar',
-      calendarDescription: result.calendarDescription,
-      timezone: result.timezone,
-      isFreeBusy: result.isFreeBusy,
-      events: result.events,
-      totalCount: result.totalCount,
-      fetchedAt: result.fetchedAt,
+      enabled: true,
+      calendarName,
+      events,
+      totalCount: events.length,
     });
   } catch (err: any) {
     return res.status(500).json({
       status: 'error',
-      message: `Failed to fetch calendar feed: ${err.message}`,
+      message: `Failed to load calendar events: ${err.message}`,
     });
   }
 });
 
-router.post('/calendar/test-feed', async (req: Request, res: Response) => {
+router.post('/calendar/events', async (req: Request, res: Response) => {
   try {
-    const { url } = req.body || {};
-    if (!url || typeof url !== 'string' || !url.trim()) {
-      return res.status(400).json({ status: 'error', message: 'Calendar feed URL is required' });
+    const validated = validateAndNormalizeCalendarPayload(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ status: 'error', message: validated.message });
     }
 
-    const cleanUrl = normalizeCalendarUrl(url);
-    const { result } = await fetchCalendarFeed(cleanUrl, { forceRefresh: true });
+    const db = await getDb();
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const now = new Date().toISOString();
+    const id = `evt_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const d = validated.data;
 
+    db.run(
+      `INSERT INTO calendar_events (
+        id, title, description, category, location, location_address,
+        latitude, longitude, place_id, start_date, end_date, is_all_day,
+        start_date_str, end_date_str, created_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        d.title,
+        d.description,
+        d.category,
+        d.location,
+        d.locationAddress,
+        d.latitude,
+        d.longitude,
+        d.placeId,
+        d.startDate,
+        d.endDate,
+        d.isAllDay ? 1 : 0,
+        d.startDateStr,
+        d.endDateStr,
+        actor?.name || 'Admin',
+        now,
+        now,
+      ]
+    );
+
+    addAuditLog(
+      db,
+      'CALENDAR_EVENT_CREATED',
+      actor?.name || 'Admin',
+      actor?.id || null,
+      `Created calendar event "${d.title}" (${d.category}) starting ${d.isAllDay ? d.startDateStr : d.startDate}`
+    );
+    persistDb();
+
+    const createdRow = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [id]);
+    return res.status(201).json({
+      status: 'success',
+      event: mapCalendarEventRow(createdRow),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      status: 'error',
+      message: `Failed to create calendar event: ${err.message}`,
+    });
+  }
+});
+
+router.put('/calendar/events/:id', async (req: Request, res: Response) => {
+  try {
+    const eventId = String(req.params.id || '').trim();
+    if (!eventId) {
+      return res.status(400).json({ status: 'error', message: 'Event ID is required.' });
+    }
+
+    const validated = validateAndNormalizeCalendarPayload(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ status: 'error', message: validated.message });
+    }
+
+    const db = await getDb();
+    const existing = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [eventId]);
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Calendar event not found.' });
+    }
+
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const now = new Date().toISOString();
+    const d = validated.data;
+
+    db.run(
+      `UPDATE calendar_events SET
+        title = ?, description = ?, category = ?, location = ?, location_address = ?,
+        latitude = ?, longitude = ?, place_id = ?, start_date = ?, end_date = ?,
+        is_all_day = ?, start_date_str = ?, end_date_str = ?, updated_at = ?
+      WHERE id = ?`,
+      [
+        d.title,
+        d.description,
+        d.category,
+        d.location,
+        d.locationAddress,
+        d.latitude,
+        d.longitude,
+        d.placeId,
+        d.startDate,
+        d.endDate,
+        d.isAllDay ? 1 : 0,
+        d.startDateStr,
+        d.endDateStr,
+        now,
+        eventId,
+      ]
+    );
+
+    addAuditLog(
+      db,
+      'CALENDAR_EVENT_UPDATED',
+      actor?.name || 'Admin',
+      actor?.id || null,
+      `Updated calendar event "${d.title}" (${d.category})`
+    );
+    persistDb();
+
+    const updatedRow = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [eventId]);
     return res.json({
       status: 'success',
-      calendarName: result.calendarName,
-      calendarDescription: result.calendarDescription,
-      timezone: result.timezone,
-      isFreeBusy: result.isFreeBusy,
-      totalCount: result.totalCount,
-      sampleEvents: result.events.slice(0, 5),
-      message: `Connected successfully! Found ${result.totalCount} calendar events.`,
+      event: mapCalendarEventRow(updatedRow),
     });
   } catch (err: any) {
-    return res.status(400).json({
+    return res.status(500).json({
       status: 'error',
-      message: `Could not load calendar feed: ${err.message}`,
+      message: `Failed to update calendar event: ${err.message}`,
     });
   }
 });
 
-router.get('/calendar/export.ics', async (_req: Request, res: Response) => {
+router.delete('/calendar/events/:id', async (req: Request, res: Response) => {
   try {
-    const db = await getDb();
-    const row = queryOne(db, "SELECT value FROM settings WHERE key = 'calendarFeedUrl'");
-    const feedUrl = row?.value?.trim();
-
-    if (!feedUrl) {
-      return res.status(404).send('No calendar feed URL configured');
+    const eventId = String(req.params.id || '').trim();
+    if (!eventId) {
+      return res.status(400).json({ status: 'error', message: 'Event ID is required.' });
     }
 
-    const { rawIcs } = await fetchCalendarFeed(feedUrl);
+    const db = await getDb();
+    const existing = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [eventId]);
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Calendar event not found.' });
+    }
+
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    db.run('DELETE FROM calendar_events WHERE id = ?', [eventId]);
+
+    addAuditLog(
+      db,
+      'CALENDAR_EVENT_DELETED',
+      actor?.name || 'Admin',
+      actor?.id || null,
+      `Deleted calendar event "${existing.title}"`
+    );
+    persistDb();
+
+    return res.json({ status: 'success' });
+  } catch (err: any) {
+    return res.status(500).json({
+      status: 'error',
+      message: `Failed to delete calendar event: ${err.message}`,
+    });
+  }
+});
+
+router.get('/calendar/feed.ics', async (req: Request, res: Response) => {
+  try {
+    const db = await getDb();
+    const { enabled, calendarName } = getCalendarConfig(db);
+    if (!enabled) {
+      return res.status(404).send('Calendar feature is disabled');
+    }
+
+    const rows = queryAll(db, 'SELECT * FROM calendar_events ORDER BY start_date ASC, title ASC');
+    const events = rows.map(mapCalendarEventRow);
+    const hostDomain = (req.get('host') || 'ledgersystem.local').replace(/:\d+$/, '');
+    const ics = generateCalendarIcs(events, calendarName, hostDomain);
+
     res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="calendar.ics"');
-    return res.send(rawIcs);
+    res.setHeader('Content-Disposition', 'inline; filename="calendar-feed.ics"');
+    res.setHeader('Cache-Control', 'no-cache, max-age=300');
+    return res.send(ics);
+  } catch (err: any) {
+    return res.status(500).send(`Failed to generate calendar feed: ${err.message}`);
+  }
+});
+
+router.get('/calendar/export.ics', async (req: Request, res: Response) => {
+  try {
+    const db = await getDb();
+    const { enabled, calendarName } = getCalendarConfig(db);
+    if (!enabled) {
+      return res.status(404).send('Calendar feature is disabled');
+    }
+
+    const rows = queryAll(db, 'SELECT * FROM calendar_events ORDER BY start_date ASC, title ASC');
+    const events = rows.map(mapCalendarEventRow);
+    const hostDomain = (req.get('host') || 'ledgersystem.local').replace(/:\d+$/, '');
+    const ics = generateCalendarIcs(events, calendarName, hostDomain);
+    const safeFilename = calendarName.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 60) || 'calendar';
+
+    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}.ics"`);
+    return res.send(ics);
   } catch (err: any) {
     return res.status(500).send(`Failed to export calendar: ${err.message}`);
+  }
+});
+
+router.get('/calendar/events/:id.ics', async (req: Request, res: Response) => {
+  try {
+    const eventId = String(req.params.id || '').trim();
+    const db = await getDb();
+    const { enabled, calendarName } = getCalendarConfig(db);
+    if (!enabled) {
+      return res.status(404).send('Calendar feature is disabled');
+    }
+
+    const row = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [eventId]);
+    if (!row) {
+      return res.status(404).send('Event not found');
+    }
+
+    const event = mapCalendarEventRow(row);
+    const hostDomain = (req.get('host') || 'ledgersystem.local').replace(/:\d+$/, '');
+    const ics = generateSingleEventIcs(event, calendarName, hostDomain);
+    const safeTitle = event.title.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 50) || 'event';
+
+    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}.ics"`);
+    return res.send(ics);
+  } catch (err: any) {
+    return res.status(500).send(`Failed to export event: ${err.message}`);
   }
 });
 
@@ -4323,8 +5223,12 @@ function sanitizeAssetsForActor(assets: any[], actor: AuthenticatedActor | null)
     return assets;
   }
   const actorId = actor?.id || null;
+  const isStudentActor = actor?.loginType === 'student';
+  const actorStudentId = actor?.studentId || null;
   return assets.map(a => {
-    const isOwnCheckout = Boolean(actorId && a.checkedOutUserId && a.checkedOutUserId === actorId);
+    const isOwnCheckout = isStudentActor
+      ? Boolean(actorStudentId && a.checkedOutStudentId && a.checkedOutStudentId === actorStudentId)
+      : Boolean(actorId && a.checkedOutUserId && a.checkedOutUserId === actorId);
     if (isOwnCheckout) {
       return {
         ...a,

@@ -28,6 +28,7 @@ import {
   CheckCircle2,
   Package,
   Music,
+  Copy,
 } from 'lucide-react';
 import { SiteSettings, User } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -36,7 +37,7 @@ import {
   apiUploadLogo,
   apiRemoveLogo,
   apiTestSquareConnection,
-  apiTestCalendarFeed,
+  getCalendarFeedUrl,
 } from '../services/api';
 import { THEME_PALETTES, THEME_STYLES, ThemeStyleId } from './ThemeStyles';
 import { BackupRestoreManager } from './BackupRestoreManager';
@@ -73,17 +74,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     locationName?: string;
   } | null>(null);
   const [showSquareToken, setShowSquareToken] = useState(false);
-
-  // External Calendar Feed State
-  const [testingCalendarFeed, setTestingCalendarFeed] = useState(false);
-  const [calendarFeedStatus, setCalendarFeedStatus] = useState<{
-    success: boolean;
-    message: string;
-    calendarName?: string;
-    totalCount?: number;
-    isFreeBusy?: boolean;
-  } | null>(null);
-  const [showCalendarGuide, setShowCalendarGuide] = useState(false);
 
   const schoolYearInfo = getSchoolYearInfo(formData.schoolYearStart || '08-01');
 
@@ -158,64 +148,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onShowToast('Loaded sample Square sandbox credentials.', 'info');
   };
 
-  const handleTestCalendarFeed = async () => {
-    if (!formData.calendarFeedUrl?.trim()) {
-      onShowToast('Please provide a calendar feed URL to test.', 'error');
-      return;
-    }
-    setTestingCalendarFeed(true);
-    setCalendarFeedStatus(null);
+  const handleCopyCalendarFeedUrl = async () => {
+    const feedUrl = getCalendarFeedUrl();
     try {
-      const res = await apiTestCalendarFeed(formData.calendarFeedUrl.trim());
-      const isFreeBusyDetected =
-        res.isFreeBusy ||
-        (res.sampleEvents &&
-          res.sampleEvents.length > 0 &&
-          res.sampleEvents.every(e => e.title.trim().toLowerCase() === 'busy'));
-
-      setCalendarFeedStatus({
-        success: true,
-        message: res.message || 'Calendar feed verified successfully!',
-        calendarName: res.calendarName,
-        totalCount: res.totalCount,
-        isFreeBusy: Boolean(isFreeBusyDetected),
-      });
-      if (res.calendarName && !formData.calendarName?.trim()) {
-        setFormData(prev => ({ ...prev, calendarName: res.calendarName }));
-      }
-      if (isFreeBusyDetected) {
-        onShowToast(`Feed verified (${res.totalCount ?? 0} events), but Google Calendar is in Free/Busy mode.`, 'info');
-      } else {
-        onShowToast(`Feed verified! Found ${res.totalCount ?? 0} events.`, 'success');
-      }
-    } catch (err: any) {
-      setCalendarFeedStatus({
-        success: false,
-        message: err.message || 'Failed to connect to calendar feed.',
-      });
-      onShowToast(err.message || 'Failed to connect to calendar feed.', 'error');
-    } finally {
-      setTestingCalendarFeed(false);
+      await navigator.clipboard.writeText(feedUrl);
+      onShowToast('Calendar subscription URL copied to clipboard.', 'success');
+    } catch {
+      onShowToast('Unable to copy automatically — please select and copy the URL.', 'info');
     }
-  };
-
-  const handleFillSampleCalendarFeed = () => {
-    setFormData(prev => ({
-      ...prev,
-      calendarFeedUrl: 'https://calendar.google.com/calendar/ical/en.usa%23holiday%40group.v.calendar.google.com/public/basic.ics',
-      calendarName: prev.calendarName || 'School & District Calendar',
-    }));
-    onShowToast('Loaded sample public calendar feed URL.', 'info');
-  };
-
-  const handleClearCalendarFeed = () => {
-    setFormData(prev => ({
-      ...prev,
-      calendarFeedUrl: '',
-      calendarName: '',
-    }));
-    setCalendarFeedStatus(null);
-    onShowToast('Cleared calendar feed. Save Settings to remove from sidebar.', 'info');
   };
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1065,214 +1005,152 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            {/* External Calendar Feed Card (Microsoft 365 & Google Calendar) */}
+            {/* Native Event Calendar Module Configuration */}
             <div className="bg-slate-50/80 rounded-2xl p-5 border border-slate-200 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <div className="p-2 bg-indigo-100 text-indigo-700 rounded-xl">
-                    <Calendar className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h4 className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
-                      <span>External Calendar Feed (Microsoft 365 / Google Calendar)</span>
-                      {formData.calendarFeedUrl?.trim() ? (
-                        <span className="text-[10px] bg-emerald-100 text-emerald-700 font-semibold px-2 py-0.5 rounded-full">
-                          Sidebar Link Active
-                        </span>
-                      ) : (
-                        <span className="text-[10px] bg-slate-200 text-slate-600 font-semibold px-2 py-0.5 rounded-full">
-                          Not Configured
-                        </span>
-                      )}
-                    </h4>
-                    <p className="text-xs text-slate-500">
-                      Sync club or school events from Microsoft 365 or Google Calendar. The Calendar link appears in the sidebar only when a feed is configured.
-                    </p>
-                  </div>
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-amber-100 text-amber-700 rounded-xl shrink-0">
+                  <Calendar className="w-5 h-5" />
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => setShowCalendarGuide(!showCalendarGuide)}
-                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 self-start sm:self-auto"
-                >
-                  <span>{showCalendarGuide ? 'Hide Instructions' : 'How to get feed URL'}</span>
-                  <ExternalLink className="w-3 h-3" />
-                </button>
+                <div>
+                  <h4 className="text-sm font-bold text-slate-800">
+                    Event Calendar &amp; Subscriptions
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Manage rehearsals, concerts, fundraisers, and deadlines natively with category filters, venue details, dashboard previews, and iCal subscriptions.
+                  </p>
+                </div>
               </div>
 
-              {/* Instructions Callout */}
-              {showCalendarGuide && (
-                <div className="p-4 bg-white rounded-xl border border-indigo-200/80 shadow-2xs space-y-3 text-xs text-slate-700 animate-in fade-in">
-                  <div className="font-bold text-slate-800 flex items-center gap-1.5">
-                    <Sparkles className="w-4 h-4 text-indigo-600" />
-                    <span>How to retrieve your ICS / iCal Feed URL:</span>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {/* Google Calendar Instructions */}
-                    <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1.5">
-                      <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                        <span className="w-4 h-4 rounded bg-blue-600 text-white text-[10px] flex items-center justify-center font-bold">G</span>
-                        <span>Google Calendar</span>
-                      </div>
-                      <ol className="list-decimal list-inside space-y-1 text-slate-600 text-[11px] leading-relaxed">
-                        <li>Open Google Calendar in your web browser.</li>
-                        <li>Hover over your calendar in the left panel, click <strong>⋮ (Options)</strong> &gt; <strong>Settings and sharing</strong>.</li>
-                        <li>Scroll down to <strong>Integrate calendar</strong>.</li>
-                        <li>Copy the <strong>"Public address in iCal format"</strong> or <strong>"Secret address in iCal format"</strong>.</li>
-                        <li>Paste that URL into the Calendar Feed URL input below.</li>
-                      </ol>
-                    </div>
-
-                    {/* Microsoft 365 Instructions */}
-                    <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1.5">
-                      <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                        <span className="w-4 h-4 rounded bg-sky-600 text-white text-[10px] flex items-center justify-center font-bold">O</span>
-                        <span>Microsoft 365 / Outlook Web</span>
-                      </div>
-                      <ol className="list-decimal list-inside space-y-1 text-slate-600 text-[11px] leading-relaxed">
-                        <li>Open Outlook on the web (outlook.office.com).</li>
-                        <li>Click the <strong>Settings (gear icon)</strong> &gt; <strong>Calendar</strong> &gt; <strong>Shared calendars</strong>.</li>
-                        <li>Under <strong>Publish a calendar</strong>, select the calendar and choose <em>"Can view all details"</em>.</li>
-                        <li>Click <strong>Publish</strong>, then click the <strong>ICS link</strong> and select <em>"Copy link"</em>.</li>
-                        <li>Paste the link into the Calendar Feed URL input below.</li>
-                      </ol>
-                    </div>
-                  </div>
+              {formData.calendarEnabled !== false ? (
+                <div className="p-3.5 bg-amber-50/60 border border-amber-200/80 rounded-xl text-xs text-amber-950 leading-relaxed">
+                  <strong className="font-bold block mb-0.5">Native Calendar Active:</strong>
+                  Admins can create and edit events with categories and venue details. All signed-in users can browse Calendar &amp; Agenda views, see upcoming events (next 7 days) on their dashboard, download individual events, or subscribe in Google Calendar and Outlook.
+                </div>
+              ) : (
+                <div className="p-3.5 bg-white border border-slate-200 rounded-xl text-xs text-slate-600 leading-relaxed">
+                  The Event Calendar is currently disabled. The Calendar menu, dashboard upcoming events widget, and subscription feed are hidden. Existing events remain safely stored if you re-enable this feature later.
                 </div>
               )}
 
-              {/* Feed URL & Display Name inputs */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
-                    <span>Calendar Feed URL (iCal / .ics)</span>
-                    {formData.calendarFeedUrl?.trim() && (
-                      <span className="text-[10px] text-indigo-600 font-bold">
-                        {formData.calendarFeedUrl.startsWith('webcal://') ? 'webcal:// feed' : 'https:// feed'}
-                      </span>
-                    )}
-                  </label>
-                  <input
-                    type="url"
-                    placeholder="https://.../basic.ics or reachcalendar.ics or webcal://..."
-                    value={formData.calendarFeedUrl || ''}
-                    onChange={e => setFormData({ ...formData, calendarFeedUrl: e.target.value.trim() })}
-                    className="w-full px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-xs font-mono text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    Accepts standard RFC 5545 iCalendar feeds from Microsoft 365, Outlook, Google Calendar, or Apple iCloud.
-                  </p>
-                </div>
-
+              <div className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-white">
+                <input
+                  type="checkbox"
+                  id="calendarEnabled"
+                  checked={formData.calendarEnabled !== false}
+                  onChange={e =>
+                    setFormData({ ...formData, calendarEnabled: e.target.checked })
+                  }
+                  className="w-4 h-4 mt-0.5 text-amber-600 rounded border-slate-300 cursor-pointer"
+                />
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Calendar Display Name (Optional)
+                  <label
+                    htmlFor="calendarEnabled"
+                    className="text-xs font-semibold text-slate-800 cursor-pointer block"
+                  >
+                    Enable Organization Event Calendar
                   </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Band Calendar"
-                    value={formData.calendarName || ''}
-                    onChange={e => setFormData({ ...formData, calendarName: e.target.value })}
-                    className="w-full px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    Custom title shown in header and sidebar tooltip.
+                  <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                    Toggle this feature on or off for your organization. Turning it off hides Calendar navigation, Upcoming Events dashboard cards, and the public subscription feed without deleting saved events.
                   </p>
                 </div>
               </div>
 
-              {/* Test Feed Connection & Sample Buttons */}
-              <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleTestCalendarFeed}
-                    disabled={testingCalendarFeed || !formData.calendarFeedUrl?.trim()}
-                    className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs"
-                  >
-                    {testingCalendarFeed ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        <span>Fetching & Validating Feed...</span>
-                      </>
-                    ) : (
-                      <>
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>Test & Preview Feed</span>
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleFillSampleCalendarFeed}
-                    className="px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold transition-colors"
-                    title="Load public sample events feed"
-                  >
-                    Sample Feed
-                  </button>
-
-                  {formData.calendarFeedUrl && (
-                    <button
-                      type="button"
-                      onClick={handleClearCalendarFeed}
-                      className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-semibold transition-colors flex items-center gap-1"
-                      title="Clear feed and remove Calendar from sidebar"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      <span>Clear</span>
-                    </button>
-                  )}
-                </div>
-
-                {calendarFeedStatus && (
-                  <div className="w-full space-y-2 mt-1">
-                    <div
-                      className={`px-3 py-1.5 rounded-xl border text-xs flex items-center gap-2 ${
-                        calendarFeedStatus.success
-                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                          : 'bg-rose-50 border-rose-200 text-rose-800'
-                      }`}
-                    >
-                      {calendarFeedStatus.success ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      ) : (
-                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                      )}
-                      <span>
-                        {calendarFeedStatus.message}
-                        {calendarFeedStatus.totalCount !== undefined && (
-                          <span className="font-bold ml-1">
-                            ({calendarFeedStatus.totalCount} events parsed)
-                          </span>
-                        )}
-                      </span>
-                    </div>
-
-                    {calendarFeedStatus.isFreeBusy && (
-                      <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-2xs space-y-1.5 leading-relaxed">
-                        <div className="font-bold text-amber-950 flex items-center gap-1.5">
-                          <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                          <span>Google Calendar &ldquo;Free/Busy&rdquo; Privacy Mode Detected</span>
-                        </div>
-                        <p className="text-amber-800">
-                          Google Calendar is currently exporting events as <strong>&ldquo;Busy&rdquo;</strong> and hiding all-day &amp; transparent events.
-                          To display real event titles and all-day rehearsals:
-                        </p>
-                        <ul className="list-disc list-inside space-y-0.5 text-slate-700 pl-1">
-                          <li>
-                            <strong>Recommended:</strong> In Google Calendar Settings &gt; [Your Calendar] &gt; <em>Integrate calendar</em>, copy the <strong>Secret address in iCal format</strong> and paste it above.
-                          </li>
-                          <li>
-                            <strong>Or:</strong> Under <em>Access permissions for events</em>, switch from &ldquo;See only free/busy&rdquo; to <strong>&ldquo;See all event details&rdquo;</strong>.
-                          </li>
-                        </ul>
-                      </div>
-                    )}
+              {formData.calendarEnabled !== false && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Calendar Display Name (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Band & Booster Calendar"
+                      value={formData.calendarName || ''}
+                      onChange={e => setFormData({ ...formData, calendarName: e.target.value })}
+                      className="w-full px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Shown in the sidebar, Calendar page header, and subscribed iCal feeds.
+                    </p>
                   </div>
-                )}
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Live iCal Subscription Feed URL
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        readOnly
+                        value={getCalendarFeedUrl()}
+                        className="w-full px-3 py-2 bg-slate-100/80 rounded-xl border border-slate-200 text-[11px] font-mono text-slate-700 outline-none select-all"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleCopyCalendarFeedUrl}
+                        className="px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+                        title="Copy subscription feed URL"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Automatically updates subscribed Google Calendar, Outlook, and Apple Calendar clients.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Individual Parent & Student Logins Configuration */}
+            <div className="bg-slate-50/80 rounded-2xl p-5 border border-slate-200 space-y-4">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-blue-100 text-blue-700 rounded-xl shrink-0">
+                  <GraduationCap className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-bold text-slate-800">
+                    Individual Parent &amp; Student Logins
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Each family account supports multiple parent logins and individual student logins. Control whether student logins can view financial balances and transaction history.
+                  </p>
+                </div>
+              </div>
+
+              {formData.studentShowFinancials ? (
+                <div className="p-3.5 bg-blue-50/70 border border-blue-200 rounded-xl text-xs text-blue-950 leading-relaxed">
+                  <strong className="font-bold block mb-0.5">Student Financial View Enabled:</strong>
+                  Students signed in with their own login can view their own balance and transaction history (read-only), alongside their checked-out items, Calendar, and Music Library.
+                </div>
+              ) : (
+                <div className="p-3.5 bg-white border border-slate-200 rounded-xl text-xs text-slate-600 leading-relaxed">
+                  <strong className="font-bold text-slate-800 block mb-0.5">Student Financial View Hidden:</strong>
+                  Students signed in with their own login only see their profile, checked-out instruments/music, Calendar, and Music Library. Balances, payments, and transactions remain visible only to parents and admins.
+                </div>
+              )}
+
+              <div className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-white">
+                <input
+                  type="checkbox"
+                  id="studentShowFinancials"
+                  checked={Boolean(formData.studentShowFinancials)}
+                  onChange={e =>
+                    setFormData({ ...formData, studentShowFinancials: e.target.checked })
+                  }
+                  className="w-4 h-4 mt-0.5 text-blue-600 rounded border-slate-300 cursor-pointer"
+                />
+                <div>
+                  <label
+                    htmlFor="studentShowFinancials"
+                    className="text-xs font-semibold text-slate-800 cursor-pointer block"
+                  >
+                    Allow Student Logins to View Their Own Balance &amp; Transactions
+                  </label>
+                  <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                    When enabled, students can see read-only financial details scoped strictly to their own student profile (never siblings&rsquo; balances or family-wide notes).
+                  </p>
+                </div>
               </div>
             </div>
           </div>

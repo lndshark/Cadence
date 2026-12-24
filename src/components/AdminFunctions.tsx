@@ -57,6 +57,7 @@ import { BackupRestoreManager } from './BackupRestoreManager';
 import { BalanceReconciliation } from './BalanceReconciliation';
 import { TransactionCsvImportModal } from './modals/TransactionCsvImportModal';
 import { AdminRoleSelector, AdminRoleBadges } from './AdminRoleSelector';
+import { getAccountEmailRecipients } from '../utils/parentEmails';
 import {
   canManageRoles,
   canManageSettings,
@@ -177,6 +178,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   const [emailTarget, setEmailTarget] = useState<'negative' | 'gradYear' | 'custom' | 'all'>('negative');
   const [emailGradYear, setEmailGradYear] = useState('');
   const [selectedCustomUserIds, setSelectedCustomUserIds] = useState<string[]>([]);
+  const [includeStudentLogins, setIncludeStudentLogins] = useState(true);
   const [emailSubject, setEmailSubject] = useState('');
   const [emailBody, setEmailBody] = useState('');
   const [isSending, setIsSending] = useState(false);
@@ -991,7 +993,29 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       targets = users.filter(u => u.id !== 'system_master_account' && (u.isAdmin || (u.students || []).some(s => !s.isInactive)));
     }
 
-    const emailableTargets = targets.filter(u => u.email && u.email.trim());
+    const resolveRecipientsForAccount = (u: User) => {
+      if (!includeStudentLogins) {
+        return getAccountEmailRecipients(u, { includeStudents: false });
+      }
+      if (emailTarget === 'gradYear') {
+        const matchingStudentIds = (u.students || [])
+          .filter(s => !s.isInactive && String(s.graduationYear) === emailGradYear)
+          .map(s => s.id);
+        return getAccountEmailRecipients(u, {
+          includeStudents: true,
+          studentIds: matchingStudentIds,
+        });
+      }
+      if (emailTarget === 'custom') {
+        return getAccountEmailRecipients(u, { includeStudents: true });
+      }
+      return getAccountEmailRecipients(u, {
+        includeStudents: true,
+        activeStudentsOnly: true,
+      });
+    };
+
+    const emailableTargets = targets.filter(u => resolveRecipientsForAccount(u).length > 0);
 
     if (emailableTargets.length === 0) {
       setStatusNotice({ type: 'error', text: 'No recipients with a valid email address match the selected criteria.' });
@@ -1000,19 +1024,22 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
 
     setIsSending(true);
     try {
-      const batchPayload = emailableTargets.map(u => {
-        const personalized = emailBody
-          .replace(/{name}/g, u.name)
-          .replace(/{balance}/g, formatCurrency(u.balance))
-          .replace(/{treasurerName}/g, siteSettings.treasurerName || 'Treasurer');
+      const batchPayload = emailableTargets.flatMap(u => {
+        const recipients = resolveRecipientsForAccount(u);
+        return recipients.map(r => {
+          const personalized = emailBody
+            .replace(/{name}/g, r.name || u.name)
+            .replace(/{balance}/g, formatCurrency(u.balance))
+            .replace(/{treasurerName}/g, siteSettings.treasurerName || 'Treasurer');
 
-        return {
-          to: u.email!,
-          toName: u.name,
-          subject: emailSubject,
-          message: personalized,
-          userId: u.id,
-        };
+          return {
+            to: r.email,
+            toName: r.name || u.name,
+            subject: emailSubject,
+            message: personalized,
+            userId: u.id,
+          };
+        });
       });
 
       const res = await apiSendEmailBatch(
@@ -1453,6 +1480,18 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                       placeholder="Search accounts..."
                     />
                   )}
+
+                  <label className="mt-2.5 flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={includeStudentLogins}
+                      onChange={e => setIncludeStudentLogins(e.target.checked)}
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                    />
+                    <span>
+                      Include student logins (sends to all parents and student logins on matching accounts)
+                    </span>
+                  </label>
                 </div>
 
                 <div>

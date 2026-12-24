@@ -1,8 +1,10 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { User, Transaction, SiteSettings, Asset } from './types/ledger';
+import { Eye } from 'lucide-react';
+import { User, Transaction, SiteSettings, Asset, CalendarEvent } from './types/ledger';
 import { DEFAULT_LOGO_URL, DEFAULT_LOGO_DATA_URL } from './constants/logo';
 import {
   apiFetchData,
+  apiFetchCalendarEvents,
   apiLogin,
   apiLogout,
   apiChangePassword,
@@ -54,6 +56,7 @@ import { ConfirmDialog, ConfirmDialogProps } from './components/modals/ConfirmDi
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { ThemeStyles } from './components/ThemeStyles';
 import { getSchoolYearInfo } from './utils/schoolYear';
+import { getParentEmailRecipients } from './utils/parentEmails';
 import {
   canManageFinances,
   canManageAssets,
@@ -89,20 +92,38 @@ export default function App() {
     masterAccountEnabled: true,
     masterAccountMirroring: true,
     masterAccountName: 'Master Account',
-    calendarFeedUrl: '',
+    calendarEnabled: true,
     calendarName: '',
     assetManagementEnabled: true,
     musicLibraryEnabled: true,
     assetReminderSubject: 'Asset Return Reminder: {assetName} ({assetTag})',
     assetReminderTemplate:
       'Dear {name},\n\nThis is a friendly reminder regarding the {category} checked out to {studentName}:\n\n• Asset: {assetName} ({assetTag})\n• Checked Out: {checkedOutDate}\n• Return Due Date: {dueDate}\n• Condition: {condition}\n\nPlease return this item to {location} or reply to let us know if you need an extension.\n\nThank you,\n{treasurerName}',
+    studentShowFinancials: false,
   });
 
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
+  const [loadingCalendarEvents, setLoadingCalendarEvents] = useState(false);
+  const [initialCalendarEventId, setInitialCalendarEventId] = useState<string | null>(null);
+
   const [activeUser, setActiveUser] = useState<User | null>(null);
+  const [isParentView, setIsParentView] = useState(false);
   const [mustChangePasswordUser, setMustChangePasswordUser] = useState<User | null>(null);
   const [navHistory, setNavHistory] = useState<NavEntry[]>([{ view: 'admin', userId: null }]);
   const [directoryNegativeOnly, setDirectoryNegativeOnly] = useState(false);
   const mainRef = useRef<HTMLElement | null>(null);
+
+  const isActualAdmin = Boolean(activeUser && hasAnyAdminRole(activeUser));
+  const effectiveParentView = isActualAdmin && isParentView;
+  const effectiveUser: User | null = useMemo(() => {
+    if (!activeUser) return null;
+    if (!effectiveParentView) return activeUser;
+    return {
+      ...activeUser,
+      isAdmin: false,
+      adminRoles: [],
+    };
+  }, [activeUser, effectiveParentView]);
 
   const readPublicPayRoute = () => {
     if (typeof window === 'undefined') {
@@ -192,35 +213,57 @@ export default function App() {
       if (prev.length > 1) {
         return prev.slice(0, -1);
       }
-      if (!activeUser) return prev;
-      const home = getHomeEntry(activeUser, siteSettings.assetManagementEnabled !== false);
+      if (!effectiveUser) return prev;
+      const home = getHomeEntry(effectiveUser, siteSettings.assetManagementEnabled !== false);
       const top = prev[0];
-      if (!top || !isSameNavEntry(top, home, activeUser.id)) {
+      if (!top || !isSameNavEntry(top, home, effectiveUser.id)) {
         return [home];
       }
       return prev;
     });
-  }, [activeUser, siteSettings.assetManagementEnabled]);
+  }, [effectiveUser, siteSettings.assetManagementEnabled]);
 
   const navigateToBreadcrumb = useCallback(
     (target: NavEntry) => {
-      if (!activeUser) return;
+      if (!effectiveUser) return;
       setNavHistory(prev => {
         // If target already exists earlier in the history stack, unwind cleanly to avoid back-button loops
         for (let i = prev.length - 2; i >= 0; i--) {
-          if (isSameNavEntry(prev[i], target, activeUser.id)) {
+          if (isSameNavEntry(prev[i], target, effectiveUser.id)) {
             return prev.slice(0, i + 1);
           }
         }
         const top = prev[prev.length - 1];
-        if (top && isSameNavEntry(top, target, activeUser.id)) {
+        if (top && isSameNavEntry(top, target, effectiveUser.id)) {
           return prev;
         }
         const updated = [...prev, target];
         return updated.length > 30 ? updated.slice(updated.length - 30) : updated;
       });
     },
-    [activeUser]
+    [effectiveUser]
+  );
+
+  const handleToggleParentView = useCallback(
+    (nextParentView: boolean) => {
+      if (!activeUser || !hasAnyAdminRole(activeUser)) return;
+      setIsParentView(nextParentView);
+      if (nextParentView) {
+        if (currentView === 'calendar' || currentView === 'musicLibrary') {
+          navigateTo(currentView, { resetHistory: true });
+        } else {
+          navigateTo('user', { userId: activeUser.id, resetHistory: true });
+        }
+      } else {
+        const adminHome = getHomeEntry(activeUser, siteSettings.assetManagementEnabled !== false);
+        if (currentView === 'calendar' || currentView === 'musicLibrary') {
+          setNavHistory([adminHome, { view: currentView, userId: null }]);
+        } else {
+          navigateTo(adminHome.view, { userId: adminHome.userId ?? null, resetHistory: true });
+        }
+      }
+    },
+    [activeUser, currentView, navigateTo, siteSettings.assetManagementEnabled]
   );
 
   // Notifications & confirmation
@@ -272,14 +315,37 @@ export default function App() {
         setDebitCategories(data.categories.debit);
       }
 
-      // If activeUser exists, update in-memory reference
+      // If activeUser exists, update in-memory reference while preserving individual login session metadata
       setActiveUser(prevActive => {
         if (!prevActive) return null;
         const fresh = data.users.find(u => u.id === prevActive.id);
-        return fresh || prevActive;
+        if (!fresh) return prevActive;
+        const matchedLogin = prevActive.activeLoginId
+          ? fresh.logins?.find(l => l.id === prevActive.activeLoginId)
+          : undefined;
+        return {
+          ...fresh,
+          activeLoginId: prevActive.activeLoginId ?? null,
+          activeLoginType: prevActive.activeLoginType || 'primary',
+          activeStudentId: prevActive.activeStudentId ?? null,
+          activeLoginName: matchedLogin?.name || prevActive.activeLoginName || fresh.name,
+          activeLoginEmail: matchedLogin?.email || prevActive.activeLoginEmail || fresh.email || undefined,
+        };
       });
     } catch (err: any) {
       console.error('Failed to load ledger data:', err);
+    }
+  }, []);
+
+  const loadCalendarEvents = useCallback(async () => {
+    setLoadingCalendarEvents(true);
+    try {
+      const res = await apiFetchCalendarEvents();
+      setCalendarEvents(res.enabled ? res.events || [] : []);
+    } catch (err) {
+      console.error('Failed to load calendar events:', err);
+    } finally {
+      setLoadingCalendarEvents(false);
     }
   }, []);
 
@@ -287,28 +353,59 @@ export default function App() {
     loadData();
   }, [loadData]);
 
-  // Automatically redirect cleanly back to the user's authorized home view if their role or feature toggles forbid currentView
   useEffect(() => {
     if (!activeUser) return;
+    if (siteSettings.calendarEnabled === false) {
+      setCalendarEvents([]);
+      return;
+    }
+    loadCalendarEvents();
+  }, [activeUser, siteSettings.calendarEnabled, loadCalendarEvents]);
+
+  const handleOpenCalendarEvent = useCallback(
+    (eventId: string) => {
+      setInitialCalendarEventId(eventId);
+      navigateTo('calendar');
+    },
+    [navigateTo]
+  );
+
+  // Automatically redirect cleanly back to the user's authorized home view if their role or feature toggles forbid currentView
+  useEffect(() => {
+    if (!effectiveUser) return;
     const assetEnabled = siteSettings.assetManagementEnabled !== false;
     const musicLibraryEnabled = assetEnabled && siteSettings.musicLibraryEnabled !== false;
+    const calendarEnabled = siteSettings.calendarEnabled !== false;
+    const isViewingOtherUserInParentView =
+      effectiveParentView &&
+      currentView === 'user' &&
+      Boolean(selectedUserId && selectedUserId !== effectiveUser.id);
     const canViewCurrent =
-      currentView === 'user' ||
-      currentView === 'calendar' ||
+      (!isViewingOtherUserInParentView && currentView === 'user') ||
+      (currentView === 'calendar' && calendarEnabled) ||
       (currentView === 'musicLibrary' && musicLibraryEnabled) ||
-      (currentView === 'assets' && canManageAssets(activeUser) && assetEnabled) ||
-      (currentView === 'settings' && canManageSettings(activeUser)) ||
+      (currentView === 'assets' && canManageAssets(effectiveUser) && assetEnabled) ||
+      (currentView === 'settings' && canManageSettings(effectiveUser)) ||
       (['admin', 'masterDashboard', 'directory', 'ledger', 'reports', 'adminFunctions', 'audit'].includes(currentView) &&
-        canManageFinances(activeUser));
+        canManageFinances(effectiveUser));
 
     if (!canViewCurrent) {
-      const home = getHomeEntry(activeUser, assetEnabled);
+      const home = getHomeEntry(effectiveUser, assetEnabled);
       navigateTo(home.view, {
         userId: home.userId ?? null,
         resetHistory: true,
       });
     }
-  }, [siteSettings.assetManagementEnabled, siteSettings.musicLibraryEnabled, currentView, activeUser, navigateTo]);
+  }, [
+    siteSettings.assetManagementEnabled,
+    siteSettings.musicLibraryEnabled,
+    siteSettings.calendarEnabled,
+    currentView,
+    selectedUserId,
+    effectiveUser,
+    effectiveParentView,
+    navigateTo,
+  ]);
 
   // Synchronize document title and browser favicon with uploaded site logo or default logo
   useEffect(() => {
@@ -407,21 +504,32 @@ export default function App() {
     if (user.requiresPasswordChange) {
       setMustChangePasswordUser(user);
     } else {
+      setIsParentView(false);
       setActiveUser(user);
       setNavHistory([getHomeEntry(user, siteSettings.assetManagementEnabled !== false)]);
       await loadData();
-      showToast(`Welcome back, ${user.name}!`);
+      showToast(`Welcome back, ${user.activeLoginName || user.name}!`);
     }
   };
 
   const handleForcePasswordChange = async (userId: string, newPass: string) => {
-    await apiChangePassword(userId, newPass);
+    const pendingUser = mustChangePasswordUser;
+    await apiChangePassword(userId, newPass, pendingUser?.activeLoginId);
     setMustChangePasswordUser(null);
     const refreshed = await apiFetchData();
     const user = refreshed.users.find(u => u.id === userId);
     if (user) {
-      setActiveUser(user);
-      setNavHistory([getHomeEntry(user, siteSettings.assetManagementEnabled !== false)]);
+      const mergedUser: User = {
+        ...user,
+        activeLoginId: pendingUser?.activeLoginId ?? null,
+        activeLoginType: pendingUser?.activeLoginType || 'primary',
+        activeStudentId: pendingUser?.activeStudentId ?? null,
+        activeLoginName: pendingUser?.activeLoginName || user.name,
+        activeLoginEmail: pendingUser?.activeLoginEmail || user.email || undefined,
+      };
+      setIsParentView(false);
+      setActiveUser(mergedUser);
+      setNavHistory([getHomeEntry(mergedUser, siteSettings.assetManagementEnabled !== false)]);
     }
     showToast('Password updated successfully. Account unlocked.');
   };
@@ -434,6 +542,7 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
+    setIsParentView(false);
     setActiveUser(null);
     setNavHistory([{ view: 'admin', userId: null }]);
     setMustChangePasswordUser(null);
@@ -740,34 +849,64 @@ export default function App() {
     }
   };
 
-  // Email reminders
+  // Email reminders (sent to ALL parents on the family account)
   const handleEmailBalance = async (user: User) => {
     try {
-      const msg = siteSettings.reminderTemplate
-        .replace(/{name}/g, user.name)
-        .replace(/{balance}/g, `$${user.balance.toFixed(2)}`)
-        .replace(/{treasurerName}/g, siteSettings.treasurerName);
-
-      if (!user.email) {
+      const recipients = getParentEmailRecipients(user);
+      if (recipients.length === 0) {
         showToast(`Cannot email statement: ${user.name} does not have an email address associated.`, 'error');
         return;
       }
 
+      const subject = `Student Account Statement - ${siteSettings.title}`;
+      const actorName = activeUser?.activeLoginName || activeUser?.name || siteSettings.treasurerName;
+
+      if (recipients.length > 1) {
+        const res = await apiSendEmailBatch(
+          recipients.map(r => ({
+            to: r.email,
+            toName: r.name,
+            subject,
+            message: siteSettings.reminderTemplate
+              .replace(/{name}/g, r.name || user.name)
+              .replace(/{balance}/g, `$${user.balance.toFixed(2)}`)
+              .replace(/{treasurerName}/g, siteSettings.treasurerName),
+            userId: user.id,
+          })),
+          actorName
+        );
+        if (res.simulatedMode) {
+          showToast(
+            `Email simulated for all ${recipients.length} parents on ${user.name}'s account (SMTP not configured on server).`,
+            'info'
+          );
+        } else {
+          showToast(`Statement queued for all ${recipients.length} parents on ${user.name}'s account.`);
+        }
+        return;
+      }
+
+      const recipient = recipients[0];
+      const msg = siteSettings.reminderTemplate
+        .replace(/{name}/g, recipient.name || user.name)
+        .replace(/{balance}/g, `$${user.balance.toFixed(2)}`)
+        .replace(/{treasurerName}/g, siteSettings.treasurerName);
+
       const res = await apiSendEmail({
-        to: user.email,
-        toName: user.name,
-        subject: `Student Account Statement - ${siteSettings.title}`,
+        to: recipient.email,
+        toName: recipient.name || user.name,
+        subject,
         message: msg,
         userId: user.id,
-        actorName: activeUser?.name || siteSettings.treasurerName,
+        actorName,
       });
 
       if (res.simulated) {
         showToast('Email simulated (SMTP not configured on server).', 'info');
       } else if (res.queued) {
-        showToast(`Statement queued for ${user.name} (paced under 25 emails/min).`);
+        showToast(`Statement queued for ${recipient.name || user.name} (paced under 25 emails/min).`);
       } else {
-        showToast(`Statement emailed to ${user.name}.`);
+        showToast(`Statement emailed to ${recipient.name || user.name}.`);
       }
     } catch (err: any) {
       showToast(err.message, 'error');
@@ -776,39 +915,48 @@ export default function App() {
 
   const handleRemindAllNegative = () => {
     if (negativeUsers.length === 0) return;
-    const emailable = negativeUsers.filter(u => u.email && u.email.trim());
-    if (emailable.length === 0) {
-      showToast('None of the negative-balance accounts have an email address associated.', 'error');
+    const emailablePairs = negativeUsers
+      .map(u => ({ user: u, recipients: getParentEmailRecipients(u) }))
+      .filter(pair => pair.recipients.length > 0);
+    if (emailablePairs.length === 0) {
+      showToast('None of the negative-balance accounts have a parent email address associated.', 'error');
       return;
     }
 
+    const totalParentEmails = emailablePairs.reduce((sum, p) => sum + p.recipients.length, 0);
+
     setConfirmProps({
       isOpen: true,
-      title: `Send Balance Notices to ${emailable.length} Account${emailable.length === 1 ? '' : 's'}`,
-      message: `Queue individualized email reminder statements to ${emailable.length} account${emailable.length === 1 ? '' : 's'} holding negative balances? Emails will be dispatched automatically under 25 emails/minute.`,
+      title: `Send Balance Notices to ${emailablePairs.length} Account${emailablePairs.length === 1 ? '' : 's'}`,
+      message: `Queue ${totalParentEmails} individualized email reminder statement${totalParentEmails === 1 ? '' : 's'} to all parents across ${emailablePairs.length} account${emailablePairs.length === 1 ? '' : 's'} holding negative balances? Emails will be dispatched automatically under 25 emails/minute.`,
       confirmLabel: 'Queue Emails',
       variant: 'info',
       onCancel: () => setConfirmProps(null),
       onConfirm: async () => {
         setConfirmProps(null);
         try {
-          const emails = emailable.map(u => ({
-            to: u.email!,
-            toName: u.name,
-            subject: `Student Account Statement - ${siteSettings.title}`,
-            message: siteSettings.reminderTemplate
-              .replace(/{name}/g, u.name)
-              .replace(/{balance}/g, `$${u.balance.toFixed(2)}`)
-              .replace(/{treasurerName}/g, siteSettings.treasurerName),
-            userId: u.id,
-          }));
-          const res = await apiSendEmailBatch(emails, activeUser?.name || siteSettings.treasurerName);
+          const emails = emailablePairs.flatMap(({ user: u, recipients }) =>
+            recipients.map(r => ({
+              to: r.email,
+              toName: r.name || u.name,
+              subject: `Student Account Statement - ${siteSettings.title}`,
+              message: siteSettings.reminderTemplate
+                .replace(/{name}/g, r.name || u.name)
+                .replace(/{balance}/g, `$${u.balance.toFixed(2)}`)
+                .replace(/{treasurerName}/g, siteSettings.treasurerName),
+              userId: u.id,
+            }))
+          );
+          const res = await apiSendEmailBatch(
+            emails,
+            activeUser?.activeLoginName || activeUser?.name || siteSettings.treasurerName
+          );
           if (res.simulatedMode) {
             showToast(`Simulated ${res.simulated} reminder email(s) (SMTP not configured on server).`, 'info');
           } else {
-            const skipped = negativeUsers.length - emailable.length;
+            const skipped = negativeUsers.length - emailablePairs.length;
             showToast(
-              `Queued ${res.queued} reminder email(s) for delivery (under 25/min)${skipped > 0 ? `. Skipped ${skipped} without email.` : '.'}`
+              `Queued ${res.queued} reminder email(s) to all parents (under 25/min)${skipped > 0 ? `. Skipped ${skipped} account(s) without email.` : '.'}`
             );
           }
         } catch (err: any) {
@@ -849,8 +997,10 @@ export default function App() {
     showToast(`Category removed: ${name}`);
   };
 
-  const viewingUser = activeUser
-    ? (users.find(u => u.id === (selectedUserId || activeUser.id)) || activeUser)
+  const viewingUser = effectiveUser
+    ? effectiveParentView
+      ? effectiveUser
+      : users.find(u => u.id === (selectedUserId || effectiveUser.id)) || effectiveUser
     : null;
   const viewingTx = transactions.find(t => t.id === viewTxModalId);
 
@@ -873,7 +1023,7 @@ export default function App() {
             }
           }}
         />
-      ) : !activeUser ? (
+      ) : !activeUser || !effectiveUser ? (
         <LoginView
           siteSettings={siteSettings}
           onLogin={handleLogin}
@@ -889,20 +1039,44 @@ export default function App() {
             currentView={currentView}
             setCurrentView={v => {
               if (v === 'directory') setDirectoryNegativeOnly(false);
-              navigateTo(v, { userId: v === 'user' ? activeUser.id : null });
+              navigateTo(v, { userId: v === 'user' ? effectiveUser.id : null });
             }}
-            activeUser={activeUser}
+            activeUser={effectiveUser}
             siteSettings={siteSettings}
             onLogout={handleLogout}
+            canToggleParentView={isActualAdmin}
+            isParentView={effectiveParentView}
+            onToggleParentView={handleToggleParentView}
           />
 
           {/* Main View Area */}
           <main ref={mainRef} className="flex-1 overflow-x-hidden md:h-screen md:overflow-y-auto">
             <div className="max-w-7xl mx-auto p-4 md:p-8">
+              {effectiveParentView && (
+                <div className="mb-4 px-3.5 py-2 rounded-xl bg-blue-50/90 border border-blue-200/80 text-blue-900 flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Eye className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span className="truncate">
+                      <strong className="font-semibold">Parent View</strong>
+                      <span className="hidden sm:inline text-blue-700">
+                        {' '}— Previewing the app as a parent account.
+                      </span>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleParentView(false)}
+                    className="px-2.5 py-1 rounded-lg bg-white hover:bg-blue-100/70 text-blue-700 border border-blue-200 font-semibold transition-colors cursor-pointer shrink-0"
+                  >
+                    Switch to Admin
+                  </button>
+                </div>
+              )}
+
               <PageBreadcrumbs
                 currentEntry={currentNavEntry}
                 previousEntry={previousNavEntry}
-                activeUser={activeUser}
+                activeUser={effectiveUser}
                 users={users}
                 siteSettings={siteSettings}
                 onBack={navigateBack}
@@ -911,7 +1085,7 @@ export default function App() {
                   navigateToBreadcrumb(target);
                 }}
               />
-          {currentView === 'admin' && canManageFinances(activeUser) && (
+          {currentView === 'admin' && canManageFinances(effectiveUser) && (
             <AdminDashboard
               users={users}
               transactions={transactions}
@@ -931,10 +1105,12 @@ export default function App() {
               onSendRemindersAll={handleRemindAllNegative}
               onViewTransaction={setViewTxModalId}
               onOpenPublicPayment={() => openPublicPaymentPortal()}
+              calendarEvents={calendarEvents}
+              onOpenCalendarEvent={handleOpenCalendarEvent}
             />
           )}
 
-          {currentView === 'masterDashboard' && canManageFinances(activeUser) && (
+          {currentView === 'masterDashboard' && canManageFinances(effectiveUser) && (
             <MasterLedger
               users={users}
               transactions={transactions}
@@ -956,7 +1132,7 @@ export default function App() {
             />
           )}
 
-          {currentView === 'directory' && canManageFinances(activeUser) && (
+          {currentView === 'directory' && canManageFinances(effectiveUser) && (
             <StudentDirectory
               users={users}
               transactions={transactions}
@@ -982,19 +1158,19 @@ export default function App() {
                 setBatchModal({ isOpen: true, initialType: 'debit', initialTargets: targets })
               }
               onBatchDelete={handleBatchDeleteUsers}
-              currentUser={activeUser}
+              currentUser={effectiveUser}
               onReloadData={loadData}
               onShowToast={showToast}
             />
           )}
 
           {currentView === 'assets' &&
-            canManageAssets(activeUser) &&
+            canManageAssets(effectiveUser) &&
             siteSettings.assetManagementEnabled !== false && (
               <AssetManagementView
                 assets={assets}
                 users={users}
-                activeUser={activeUser}
+                activeUser={effectiveUser}
                 siteSettings={siteSettings}
                 onReloadData={loadData}
                 onNavigateToUser={uid => navigateTo('user', { userId: uid })}
@@ -1009,18 +1185,18 @@ export default function App() {
               <MusicLibraryView
                 assets={assets}
                 users={users}
-                activeUser={activeUser}
+                activeUser={effectiveUser}
                 siteSettings={siteSettings}
                 onReloadData={loadData}
                 onNavigateToUser={uid => navigateTo('user', { userId: uid })}
                 onOpenAssetManagement={
-                  canManageAssets(activeUser) ? () => navigateTo('assets') : undefined
+                  canManageAssets(effectiveUser) ? () => navigateTo('assets') : undefined
                 }
                 showToast={showToast}
               />
             )}
 
-          {currentView === 'ledger' && canManageFinances(activeUser) && (
+          {currentView === 'ledger' && canManageFinances(effectiveUser) && (
             <StudentLedger
               users={users}
               transactions={transactions}
@@ -1044,7 +1220,7 @@ export default function App() {
               user={viewingUser}
               transactions={transactions}
               assets={assets}
-              activeUser={activeUser}
+              activeUser={effectiveUser}
               siteSettings={siteSettings}
               onNavigateToSettings={() => navigateTo('settings')}
               onOpenAssetManagement={() => navigateTo('assets')}
@@ -1064,10 +1240,13 @@ export default function App() {
               onViewTransaction={setViewTxModalId}
               onReloadData={loadData}
               showToast={showToast}
+              calendarEvents={calendarEvents}
+              onOpenCalendar={() => navigateTo('calendar')}
+              onOpenCalendarEvent={handleOpenCalendarEvent}
             />
           )}
 
-          {currentView === 'reports' && canManageFinances(activeUser) && (
+          {currentView === 'reports' && canManageFinances(effectiveUser) && (
             <ReportsView
               users={users}
               transactions={transactions}
@@ -1079,7 +1258,7 @@ export default function App() {
             />
           )}
 
-          {currentView === 'adminFunctions' && canManageFinances(activeUser) && (
+          {currentView === 'adminFunctions' && canManageFinances(effectiveUser) && (
             <AdminFunctions
               users={users}
               transactions={transactions}
@@ -1160,9 +1339,9 @@ export default function App() {
             />
           )}
 
-          {currentView === 'audit' && canManageFinances(activeUser) && <AuditLogView />}
+          {currentView === 'audit' && canManageFinances(effectiveUser) && <AuditLogView />}
 
-          {currentView === 'settings' && canManageSettings(activeUser) && (
+          {currentView === 'settings' && canManageSettings(effectiveUser) && (
             <SettingsView
               settings={siteSettings}
               onSaveSettings={async s => {
@@ -1171,13 +1350,19 @@ export default function App() {
               }}
               onShowToast={showToast}
               onReloadData={loadData}
-              activeUser={activeUser}
+              activeUser={effectiveUser}
             />
           )}
 
-          {currentView === 'calendar' && (
+          {currentView === 'calendar' && siteSettings.calendarEnabled !== false && (
             <CalendarView
               siteSettings={siteSettings}
+              activeUser={effectiveUser}
+              events={calendarEvents}
+              loading={loadingCalendarEvents}
+              initialEventId={initialCalendarEventId}
+              onClearInitialEventId={() => setInitialCalendarEventId(null)}
+              onEventsChanged={loadCalendarEvents}
               onShowToast={showToast}
             />
           )}
@@ -1247,7 +1432,7 @@ export default function App() {
           users={users}
           siteSettings={siteSettings}
           onClose={() => setViewTxModalId(null)}
-          onEdit={handleStartEditTransaction}
+          onEdit={canManageFinances(effectiveUser) ? handleStartEditTransaction : undefined}
         />
       )}
 

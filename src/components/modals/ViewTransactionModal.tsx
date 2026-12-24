@@ -157,6 +157,25 @@ export const ViewTransactionModal: React.FC<ViewTransactionModalProps> = ({
               </div>
             )}
 
+            {transaction.type === 'credit' && transaction.paymentType && (
+              <div>
+                <span className="block text-slate-400 font-semibold uppercase tracking-wider mb-1">
+                  Payment Type
+                </span>
+                <span
+                  className={`inline-block px-2.5 py-1 rounded-md font-semibold text-[11px] border ${
+                    transaction.paymentType === 'Cash'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : transaction.paymentType === 'Check'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-blue-50 text-blue-700 border-blue-200'
+                  }`}
+                >
+                  {transaction.paymentType}
+                </span>
+              </div>
+            )}
+
             <div>
               <span className="block text-slate-400 font-semibold uppercase tracking-wider mb-1">
                 Fiscal Year

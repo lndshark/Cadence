@@ -12,11 +12,12 @@ import {
   Mail,
   BookOpen,
 } from 'lucide-react';
-import { User, Transaction, SiteSettings } from '../types/ledger';
+import { User, Transaction, SiteSettings, CalendarEvent } from '../types/ledger';
 import { formatCurrency, formatDateTime } from '../utils/formatters';
 import { DashboardWidget } from './DashboardWidget';
 import { TransactionGlobalSearch } from './TransactionGlobalSearch';
 import { GenericPaymentQrCard } from './GenericPaymentQrCard';
+import { UpcomingEventsCard } from './UpcomingEventsCard';
 
 export { DashboardWidget, TransactionGlobalSearch };
 
@@ -33,6 +34,8 @@ interface AdminDashboardProps {
   onSendRemindersAll: () => void;
   onViewTransaction: (txId: string) => void;
   onOpenPublicPayment?: () => void;
+  calendarEvents?: CalendarEvent[];
+  onOpenCalendarEvent?: (eventId: string) => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -48,6 +51,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onSendRemindersAll,
   onViewTransaction,
   onOpenPublicPayment,
+  calendarEvents = [],
+  onOpenCalendarEvent,
 }) => {
   const masterUser = users.find(u => u.id === 'system_master_account');
   const masterTxs = useMemo(() => {
@@ -237,6 +242,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <span>Batch Credit / Debit</span>
         </button>
       </div>
+
+      {/* Upcoming Events (Next 7 Days, max 3) */}
+      {siteSettings.calendarEnabled !== false && onOpenCalendarEvent && (
+        <UpcomingEventsCard
+          events={calendarEvents}
+          siteSettings={siteSettings}
+          onOpenCalendar={() => onNavigateToView('calendar')}
+          onSelectEvent={onOpenCalendarEvent}
+        />
+      )}
 
       {/* Generic Public Payment QR Code & Shareable URL */}
       {onOpenPublicPayment && (

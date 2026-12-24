@@ -329,6 +329,39 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
       color: #1f1f1f !important;
     }
 
+    [data-theme-style="google"] aside .sidebar-view-toggle {
+      background-color: #e9eef6 !important;
+      border-color: #d3dbe8 !important;
+      border-radius: 9999px !important;
+    }
+
+    [data-theme-style="google"] aside .sidebar-view-toggle-btn {
+      border-radius: 9999px !important;
+      color: #444746 !important;
+    }
+
+    [data-theme-style="google"] aside .sidebar-view-toggle-btn.sidebar-view-toggle-active {
+      background-color: #ffffff !important;
+      color: #0b57d0 !important;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08) !important;
+    }
+
+    [data-theme-style="google"] aside .sidebar-view-toggle-btn.sidebar-view-toggle-active.bg-blue-600 {
+      background-color: #c2e7ff !important;
+      color: #001d35 !important;
+    }
+
+    [data-theme-style="google"] aside .sidebar-view-toggle-compact {
+      background-color: #e9eef6 !important;
+      color: #444746 !important;
+      border-radius: 9999px !important;
+    }
+
+    [data-theme-style="google"] aside .sidebar-view-toggle-compact.sidebar-view-toggle-active {
+      background-color: #c2e7ff !important;
+      color: #001d35 !important;
+    }
+
     [data-theme-style="google"] aside nav button {
       border-radius: 9999px !important;
       font-weight: 500 !important;
@@ -779,6 +812,38 @@ export const ThemeStyles: React.FC<ThemeStylesProps> = ({
       background-color: #f5f5f7 !important;
       border-color: rgba(0, 0, 0, 0.16) !important;
       color: #1d1d1f !important;
+    }
+
+    [data-theme-style="apple"] aside .sidebar-view-toggle {
+      background-color: rgba(0, 0, 0, 0.06) !important;
+      border-color: rgba(0, 0, 0, 0.06) !important;
+      border-radius: 10px !important;
+    }
+
+    [data-theme-style="apple"] aside .sidebar-view-toggle-btn {
+      border-radius: 8px !important;
+      color: #515154 !important;
+    }
+
+    [data-theme-style="apple"] aside .sidebar-view-toggle-btn.sidebar-view-toggle-active {
+      background-color: #ffffff !important;
+      color: #1d1d1f !important;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08) !important;
+    }
+
+    [data-theme-style="apple"] aside .sidebar-view-toggle-btn.sidebar-view-toggle-active.bg-blue-600 {
+      background-color: #0071e3 !important;
+      color: #ffffff !important;
+    }
+
+    [data-theme-style="apple"] aside .sidebar-view-toggle-compact {
+      background-color: rgba(0, 0, 0, 0.06) !important;
+      color: #515154 !important;
+    }
+
+    [data-theme-style="apple"] aside .sidebar-view-toggle-compact.sidebar-view-toggle-active {
+      background-color: #0071e3 !important;
+      color: #ffffff !important;
     }
 
     [data-theme-style="apple"] aside nav button {

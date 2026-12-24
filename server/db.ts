@@ -199,6 +199,7 @@ function initSchema(db: Database) {
       fiscal_year INTEGER,
       description TEXT NOT NULL,
       category TEXT,
+      payment_type TEXT,
       entity TEXT,
       receipt_url TEXT,
       original_tx_id TEXT,
@@ -213,6 +214,11 @@ function initSchema(db: Database) {
   // Migration: Ensure fiscal_year column exists in transactions table
   try {
     db.run("ALTER TABLE transactions ADD COLUMN fiscal_year INTEGER;");
+  } catch (e) {}
+
+  // Migration: Ensure payment_type column exists in transactions table
+  try {
+    db.run("ALTER TABLE transactions ADD COLUMN payment_type TEXT;");
   } catch (e) {}
 
   // 4. Categories table
@@ -279,6 +285,9 @@ function initSchema(db: Database) {
   `);
   db.run(`CREATE INDEX IF NOT EXISTS idx_password_resets_email ON password_resets(email);`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_password_resets_token ON password_resets(token);`);
+  try {
+    db.run("ALTER TABLE password_resets ADD COLUMN login_id TEXT;");
+  } catch (e) {}
 
   // 9. Persistent Email Queue table (rate-limited strictly under 25 emails/minute)
   db.run(`
@@ -374,6 +383,51 @@ function initSchema(db: Database) {
   `);
   db.run(`CREATE INDEX IF NOT EXISTS idx_asset_history_asset_id ON asset_history(asset_id, timestamp DESC);`);
 
+  // 12. Native Calendar Events table
+  db.run(`
+    CREATE TABLE IF NOT EXISTS calendar_events (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      description TEXT,
+      category TEXT NOT NULL DEFAULT 'General',
+      location TEXT,
+      location_address TEXT,
+      latitude REAL,
+      longitude REAL,
+      place_id TEXT,
+      start_date TEXT NOT NULL,
+      end_date TEXT NOT NULL,
+      is_all_day INTEGER NOT NULL DEFAULT 0,
+      start_date_str TEXT,
+      end_date_str TEXT,
+      created_by TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_calendar_events_start_date ON calendar_events(start_date);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_calendar_events_category ON calendar_events(category);`);
+
+  // 13. Individual Account Logins table (additional Parent & Student logins tied to a Family Account)
+  db.run(`
+    CREATE TABLE IF NOT EXISTS account_logins (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      login_type TEXT NOT NULL CHECK(login_type IN ('parent', 'student')),
+      student_id TEXT,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE,
+      phone_number TEXT,
+      password_hash TEXT NOT NULL,
+      requires_password_change INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_account_logins_user_id ON account_logins(user_id);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_account_logins_student_id ON account_logins(student_id);`);
+
   // Seed default admin if no users exist
   const adminCheck = db.exec("SELECT COUNT(*) as count FROM users WHERE is_admin = 1 AND id != 'system_master_account'");
   const adminCount = adminCheck.length > 0 && adminCheck[0].values.length > 0 ? (adminCheck[0].values[0][0] as number) : 0;
@@ -460,10 +514,11 @@ function initSchema(db: Database) {
     masterAccountMirroring: '1',
     masterAccountName: 'Master Account',
     csvExportDetailMode: 'detail',
-    calendarFeedUrl: '',
+    calendarEnabled: '1',
     calendarName: '',
     assetManagementEnabled: '1',
     musicLibraryEnabled: '1',
+    studentShowFinancials: '0',
     assetReminderSubject: 'Asset Return Reminder: {assetName} ({assetTag})',
     assetReminderTemplate: 'Dear {name},\n\nThis is a friendly reminder regarding the {category} checked out to {studentName}:\n\n• Asset: {assetName} ({assetTag})\n• Checked Out: {checkedOutDate}\n• Return Due Date: {dueDate}\n• Condition: {condition}\n\nPlease return this item to {location} or reply to let us know if you need an extension.\n\nThank you,\n{treasurerName}'
   };

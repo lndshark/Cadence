@@ -33,9 +33,17 @@ import {
   ArrowDownLeft,
   MapPin,
   Tag,
+  KeyRound,
+  Lock,
 } from 'lucide-react';
-import { apiToggleUserReview, apiToggleStudentInactive, apiCheckinAsset } from '../services/api';
-import { User, Student, Transaction, SiteSettings, Asset } from '../types/ledger';
+import {
+  apiToggleUserReview,
+  apiToggleStudentInactive,
+  apiCheckinAsset,
+  apiChangePassword,
+} from '../services/api';
+import { User, Student, Transaction, SiteSettings, Asset, CalendarEvent } from '../types/ledger';
+import { UpcomingEventsCard } from './UpcomingEventsCard';
 import {
   formatCurrency,
   formatDate,
@@ -47,6 +55,7 @@ import {
 import { QuickNotesModal } from './modals/QuickNotesModal';
 import { PaymentQrCodeModal } from './modals/PaymentQrCodeModal';
 import { SquarePaymentModal } from './modals/SquarePaymentModal';
+import { FamilyLoginsModal } from './modals/FamilyLoginsModal';
 import { generateQrCodeDataUrl, resolvePaymentUrl } from '../utils/qrcode';
 import {
   getSchoolYearInfo,
@@ -81,6 +90,9 @@ interface UserDashboardProps {
   onViewTransaction: (txId: string) => void;
   onReloadData?: () => Promise<void>;
   showToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
+  calendarEvents?: CalendarEvent[];
+  onOpenCalendar?: () => void;
+  onOpenCalendarEvent?: (eventId: string) => void;
 }
 
 export const UserDashboard: React.FC<UserDashboardProps> = ({
@@ -101,15 +113,28 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   showToast,
   onNavigateToSettings,
   onOpenAssetManagement,
+  calendarEvents = [],
+  onOpenCalendar,
+  onOpenCalendarEvent,
 }) => {
   const isAdmin = canManageFinances(activeUser);
   const isAssetAdmin = canManageAssets(activeUser);
   const isFullAdminUser = canManageRoles(activeUser);
+  const isStudentLogin = activeUser.activeLoginType === 'student';
+  const isSecondaryParentLogin = activeUser.activeLoginType === 'parent';
+  const showFinancials = !isStudentLogin || Boolean(siteSettings.studentShowFinancials);
   const isOwnProfile = activeUser.id === user.id;
   const targetRoles = getAdminRoles(user);
   const targetIsAdmin = targetRoles.length > 0;
-  const canEditTargetAccount = isOwnProfile || (isAdmin && !targetIsAdmin) || isFullAdminUser;
-  const canDeleteTargetAccount = !isOwnProfile && ((isAdmin && !targetIsAdmin) || isFullAdminUser);
+  const canEditTargetAccount =
+    (!isStudentLogin && !isSecondaryParentLogin && isOwnProfile) ||
+    (isAdmin && !targetIsAdmin) ||
+    isFullAdminUser;
+  const canDeleteTargetAccount =
+    !isStudentLogin && !isOwnProfile && ((isAdmin && !targetIsAdmin) || isFullAdminUser);
+  const canManageLogins =
+    !isStudentLogin && (isOwnProfile || (isAdmin && !targetIsAdmin) || isFullAdminUser);
+  const totalLoginsCount = (user.email ? 1 : 0) + (user.logins?.length || 0);
 
   const [dateFilter, setDateFilter] = useState({ start: '', end: '' });
   const [selectedStudentFilter, setSelectedStudentFilter] = useState<string>('all');
@@ -130,6 +155,16 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const [isNotesModalOpen, setIsNotesModalOpen] = useState(false);
   const notesCount = user.notes?.length || 0;
 
+  // Family Logins Modal state (parents & admins)
+  const [isLoginsModalOpen, setIsLoginsModalOpen] = useState(false);
+
+  // Student Change Password Modal state
+  const [isStudentPasswordModalOpen, setIsStudentPasswordModalOpen] = useState(false);
+  const [studentNewPassword, setStudentNewPassword] = useState('');
+  const [studentConfirmPassword, setStudentConfirmPassword] = useState('');
+  const [studentPasswordError, setStudentPasswordError] = useState('');
+  const [isUpdatingStudentPassword, setIsUpdatingStudentPassword] = useState(false);
+
   // Quick Asset Check-In Modal state (admin-only)
   const [quickCheckinAsset, setQuickCheckinAsset] = useState<Asset | null>(null);
   const [quickCheckinCondition, setQuickCheckinCondition] = useState('Good');
@@ -141,6 +176,12 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
   const checkedOutAssets = useMemo(() => {
     if (!assetManagementEnabled) return [];
+    if (isStudentLogin) {
+      if (!activeUser.activeStudentId) return [];
+      return assets.filter(
+        a => a.status === 'checked_out' && a.checkedOutStudentId === activeUser.activeStudentId
+      );
+    }
     const studentIdSet = new Set((user.students || []).map(s => s.id));
     return assets.filter(
       a =>
@@ -148,7 +189,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         (a.checkedOutUserId === user.id ||
           (a.checkedOutStudentId && studentIdSet.has(a.checkedOutStudentId)))
     );
-  }, [assets, user.id, user.students, assetManagementEnabled]);
+  }, [assets, user.id, user.students, assetManagementEnabled, isStudentLogin, activeUser.activeStudentId]);
 
   const handleOpenQuickCheckin = (asset: Asset) => {
     setQuickCheckinAsset(asset);
@@ -182,15 +223,41 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     }
   };
 
-  // Auto-open Square Payment Modal if ?pay=square is in URL
+  // Auto-open Square Payment Modal if ?pay=square is in URL (not for student logins)
   React.useEffect(() => {
+    if (isStudentLogin) return;
     const params = new URLSearchParams(window.location.search);
     if (params.get('pay') === 'square') {
       const studentIdParam = params.get('studentId');
       setSquareStudentId(studentIdParam || user.students?.[0]?.id || null);
       setIsSquareModalOpen(true);
     }
-  }, [user]);
+  }, [user, isStudentLogin]);
+
+  const handleStudentChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStudentPasswordError('');
+    if (studentNewPassword.length < 6) {
+      setStudentPasswordError('Password must be at least 6 characters.');
+      return;
+    }
+    if (studentNewPassword !== studentConfirmPassword) {
+      setStudentPasswordError('Passwords do not match.');
+      return;
+    }
+    setIsUpdatingStudentPassword(true);
+    try {
+      await apiChangePassword(activeUser.id, studentNewPassword, activeUser.activeLoginId);
+      setIsStudentPasswordModalOpen(false);
+      setStudentNewPassword('');
+      setStudentConfirmPassword('');
+      showToast?.('Your password has been updated.', 'success');
+    } catch (err: any) {
+      setStudentPasswordError(err.message || 'Failed to update password.');
+    } finally {
+      setIsUpdatingStudentPassword(false);
+    }
+  };
 
   const userTxs = useMemo(() => {
     return transactions.filter(t => t.userId === user.id && t.userId !== 'system_master_account');
@@ -515,12 +582,29 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             <ArrowLeft className="w-5 h-5" />
           </button>
         )}
-        <div className="flex-1 flex justify-between items-start">
+        <div className="flex-1 flex flex-wrap justify-between items-start gap-3">
           <div>
             <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2 flex-wrap">
-              <span>{isOwnProfile ? 'My Account Dashboard' : `${user.name}'s Account`}</span>
+              <span>
+                {isStudentLogin
+                  ? activeUser.activeLoginName || user.students?.[0]?.name || 'My Student Account'
+                  : isOwnProfile
+                  ? 'My Account Dashboard'
+                  : `${user.name}'s Account`}
+              </span>
+              {isStudentLogin && (
+                <span className="text-[11px] font-bold px-2.5 py-0.5 bg-indigo-50 text-indigo-700 rounded-full border border-indigo-200 inline-flex items-center gap-1">
+                  <GraduationCap className="w-3 h-3" />
+                  <span>Student Login</span>
+                </span>
+              )}
+              {isSecondaryParentLogin && isOwnProfile && (
+                <span className="text-[11px] font-bold px-2.5 py-0.5 bg-blue-50 text-blue-700 rounded-full border border-blue-200">
+                  Parent Login
+                </span>
+              )}
               {targetIsAdmin && <AdminRoleBadges roles={targetRoles} />}
-              {user.needsReview && (
+              {user.needsReview && !isStudentLogin && (
                 <span
                   className="text-[11px] font-bold px-2.5 py-0.5 bg-amber-100 text-amber-900 rounded-full border border-amber-300 flex items-center gap-1 shadow-2xs"
                   title={user.reviewReason || 'Account flagged for further review'}
@@ -530,7 +614,16 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 </span>
               )}
             </h2>
-            {user.email ? (
+            {isStudentLogin ? (
+              <p className="text-xs text-slate-500 mt-0.5">
+                {activeUser.activeLoginEmail ? `${activeUser.activeLoginEmail} · ` : ''}
+                Family account: {user.name}
+              </p>
+            ) : isSecondaryParentLogin && isOwnProfile ? (
+              <p className="text-xs text-slate-500 mt-0.5">
+                Signed in as {activeUser.activeLoginName} ({activeUser.activeLoginEmail}) · Family account: {user.name}
+              </p>
+            ) : user.email ? (
               <p className="text-xs text-slate-500 mt-0.5">{user.email}</p>
             ) : (
               <p className="mt-0.5">
@@ -541,7 +634,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {isAdmin && (
               <button
                 type="button"
@@ -580,6 +673,37 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 >
                   {notesCount}
                 </span>
+              </button>
+            )}
+
+            {canManageLogins && (
+              <button
+                type="button"
+                onClick={() => setIsLoginsModalOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:text-indigo-700 hover:bg-indigo-50 bg-white rounded-xl transition-colors border border-slate-200 cursor-pointer"
+                title="Manage individual parent and student logins for this family account"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Family Logins</span>
+                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  {totalLoginsCount}
+                </span>
+              </button>
+            )}
+
+            {isStudentLogin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStudentNewPassword('');
+                  setStudentConfirmPassword('');
+                  setStudentPasswordError('');
+                  setIsStudentPasswordModalOpen(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:text-indigo-700 hover:bg-indigo-50 bg-white rounded-xl transition-colors border border-slate-200 cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Change Password</span>
               </button>
             )}
 
@@ -690,160 +814,231 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         </div>
       )}
 
+      {/* Upcoming Events (Next 7 Days, max 3) for signed-in user's own dashboard */}
+      {isOwnProfile &&
+        siteSettings.calendarEnabled !== false &&
+        onOpenCalendar &&
+        onOpenCalendarEvent && (
+          <UpcomingEventsCard
+            events={calendarEvents}
+            siteSettings={siteSettings}
+            onOpenCalendar={onOpenCalendar}
+            onSelectEvent={onOpenCalendarEvent}
+          />
+        )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Column: Balance & Quick Actions */}
+        {/* Left Column: Balance & Quick Actions (or Student Profile when financials hidden) */}
         <div className="space-y-5 lg:col-span-1">
-          <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">
-              Total Family Account Balance
-            </p>
-            <h3
-              className={`text-4xl font-extrabold tracking-tight mb-5 ${
-                user.balance > 0
-                  ? 'text-emerald-600'
-                  : user.balance < 0
-                  ? 'text-rose-600'
-                  : 'text-slate-800'
-              }`}
-            >
-              {formatCurrency(user.balance)}
-            </h3>
-
-            <div className="user-action-bar space-y-2.5">
-              {siteSettings.paymentMethod === 'square' ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSquareStudentId(user.students?.[0]?.id || null);
-                    setIsSquareModalOpen(true);
-                  }}
-                  className="user-action-btn user-btn-pay w-full flex items-center justify-center gap-2 py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-sm shadow-sm transition-all"
-                >
-                  <Wallet className="w-4 h-4" />
-                  <span>Make an Online Payment</span>
-                </button>
-              ) : siteSettings.paymentUrl ? (
-                <a
-                  href={siteSettings.paymentUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="user-action-btn user-btn-pay w-full flex items-center justify-center gap-2 py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-sm shadow-sm transition-all"
-                >
-                  <Wallet className="w-4 h-4" />
-                  <span>Make an Online Payment</span>
-                </a>
-              ) : (
-                <button
-                  onClick={() =>
-                    setNotice('Online payment URL is not configured yet. Please contact the treasurer.')
-                  }
-                  className="user-action-btn user-btn-pay w-full flex items-center justify-center gap-2 py-3 px-4 bg-indigo-600/90 hover:bg-indigo-700 text-white font-semibold rounded-xl text-sm shadow-sm transition-all"
-                >
-                  <Wallet className="w-4 h-4" />
-                  <span>Make an Online Payment</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setQrModalStudentId(user.students?.[0]?.id || null);
-                  setIsQrModalOpen(true);
-                }}
-                className="user-action-btn user-btn-qr w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-xl text-xs shadow-xs transition-all"
-                title="Generate QR code linking directly to configured payment URL for phone scanning"
+          {showFinancials ? (
+            <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
+              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">
+                {isStudentLogin ? 'My Student Balance' : 'Total Family Account Balance'}
+              </p>
+              <h3
+                className={`text-4xl font-extrabold tracking-tight mb-5 ${
+                  user.balance > 0
+                    ? 'text-emerald-600'
+                    : user.balance < 0
+                    ? 'text-rose-600'
+                    : 'text-slate-800'
+                }`}
               >
-                <QrCode className="w-4 h-4 text-indigo-400" />
-                <span>Payment QR Code (Scan to Pay)</span>
-              </button>
+                {formatCurrency(user.balance)}
+              </h3>
 
-              {isAdmin && (
-                <>
-                  <button
-                    onClick={() => {
-                      if (!hasStudents) {
-                        setNotice(
-                          'This account has no registered students. Transactions must be applied to a Student. Please click "Edit Account" to add a student first.'
-                        );
-                        return;
+              {isStudentLogin ? (
+                <p className="text-xs text-slate-500 leading-relaxed bg-slate-50 border border-slate-200/70 rounded-xl p-3">
+                  This is a read-only view of your personal ledger balance. Please contact a parent or guardian to make payments.
+                </p>
+              ) : (
+                <div className="user-action-bar space-y-2.5">
+                  {siteSettings.paymentMethod === 'square' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSquareStudentId(user.students?.[0]?.id || null);
+                        setIsSquareModalOpen(true);
+                      }}
+                      className="user-action-btn user-btn-pay w-full flex items-center justify-center gap-2 py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-sm shadow-sm transition-all"
+                    >
+                      <Wallet className="w-4 h-4" />
+                      <span>Make an Online Payment</span>
+                    </button>
+                  ) : siteSettings.paymentUrl ? (
+                    <a
+                      href={siteSettings.paymentUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="user-action-btn user-btn-pay w-full flex items-center justify-center gap-2 py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-sm shadow-sm transition-all"
+                    >
+                      <Wallet className="w-4 h-4" />
+                      <span>Make an Online Payment</span>
+                    </a>
+                  ) : (
+                    <button
+                      onClick={() =>
+                        setNotice('Online payment URL is not configured yet. Please contact the treasurer.')
                       }
-                      onOpenModal('credit', user.id);
-                    }}
-                    className="user-action-btn user-btn-credit w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-semibold rounded-xl text-xs border border-emerald-200 transition-all"
-                  >
-                    <Plus className="w-4 h-4" /> Add Credit (Payment)
-                  </button>
-                  <button
-                    onClick={() => {
-                      if (!hasStudents) {
-                        setNotice(
-                          'This account has no registered students. Transactions must be applied to a Student. Please click "Edit Account" to add a student first.'
-                        );
-                        return;
-                      }
-                      onOpenModal('debit', user.id);
-                    }}
-                    className="user-action-btn user-btn-debit w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold rounded-xl text-xs border border-rose-200 transition-all"
-                  >
-                    <Minus className="w-4 h-4" /> Add Debit (Charge)
-                  </button>
-                  <button
-                    onClick={() => onEmailBalance(user)}
-                    className="user-action-btn user-btn-email w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-blue-50 text-blue-700 hover:bg-blue-100 font-semibold rounded-xl text-xs border border-blue-200 transition-all"
-                  >
-                    <Mail className="w-4 h-4" /> Email Balance Statement
-                  </button>
+                      className="user-action-btn user-btn-pay w-full flex items-center justify-center gap-2 py-3 px-4 bg-indigo-600/90 hover:bg-indigo-700 text-white font-semibold rounded-xl text-sm shadow-sm transition-all"
+                    >
+                      <Wallet className="w-4 h-4" />
+                      <span>Make an Online Payment</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
-                    onClick={() => setIsNotesModalOpen(true)}
-                    className={`user-action-btn user-btn-notes-card w-full flex items-center justify-between py-2.5 px-4 font-semibold rounded-xl text-xs border transition-all ${
-                      notesCount > 0
-                        ? 'bg-amber-50/70 hover:bg-amber-100 text-amber-900 border-amber-200'
-                        : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
-                    }`}
+                    onClick={() => {
+                      setQrModalStudentId(user.students?.[0]?.id || null);
+                      setIsQrModalOpen(true);
+                    }}
+                    className="user-action-btn user-btn-qr w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-xl text-xs shadow-xs transition-all"
+                    title="Generate QR code linking directly to configured payment URL for phone scanning"
                   >
-                    <div className="flex items-center gap-2">
-                      <MessageSquare className={`w-4 h-4 ${notesCount > 0 ? 'text-amber-600' : 'text-slate-400'}`} />
-                      <span>Quick Notes</span>
-                    </div>
-                    <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                        notesCount > 0
-                          ? 'bg-amber-200 text-amber-900 border-amber-300'
-                          : 'bg-slate-200/60 text-slate-500 border-slate-300/60'
-                      }`}
-                    >
-                      {notesCount > 0 ? `${notesCount} Available` : '0 Available'}
-                    </span>
+                    <QrCode className="w-4 h-4 text-indigo-400" />
+                    <span>Payment QR Code (Scan to Pay)</span>
                   </button>
-                </>
+
+                  {isAdmin && (
+                    <>
+                      <button
+                        onClick={() => {
+                          if (!hasStudents) {
+                            setNotice(
+                              'This account has no registered students. Transactions must be applied to a Student. Please click "Edit Account" to add a student first.'
+                            );
+                            return;
+                          }
+                          onOpenModal('credit', user.id);
+                        }}
+                        className="user-action-btn user-btn-credit w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-semibold rounded-xl text-xs border border-emerald-200 transition-all"
+                      >
+                        <Plus className="w-4 h-4" /> Add Credit (Payment)
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (!hasStudents) {
+                            setNotice(
+                              'This account has no registered students. Transactions must be applied to a Student. Please click "Edit Account" to add a student first.'
+                            );
+                            return;
+                          }
+                          onOpenModal('debit', user.id);
+                        }}
+                        className="user-action-btn user-btn-debit w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold rounded-xl text-xs border border-rose-200 transition-all"
+                      >
+                        <Minus className="w-4 h-4" /> Add Debit (Charge)
+                      </button>
+                      <button
+                        onClick={() => onEmailBalance(user)}
+                        className="user-action-btn user-btn-email w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-blue-50 text-blue-700 hover:bg-blue-100 font-semibold rounded-xl text-xs border border-blue-200 transition-all"
+                      >
+                        <Mail className="w-4 h-4" /> Email Balance Statement
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsNotesModalOpen(true)}
+                        className={`user-action-btn user-btn-notes-card w-full flex items-center justify-between py-2.5 px-4 font-semibold rounded-xl text-xs border transition-all ${
+                          notesCount > 0
+                            ? 'bg-amber-50/70 hover:bg-amber-100 text-amber-900 border-amber-200'
+                            : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <MessageSquare className={`w-4 h-4 ${notesCount > 0 ? 'text-amber-600' : 'text-slate-400'}`} />
+                          <span>Quick Notes</span>
+                        </div>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                            notesCount > 0
+                              ? 'bg-amber-200 text-amber-900 border-amber-300'
+                              : 'bg-slate-200/60 text-slate-500 border-slate-300/60'
+                          }`}
+                        >
+                          {notesCount > 0 ? `${notesCount} Available` : '0 Available'}
+                        </span>
+                      </button>
+                    </>
+                  )}
+                </div>
               )}
             </div>
-          </div>
+          ) : (
+            <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 space-y-4">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                  <GraduationCap className="w-6 h-6" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold text-indigo-600 uppercase tracking-wider">
+                    Student Profile
+                  </p>
+                  <h3 className="text-lg font-bold text-slate-900 truncate">
+                    {user.students?.[0]?.name || activeUser.activeLoginName || 'Student'}
+                  </h3>
+                </div>
+              </div>
+              {user.students?.[0] && (
+                <div className="space-y-2.5 text-xs pt-2 border-t border-slate-100">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Class</span>
+                    <span className="text-slate-800 font-semibold">
+                      Class of {user.students[0].graduationYear || '—'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Level</span>
+                    <span className="text-slate-800 font-medium">
+                      {user.students[0].schoolLevel || '—'}
+                    </span>
+                  </div>
+                  {user.students[0].section && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Section</span>
+                      <span className="text-slate-800 font-medium">{user.students[0].section}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between pt-2 border-t border-slate-100">
+                    <span className="text-slate-500">Family Account</span>
+                    <span className="text-slate-800 font-medium">{user.name}</span>
+                  </div>
+                </div>
+              )}
+              <p className="text-[11px] text-slate-500 leading-relaxed bg-slate-50 border border-slate-200/70 rounded-xl p-3">
+                Use the navigation menu to view upcoming calendar events, browse the Music Library, and track items checked out to you.
+              </p>
+            </div>
+          )}
 
-          {/* Family Profile & Registered Students Breakdown */}
+          {/* Family Profile & Registered Students Breakdown (hidden for student logins when financials are off) */}
+          {(!isStudentLogin || showFinancials) && (
           <div className="bg-slate-50/80 rounded-2xl p-6 border border-slate-200">
             <h4 className="font-bold text-slate-700 text-sm mb-4 flex items-center gap-2">
               <CreditCard className="w-4 h-4 text-slate-500" />
-              <span>Family Profile & Students</span>
+              <span>{isStudentLogin ? 'My Student Details' : 'Family Profile & Students'}</span>
             </h4>
             <div className="space-y-3 text-xs">
-              <div className="flex justify-between border-b border-slate-200/60 pb-2">
-                <span className="text-slate-500">Phone</span>
-                <span className="text-slate-800 font-medium">
-                  {formatPhoneNumber(user.phoneNumber)}
-                </span>
-              </div>
+              {!isStudentLogin && (
+                <div className="flex justify-between border-b border-slate-200/60 pb-2">
+                  <span className="text-slate-500">Phone</span>
+                  <span className="text-slate-800 font-medium">
+                    {formatPhoneNumber(user.phoneNumber)}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between border-b border-slate-200/60 pb-2">
                 <span className="text-slate-500">Total Entries</span>
                 <span className="text-slate-800 font-medium">{userTxs.length} transactions</span>
               </div>
-              <div className="flex justify-between border-b border-slate-200/60 pb-2">
-                <span className="text-slate-500">Last Reminder</span>
-                <span className="text-slate-800 font-medium">
-                  {user.lastEmailed ? formatDateTime(user.lastEmailed) : 'Never sent'}
-                </span>
-              </div>
+              {!isStudentLogin && (
+                <div className="flex justify-between border-b border-slate-200/60 pb-2">
+                  <span className="text-slate-500">Last Reminder</span>
+                  <span className="text-slate-800 font-medium">
+                    {user.lastEmailed ? formatDateTime(user.lastEmailed) : 'Never sent'}
+                  </span>
+                </div>
+              )}
 
               {/* Individual Student Cards with Per-Student Balances and Quick Entry */}
               <div className="pt-2">
@@ -962,6 +1157,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                           )}
 
                           {/* Student actions: Payment QR Code for parents/admins, Pay with Square, and quick credit/debit/delete for admins */}
+                          {!isStudentLogin && (
                           <div className="student-action-bar flex items-center gap-1.5 pt-1.5 border-t border-slate-100 flex-wrap">
                             <button
                               type="button"
@@ -1014,6 +1210,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                               </>
                             )}
                           </div>
+                          )}
                         </div>
                       );
                     })
@@ -1077,19 +1274,20 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               )}
             </div>
           </div>
+          )}
         </div>
 
         {/* Right Column: Checked Out Assets & Transaction History */}
         <div className="lg:col-span-2 space-y-5">
 
           {/* Checked Out Assets & Equipment Panel */}
-          {assetManagementEnabled && checkedOutAssets.length > 0 && (
+          {assetManagementEnabled && (checkedOutAssets.length > 0 || isStudentLogin) && (
             <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4 pb-3 border-b border-slate-100">
                 <div>
                   <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
                     <Package className="w-4 h-4 text-indigo-600" />
-                    <span>Checked Out Assets</span>
+                    <span>{isStudentLogin ? 'My Checked Out Assets' : 'Checked Out Assets'}</span>
                     {checkedOutAssets.length > 0 && (
                       <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
                         {checkedOutAssets.length}
@@ -1097,7 +1295,9 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                     )}
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Instruments, equipment, music, and gear currently assigned to this account
+                    {isStudentLogin
+                      ? 'Instruments, equipment, music, and gear currently checked out to you'
+                      : 'Instruments, equipment, music, and gear currently assigned to this account'}
                   </p>
                 </div>
 
@@ -1115,7 +1315,11 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
               {checkedOutAssets.length === 0 ? (
                 <div className="text-xs text-slate-500 py-3 flex items-center justify-between gap-3">
-                  <span>No assets are currently checked out to students on this account.</span>
+                  <span>
+                    {isStudentLogin
+                      ? 'No instruments, music, or equipment are currently checked out to you.'
+                      : 'No assets are currently checked out to students on this account.'}
+                  </span>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1250,15 +1454,18 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             </div>
           )}
 
+          {showFinancials && (
           <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 flex flex-col">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-5 pb-4 border-b border-slate-100">
               <div>
                 <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
                   <Activity className="w-4 h-4 text-blue-600" />
-                  <span>Student Ledger Statement</span>
+                  <span>{isStudentLogin ? 'My Ledger Statement' : 'Student Ledger Statement'}</span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Itemized credits, dues, and payment records applied to students
+                  {isStudentLogin
+                    ? 'Read-only itemized credits, dues, and payment records for your student profile'
+                    : 'Itemized credits, dues, and payment records applied to students'}
                 </p>
               </div>
 
@@ -1601,8 +1808,21 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                                             </span>
                                           </td>
                                           <td className="px-4 py-2.5 text-slate-700">
-                                            <div className="flex items-center gap-1.5">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
                                               <span>{t.description}</span>
+                                              {t.type === 'credit' && t.paymentType && (
+                                                <span
+                                                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border whitespace-nowrap ${
+                                                    t.paymentType === 'Cash'
+                                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                      : t.paymentType === 'Check'
+                                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                                      : 'bg-blue-50 text-blue-700 border-blue-200'
+                                                  }`}
+                                                >
+                                                  {t.paymentType}
+                                                </span>
+                                              )}
                                               {t.receiptFile && (
                                                 <Paperclip className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                                               )}
@@ -1713,8 +1933,21 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                               </span>
                             </td>
                             <td className="px-4 py-3 text-slate-700 text-xs">
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
                                 <span>{t.description}</span>
+                                {t.type === 'credit' && t.paymentType && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border whitespace-nowrap ${
+                                      t.paymentType === 'Cash'
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : t.paymentType === 'Check'
+                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                        : 'bg-blue-50 text-blue-700 border-blue-200'
+                                    }`}
+                                  >
+                                    {t.paymentType}
+                                  </span>
+                                )}
                                 {t.receiptFile && (
                                   <Paperclip className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                                 )}
@@ -1760,8 +1993,94 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               </div>
             )}
           </div>
+          )}
         </div>
       </div>
+
+      {/* Family Logins Management Modal (Parents & Admins) */}
+      {canManageLogins && isLoginsModalOpen && (
+        <FamilyLoginsModal
+          isOpen={isLoginsModalOpen}
+          user={user}
+          activeUser={activeUser}
+          studentShowFinancials={Boolean(siteSettings.studentShowFinancials)}
+          onClose={() => setIsLoginsModalOpen(false)}
+          onChanged={async () => {
+            if (onReloadData) await onReloadData();
+          }}
+          showToast={showToast}
+        />
+      )}
+
+      {/* Student Change Password Modal */}
+      {isStudentLogin && isStudentPasswordModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-sm">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-indigo-600" />
+                <h2 className="text-base font-bold text-slate-900">Change Password</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsStudentPasswordModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleStudentChangePassword} className="p-5 space-y-4">
+              {studentPasswordError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                  {studentPasswordError}
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  New Password (min 6 characters)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={studentNewPassword}
+                  onChange={e => setStudentNewPassword(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Confirm New Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={studentConfirmPassword}
+                  onChange={e => setStudentConfirmPassword(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsStudentPasswordModalOpen(false)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdatingStudentPassword}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {isUpdatingStudentPassword ? 'Updating...' : 'Save Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Student Payment QR Code Modal */}
       {isQrModalOpen && (

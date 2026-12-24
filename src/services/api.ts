@@ -1,4 +1,4 @@
-import { User, AdminRole, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus } from '../types/ledger';
+import { User, AdminRole, AccountLogin, AccountLoginType, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus } from '../types/ledger';
 
 const API_BASE = '/api';
 const AUTH_TOKEN_STORAGE_KEY = 'ledger_auth_token_v1';
@@ -96,11 +96,15 @@ export async function apiLogout(): Promise<void> {
   }
 }
 
-export async function apiChangePassword(userId: string, newPassword: string): Promise<void> {
+export async function apiChangePassword(
+  userId: string,
+  newPassword: string,
+  loginId?: string | null
+): Promise<void> {
   const res = await authFetch(`${API_BASE}/auth/change-password`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userId, newPassword }),
+    body: JSON.stringify({ userId, loginId: loginId || undefined, newPassword }),
   });
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
@@ -159,6 +163,7 @@ export async function apiCreateTransaction(payload: {
   fiscalYear?: number | null;
   description: string;
   category?: string;
+  paymentType?: 'Cash' | 'Check' | 'Online/Card' | null;
   entity?: string;
   receiptFile?: string | null;
   authorName?: string;
@@ -185,6 +190,7 @@ export async function apiUpdateTransaction(
     fiscalYear?: number | null;
     description: string;
     category?: string;
+    paymentType?: 'Cash' | 'Check' | 'Online/Card' | null;
     entity?: string;
     receiptFile?: string | null;
     authorName?: string;
@@ -218,6 +224,7 @@ export async function apiBatchTransactions(payload: {
   fiscalYear?: number | null;
   description: string;
   category?: string;
+  paymentType?: 'Cash' | 'Check' | 'Online/Card' | null;
   authorName?: string;
 }): Promise<number> {
   const res = await authFetch(`${API_BASE}/transactions/batch`, {
@@ -330,6 +337,69 @@ export async function apiDeleteUser(id: string): Promise<void> {
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to delete user');
+  }
+}
+
+export async function apiCreateAccountLogin(
+  userId: string,
+  payload: {
+    loginType: AccountLoginType;
+    studentId?: string | null;
+    name: string;
+    email: string;
+    phoneNumber?: string;
+    initialPassword?: string;
+    requiresPasswordChange?: boolean;
+  }
+): Promise<{ login: AccountLogin; tempPassword: string }> {
+  const res = await authFetch(`${API_BASE}/users/${encodeURIComponent(userId)}/logins`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to create login');
+  }
+  return { login: data.login, tempPassword: data.tempPassword };
+}
+
+export async function apiUpdateAccountLogin(
+  userId: string,
+  loginId: string,
+  payload: {
+    name?: string;
+    email?: string;
+    phoneNumber?: string | null;
+    newPassword?: string;
+    requiresPasswordChange?: boolean;
+  }
+): Promise<AccountLogin> {
+  const res = await authFetch(
+    `${API_BASE}/users/${encodeURIComponent(userId)}/logins/${encodeURIComponent(loginId)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update login');
+  }
+  return data.login;
+}
+
+export async function apiDeleteAccountLogin(userId: string, loginId: string): Promise<void> {
+  const res = await authFetch(
+    `${API_BASE}/users/${encodeURIComponent(userId)}/logins/${encodeURIComponent(loginId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to delete login');
   }
 }
 
@@ -1005,20 +1075,30 @@ export async function apiProcessPublicSquarePayment(payload: {
   return data;
 }
 
-export async function apiFetchCalendarEvents(forceRefresh?: boolean): Promise<{
+export interface CalendarEventMutationPayload {
+  title: string;
+  description?: string;
+  category: string;
+  location?: string;
+  locationAddress?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  placeId?: string | null;
+  start?: string;
+  end?: string;
+  isAllDay: boolean;
+  startDateStr?: string | null;
+  endDateStr?: string | null;
+}
+
+export async function apiFetchCalendarEvents(): Promise<{
   status: string;
-  configured: boolean;
-  feedUrl?: string;
+  enabled: boolean;
   calendarName: string;
-  calendarDescription?: string;
-  timezone?: string;
-  isFreeBusy?: boolean;
   events: CalendarEvent[];
   totalCount: number;
-  fetchedAt?: string;
 }> {
-  const query = forceRefresh ? '?force=true' : '';
-  const res = await authFetch(`${API_BASE}/calendar/events${query}`);
+  const res = await authFetch(`${API_BASE}/calendar/events`);
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to load calendar events');
@@ -1026,30 +1106,60 @@ export async function apiFetchCalendarEvents(forceRefresh?: boolean): Promise<{
   return data;
 }
 
-export async function apiTestCalendarFeed(url: string): Promise<{
-  status: string;
-  calendarName: string;
-  calendarDescription?: string;
-  timezone?: string;
-  isFreeBusy?: boolean;
-  totalCount: number;
-  sampleEvents: CalendarEvent[];
-  message: string;
-}> {
-  const res = await authFetch(`${API_BASE}/calendar/test-feed`, {
+export async function apiCreateCalendarEvent(
+  payload: CalendarEventMutationPayload
+): Promise<CalendarEvent> {
+  const res = await authFetch(`${API_BASE}/calendar/events`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url }),
+    body: JSON.stringify(payload),
   });
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
-    throw new Error(data.message || 'Failed to connect to calendar feed');
+    throw new Error(data.message || 'Failed to create calendar event');
   }
-  return data;
+  return data.event;
+}
+
+export async function apiUpdateCalendarEvent(
+  eventId: string,
+  payload: CalendarEventMutationPayload
+): Promise<CalendarEvent> {
+  const res = await authFetch(`${API_BASE}/calendar/events/${encodeURIComponent(eventId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update calendar event');
+  }
+  return data.event;
+}
+
+export async function apiDeleteCalendarEvent(eventId: string): Promise<void> {
+  const res = await authFetch(`${API_BASE}/calendar/events/${encodeURIComponent(eventId)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to delete calendar event');
+  }
+}
+
+export function getCalendarFeedUrl(): string {
+  if (typeof window !== 'undefined') {
+    return `${window.location.origin}${API_BASE}/calendar/feed.ics`;
+  }
+  return `${API_BASE}/calendar/feed.ics`;
 }
 
 export function getCalendarExportUrl(): string {
   return `${API_BASE}/calendar/export.ics`;
+}
+
+export function getSingleEventIcsUrl(eventId: string): string {
+  return `${API_BASE}/calendar/events/${encodeURIComponent(eventId)}.ics`;
 }
 
 export interface NaturalLanguageReportResponse {

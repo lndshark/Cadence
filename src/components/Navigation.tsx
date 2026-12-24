@@ -19,6 +19,8 @@ import {
   Menu,
   X,
   ChevronLeft,
+  Eye,
+  GraduationCap,
 } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -39,6 +41,9 @@ interface NavigationProps {
   activeUser: User;
   siteSettings: SiteSettings;
   onLogout: () => void;
+  canToggleParentView?: boolean;
+  isParentView?: boolean;
+  onToggleParentView?: (nextParentView: boolean) => void;
 }
 
 interface NavItemDef {
@@ -84,6 +89,9 @@ export const Navigation: React.FC<NavigationProps> = ({
   activeUser,
   siteSettings,
   onLogout,
+  canToggleParentView = false,
+  isParentView = false,
+  onToggleParentView,
 }) => {
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [isDesktopCollapsed, setIsDesktopCollapsed] = useState<boolean>(() => {
@@ -164,7 +172,7 @@ export const Navigation: React.FC<NavigationProps> = ({
     label: 'My Account',
     icon: <UserIcon className="w-4 h-4 shrink-0" />,
   });
-  if (Boolean(siteSettings.calendarFeedUrl && siteSettings.calendarFeedUrl.trim())) {
+  if (siteSettings.calendarEnabled !== false) {
     primaryItems.push({
       id: 'calendar',
       label: siteSettings.calendarName?.trim() || 'Calendar',
@@ -380,8 +388,20 @@ export const Navigation: React.FC<NavigationProps> = ({
                       )}
                       <span className="truncate">{roleLabel}</span>
                     </span>
+                  ) : isParentView ? (
+                    <span className="text-blue-400 flex items-center gap-1 truncate">
+                      <Eye className="w-3 h-3 shrink-0" />
+                      <span className="truncate">Parent View</span>
+                    </span>
+                  ) : activeUser.activeLoginType === 'student' ? (
+                    <span className="text-indigo-400 flex items-center gap-1 truncate">
+                      <GraduationCap className="w-3 h-3 shrink-0" />
+                      <span className="truncate">Student Login</span>
+                    </span>
+                  ) : activeUser.activeLoginType === 'parent' ? (
+                    <span className="text-blue-400 truncate">Parent Login</span>
                   ) : (
-                    <span className="text-blue-400">Student Account</span>
+                    <span className="text-blue-400 truncate">Family Account</span>
                   )}
                 </div>
               </div>
@@ -415,6 +435,77 @@ export const Navigation: React.FC<NavigationProps> = ({
             />
           </button>
         </div>
+
+        {/* Admin / Parent View Switcher */}
+        {canToggleParentView && onToggleParentView && (
+          <div className={`border-b border-slate-800 ${isDesktopCollapsed ? 'p-3 md:px-3 md:py-2.5' : 'px-3 py-2.5'}`}>
+            <div
+              role="group"
+              aria-label="Switch workspace view"
+              className={`sidebar-view-toggle grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-800/80 border border-slate-700/60 ${
+                isDesktopCollapsed ? 'md:hidden' : ''
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  if (isParentView) {
+                    onToggleParentView(false);
+                    setIsMobileOpen(false);
+                  }
+                }}
+                aria-pressed={!isParentView}
+                className={`sidebar-view-toggle-btn flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  !isParentView
+                    ? 'sidebar-view-toggle-active bg-slate-700 text-white shadow-xs'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Shield className="w-3.5 h-3.5 shrink-0" />
+                <span>Admin</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isParentView) {
+                    onToggleParentView(true);
+                    setIsMobileOpen(false);
+                  }
+                }}
+                aria-pressed={isParentView}
+                className={`sidebar-view-toggle-btn flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  isParentView
+                    ? 'sidebar-view-toggle-active bg-blue-600 text-white shadow-xs'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5 shrink-0" />
+                <span>Parent</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onToggleParentView(!isParentView)}
+              title={isParentView ? 'Parent View active — Switch to Admin View' : 'Switch to Parent View'}
+              aria-label={isParentView ? 'Switch to Admin View' : 'Switch to Parent View'}
+              aria-pressed={isParentView}
+              className={`sidebar-view-toggle-compact ${
+                isDesktopCollapsed ? 'hidden md:flex' : 'hidden'
+              } w-full items-center justify-center min-h-[40px] rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                isParentView
+                  ? 'sidebar-view-toggle-active bg-blue-600 text-white shadow-xs'
+                  : 'bg-slate-800/70 text-slate-400 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              {isParentView ? (
+                <Eye className="w-4 h-4 shrink-0" />
+              ) : (
+                <Shield className="w-4 h-4 shrink-0" />
+              )}
+            </button>
+          </div>
+        )}
 
         {/* Navigation Links */}
         <nav className="p-3 flex-1 space-y-1.5 overflow-y-auto">

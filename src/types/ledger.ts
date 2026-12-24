@@ -23,6 +23,20 @@ export interface UserNote {
 }
 
 export type AdminRole = 'full' | 'financial' | 'asset';
+export type AccountLoginType = 'parent' | 'student';
+export type SessionLoginType = 'primary' | 'parent' | 'student';
+
+export interface AccountLogin {
+  id: string;
+  userId: string;
+  loginType: AccountLoginType;
+  studentId?: string | null;
+  name: string;
+  email: string;
+  phoneNumber?: string | null;
+  requiresPasswordChange: boolean;
+  createdAt?: string;
+}
 
 export interface User {
   id: string;
@@ -41,7 +55,15 @@ export interface User {
   balance: number;
   students: Student[];
   notes?: UserNote[];
+  logins?: AccountLogin[];
+  activeLoginId?: string | null;
+  activeLoginType?: SessionLoginType;
+  activeStudentId?: string | null;
+  activeLoginName?: string | null;
+  activeLoginEmail?: string | null;
 }
+
+export type CreditPaymentType = 'Cash' | 'Check' | 'Online/Card';
 
 export interface Transaction {
   id: string;
@@ -53,6 +75,7 @@ export interface Transaction {
   fiscalYear?: number | null;
   description: string;
   category?: string;
+  paymentType?: CreditPaymentType | null;
   entity?: string;
   receiptFile?: string | null;
   originalTxId?: string | null;
@@ -88,10 +111,11 @@ export interface SiteSettings {
   masterAccountMirroring?: boolean;
   masterAccountName: string;
   csvExportDetailMode?: 'detail' | 'summary';
-  calendarFeedUrl?: string;
+  calendarEnabled?: boolean;
   calendarName?: string;
   assetManagementEnabled?: boolean;
   musicLibraryEnabled?: boolean;
+  studentShowFinancials?: boolean;
   assetReminderSubject?: string;
   assetReminderTemplate?: string;
 }
@@ -162,15 +186,21 @@ export interface CalendarEvent {
   uid: string;
   title: string;
   description: string;
+  category: string;
   location: string;
+  locationAddress?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  placeId?: string | null;
   start: string; // ISO 8601
   end: string;   // ISO 8601
   isAllDay: boolean;
   status: string;
-  url?: string;
-  isRecurring?: boolean;
-  startDateStr?: string; // Literal YYYY-MM-DD
-  endDateStr?: string;   // Literal YYYY-MM-DD
+  startDateStr?: string | null; // Literal YYYY-MM-DD (inclusive)
+  endDateStr?: string | null;   // Literal YYYY-MM-DD (inclusive)
+  createdBy?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
 }
 
 export interface AuditLog {
