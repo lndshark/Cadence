@@ -108,6 +108,7 @@ export default function App() {
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
   const [loadingCalendarEvents, setLoadingCalendarEvents] = useState(false);
   const [initialCalendarEventId, setInitialCalendarEventId] = useState<string | null>(null);
+  const [initialVolunteerFilter, setInitialVolunteerFilter] = useState<'all' | 'open' | 'mine' | null>(null);
 
   const [activeUser, setActiveUser] = useState<User | null>(null);
   const [isParentView, setIsParentView] = useState(false);
@@ -382,6 +383,11 @@ export default function App() {
     },
     [navigateTo]
   );
+
+  const handleOpenMyVolunteerSignups = useCallback(() => {
+    setInitialVolunteerFilter('mine');
+    navigateTo('volunteer');
+  }, [navigateTo]);
 
   const handleCalendarEventUpdated = useCallback((updatedEvent: CalendarEvent) => {
     setCalendarEvents(prev => prev.map(ev => (ev.id === updatedEvent.id ? updatedEvent : ev)));
@@ -1298,7 +1304,7 @@ export default function App() {
               calendarEvents={calendarEvents}
               onOpenCalendar={() => navigateTo('calendar')}
               onOpenCalendarEvent={handleOpenCalendarEvent}
-              onCancelVolunteerSignup={handleCancelVolunteerSignup}
+              onOpenMyVolunteerSignups={handleOpenMyVolunteerSignups}
               totalFullAdmins={fullAdminCount}
             />
           )}
@@ -1431,6 +1437,8 @@ export default function App() {
               activeUser={effectiveUser}
               events={calendarEvents}
               loading={loadingCalendarEvents}
+              initialFilterScope={initialVolunteerFilter}
+              onClearInitialFilterScope={() => setInitialVolunteerFilter(null)}
               onOpenCalendar={() => navigateTo('calendar')}
               onOpenCalendarEvent={handleOpenCalendarEvent}
               onEventsChanged={loadCalendarEvents}

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
   UserCheck,
   UserPlus,
@@ -34,6 +34,8 @@ interface VolunteerViewProps {
   activeUser: User;
   events: CalendarEvent[];
   loading?: boolean;
+  initialFilterScope?: 'all' | 'open' | 'mine' | null;
+  onClearInitialFilterScope?: () => void;
   onOpenCalendar: () => void;
   onOpenCalendarEvent: (eventId: string) => void;
   onEventsChanged: () => Promise<void>;
@@ -46,6 +48,8 @@ export const VolunteerView: React.FC<VolunteerViewProps> = ({
   activeUser,
   events,
   loading = false,
+  initialFilterScope,
+  onClearInitialFilterScope,
   onOpenCalendar,
   onOpenCalendarEvent,
   onEventsChanged,
@@ -56,10 +60,18 @@ export const VolunteerView: React.FC<VolunteerViewProps> = ({
   const calendarLabel = siteSettings.calendarName?.trim() || 'Calendar';
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterScope, setFilterScope] = useState<'all' | 'open' | 'mine'>('all');
+  const [filterScope, setFilterScope] = useState<'all' | 'open' | 'mine'>(
+    initialFilterScope || 'all'
+  );
   const [busySlotId, setBusySlotId] = useState<string | null>(null);
   const [removingSignupId, setRemovingSignupId] = useState<string | null>(null);
   const [copiedEventId, setCopiedEventId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!initialFilterScope) return;
+    setFilterScope(initialFilterScope);
+    onClearInitialFilterScope?.();
+  }, [initialFilterScope, onClearInitialFilterScope]);
 
   const upcomingVolunteerEvents = useMemo(() => {
     const nowMs = Date.now();

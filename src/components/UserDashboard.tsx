@@ -44,7 +44,6 @@ import {
 } from '../services/api';
 import { User, Student, Transaction, SiteSettings, Asset, CalendarEvent } from '../types/ledger';
 import { UpcomingEventsCard } from './UpcomingEventsCard';
-import { MyVolunteerSignupsCard } from './MyVolunteerSignupsCard';
 import {
   formatCurrency,
   formatDate,
@@ -94,12 +93,7 @@ interface UserDashboardProps {
   calendarEvents?: CalendarEvent[];
   onOpenCalendar?: () => void;
   onOpenCalendarEvent?: (eventId: string) => void;
-  onCancelVolunteerSignup?: (
-    eventId: string,
-    slotId: string,
-    roleTitle: string,
-    eventTitle: string
-  ) => Promise<void>;
+  onOpenMyVolunteerSignups?: () => void;
   totalFullAdmins?: number;
 }
 
@@ -124,7 +118,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   calendarEvents = [],
   onOpenCalendar,
   onOpenCalendarEvent,
-  onCancelVolunteerSignup,
+  onOpenMyVolunteerSignups,
   totalFullAdmins,
 }) => {
   const isAdmin = canManageFinances(activeUser);
@@ -830,28 +824,18 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         </div>
       )}
 
-      {/* Upcoming Events (Next 7 Days, max 3) & Signed-Up Volunteer Shifts for signed-in user */}
+      {/* Upcoming Events (Next 7 Days, max 3) with Volunteer status & My Signups link */}
       {isOwnProfile &&
         siteSettings.calendarEnabled !== false &&
         onOpenCalendar &&
         onOpenCalendarEvent && (
-          <>
-            <UpcomingEventsCard
-              events={calendarEvents}
-              siteSettings={siteSettings}
-              onOpenCalendar={onOpenCalendar}
-              onSelectEvent={onOpenCalendarEvent}
-            />
-            {onCancelVolunteerSignup && (
-              <MyVolunteerSignupsCard
-                events={calendarEvents}
-                siteSettings={siteSettings}
-                onOpenCalendar={onOpenCalendar}
-                onSelectEvent={onOpenCalendarEvent}
-                onCancelSignup={onCancelVolunteerSignup}
-              />
-            )}
-          </>
+          <UpcomingEventsCard
+            events={calendarEvents}
+            siteSettings={siteSettings}
+            onOpenCalendar={onOpenCalendar}
+            onSelectEvent={onOpenCalendarEvent}
+            onOpenMyVolunteerSignups={onOpenMyVolunteerSignups}
+          />
         )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
