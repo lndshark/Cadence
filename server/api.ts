@@ -895,6 +895,7 @@ router.get('/data', async (_req: Request, res: Response) => {
         row.key === 'smtpSecure' ||
         row.key === 'calendarEnabled' ||
         row.key === 'volunteerSignupsEnabled' ||
+        row.key === 'fundraisingEnabled' ||
         row.key === 'assetManagementEnabled' ||
         row.key === 'musicLibraryEnabled' ||
         row.key === 'studentShowFinancials' ||
@@ -913,6 +914,9 @@ router.get('/data', async (_req: Request, res: Response) => {
     }
     if (settings.volunteerSignupsEnabled === undefined) {
       settings.volunteerSignupsEnabled = true;
+    }
+    if (settings.fundraisingEnabled === undefined) {
+      settings.fundraisingEnabled = true;
     }
     if (settings.assetManagementEnabled === undefined) {
       settings.assetManagementEnabled = true;
@@ -5349,6 +5353,10 @@ router.delete('/calendar/events/:id', async (req: Request, res: Response) => {
     try {
       db.run('DELETE FROM volunteer_signups WHERE event_id = ?', [eventId]);
       db.run('DELETE FROM volunteer_slots WHERE event_id = ?', [eventId]);
+      db.run(
+        'UPDATE fundraisers SET calendar_event_id = NULL, sync_to_calendar = 0 WHERE calendar_event_id = ?',
+        [eventId]
+      );
       db.run('DELETE FROM calendar_events WHERE id = ?', [eventId]);
 
       addAuditLog(
@@ -6793,6 +6801,747 @@ router.post('/assets/:id/checkin', async (req: Request, res: Response) => {
     }
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// ==========================================
+// FUNDRAISING DASHBOARD & CALENDAR SYNC API
+// ==========================================
+
+const FUNDRAISER_STATUSES = ['upcoming', 'active', 'completed', 'archived'] as const;
+type FundraiserStatusValue = (typeof FUNDRAISER_STATUSES)[number];
+const FUNDRAISER_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function isFundraisingEnabledInDb(db: any): boolean {
+  const row = queryOne(db, "SELECT value FROM settings WHERE key = 'fundraisingEnabled'");
+  return row ? row.value === '1' : true;
+}
+
+function validateSafeExternalHttpUrl(raw: unknown): { ok: true; url: string | null } | { ok: false; message: string } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, url: null };
+  }
+  const trimmed = String(raw).trim();
+  if (!trimmed) {
+    return { ok: true, url: null };
+  }
+  if (trimmed.length > 2000) {
+    return { ok: false, message: 'Fundraising URL must be 2000 characters or fewer.' };
+  }
+
+  let candidate = trimmed;
+  // Auto-prefix https:// only for bare hostnames/paths with no explicit scheme
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate)) {
+    candidate = `https://${candidate}`;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, message: 'Fundraising URL must start with http:// or https://.' };
+    }
+    if (!parsed.hostname || !parsed.hostname.includes('.')) {
+      return { ok: false, message: 'Please enter a valid web address (e.g., https://example.org/fundraiser).' };
+    }
+    return { ok: true, url: parsed.toString() };
+  } catch {
+    return { ok: false, message: 'Please enter a valid http:// or https:// URL.' };
+  }
+}
+
+function formatCurrencySimple(amount: number): string {
+  return `$${Number(amount || 0).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function buildFundraiserCalendarDescription(params: {
+  description: string | null;
+  goalAmount: number;
+  raisedAmount: number;
+  fundraisingUrl: string | null;
+  organizerName: string | null;
+}): string {
+  const lines: string[] = [];
+  if (params.description) {
+    lines.push(params.description);
+  }
+  const pct = params.goalAmount > 0 ? Math.round((params.raisedAmount / params.goalAmount) * 100) : 0;
+  lines.push(
+    `Goal: ${formatCurrencySimple(params.goalAmount)} | Raised: ${formatCurrencySimple(params.raisedAmount)}${
+      params.goalAmount > 0 ? ` (${pct}%)` : ''
+    }`
+  );
+  if (params.organizerName) {
+    lines.push(`Coordinator: ${params.organizerName}`);
+  }
+  if (params.fundraisingUrl) {
+    lines.push(`Fundraising Site: ${params.fundraisingUrl}`);
+  }
+  return lines.join('\n\n').slice(0, 4000);
+}
+
+function syncFundraiserCalendarEvent(
+  db: any,
+  params: {
+    existingCalendarEventId: string | null;
+    syncToCalendar: boolean;
+    dueDate: string | null;
+    title: string;
+    description: string | null;
+    goalAmount: number;
+    raisedAmount: number;
+    fundraisingUrl: string | null;
+    organizerName: string | null;
+    actorName: string;
+    now: string;
+  }
+): string | null {
+  const {
+    existingCalendarEventId,
+    syncToCalendar,
+    dueDate,
+    title,
+    description,
+    goalAmount,
+    raisedAmount,
+    fundraisingUrl,
+    organizerName,
+    actorName,
+    now,
+  } = params;
+
+  const shouldHaveEvent = Boolean(syncToCalendar && dueDate);
+  const existingEvent = existingCalendarEventId
+    ? queryOne(db, 'SELECT id FROM calendar_events WHERE id = ?', [existingCalendarEventId])
+    : null;
+
+  if (!shouldHaveEvent) {
+    if (existingEvent) {
+      db.run('DELETE FROM volunteer_signups WHERE event_id = ?', [existingEvent.id]);
+      db.run('DELETE FROM volunteer_slots WHERE event_id = ?', [existingEvent.id]);
+      db.run('DELETE FROM calendar_events WHERE id = ?', [existingEvent.id]);
+    }
+    return null;
+  }
+
+  const eventTitle = `Fundraiser Due: ${title}`.slice(0, 200);
+  const eventDescription = buildFundraiserCalendarDescription({
+    description,
+    goalAmount,
+    raisedAmount,
+    fundraisingUrl,
+    organizerName,
+  });
+  const startDate = `${dueDate}T12:00:00.000Z`;
+  const endDate = `${dueDate}T12:00:00.000Z`;
+
+  if (existingEvent) {
+    db.run(
+      `UPDATE calendar_events
+       SET title = ?,
+           description = ?,
+           category = 'Fundraiser',
+           start_date = ?,
+           end_date = ?,
+           is_all_day = 1,
+           start_date_str = ?,
+           end_date_str = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      [eventTitle, eventDescription, startDate, endDate, dueDate, dueDate, now, existingEvent.id]
+    );
+    return String(existingEvent.id);
+  }
+
+  const newEventId = `evt_fund_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  db.run(
+    `INSERT INTO calendar_events (
+      id, title, description, category, location, location_address,
+      latitude, longitude, place_id, start_date, end_date, is_all_day,
+      start_date_str, end_date_str, volunteer_enabled, volunteer_instructions,
+      created_by, created_at, updated_at
+    ) VALUES (?, ?, ?, 'Fundraiser', '', NULL, NULL, NULL, NULL, ?, ?, 1, ?, ?, 0, NULL, ?, ?, ?)`,
+    [newEventId, eventTitle, eventDescription, startDate, endDate, dueDate, dueDate, actorName, now, now]
+  );
+  return newEventId;
+}
+
+function hydrateFundraisers(db: any, rows: any[]): any[] {
+  if (!rows || rows.length === 0) return [];
+  const allUpdates = queryAll(
+    db,
+    `SELECT id, fundraiser_id as fundraiserId, previous_amount as previousAmount,
+            new_amount as newAmount, delta_amount as deltaAmount, note,
+            actor_name as actorName, created_at as createdAt
+     FROM fundraiser_updates
+     ORDER BY created_at DESC`
+  );
+  const updatesByFundraiser = new Map<string, any[]>();
+  for (const u of allUpdates) {
+    const key = String(u.fundraiserId);
+    const list = updatesByFundraiser.get(key) || [];
+    if (list.length < 20) {
+      list.push({
+        id: String(u.id),
+        fundraiserId: key,
+        previousAmount: Number(u.previousAmount || 0),
+        newAmount: Number(u.newAmount || 0),
+        deltaAmount: Number(u.deltaAmount || 0),
+        note: u.note ? String(u.note) : null,
+        actorName: String(u.actorName || 'Admin'),
+        createdAt: String(u.createdAt),
+      });
+      updatesByFundraiser.set(key, list);
+    }
+  }
+
+  const existingCalRows = queryAll(db, 'SELECT id FROM calendar_events');
+  const validCalIds = new Set(existingCalRows.map(r => String(r.id)));
+
+  return rows.map(row => {
+    const calId = row.calendar_event_id && validCalIds.has(String(row.calendar_event_id))
+      ? String(row.calendar_event_id)
+      : null;
+    return {
+      id: String(row.id),
+      title: String(row.title),
+      description: row.description ? String(row.description) : '',
+      category: String(row.category || 'General'),
+      goalAmount: Number(row.goal_amount || 0),
+      raisedAmount: Number(row.raised_amount || 0),
+      startDate: row.start_date ? String(row.start_date) : null,
+      dueDate: row.due_date ? String(row.due_date) : null,
+      status: String(row.status || 'active'),
+      fundraisingUrl: row.fundraising_url ? String(row.fundraising_url) : null,
+      fundraisingUrlLabel: row.fundraising_url_label ? String(row.fundraising_url_label) : null,
+      organizerName: row.organizer_name ? String(row.organizer_name) : null,
+      syncToCalendar: Boolean(row.sync_to_calendar),
+      calendarEventId: calId,
+      createdBy: row.created_by ? String(row.created_by) : null,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+      updates: updatesByFundraiser.get(String(row.id)) || [],
+    };
+  });
+}
+
+function validateFundraiserPayload(body: any):
+  | {
+      ok: true;
+      data: {
+        title: string;
+        description: string | null;
+        category: string;
+        goalAmount: number;
+        raisedAmount: number;
+        startDate: string | null;
+        dueDate: string | null;
+        status: FundraiserStatusValue;
+        fundraisingUrl: string | null;
+        fundraisingUrlLabel: string | null;
+        organizerName: string | null;
+        syncToCalendar: boolean;
+      };
+    }
+  | { ok: false; message: string } {
+  const title = typeof body?.title === 'string' ? body.title.trim() : '';
+  if (!title) {
+    return { ok: false, message: 'Fundraiser title is required.' };
+  }
+  if (title.length > 160) {
+    return { ok: false, message: 'Fundraiser title must be 160 characters or fewer.' };
+  }
+
+  const description =
+    typeof body?.description === 'string' && body.description.trim()
+      ? body.description.trim().slice(0, 2000)
+      : null;
+
+  const category =
+    typeof body?.category === 'string' && body.category.trim()
+      ? body.category.trim().slice(0, 80)
+      : 'General';
+
+  const goalAmount = Number(body?.goalAmount);
+  if (!Number.isFinite(goalAmount) || goalAmount <= 0) {
+    return { ok: false, message: 'Goal amount must be a positive dollar amount.' };
+  }
+
+  const rawRaised = body?.raisedAmount === undefined || body?.raisedAmount === null || body?.raisedAmount === ''
+    ? 0
+    : Number(body.raisedAmount);
+  if (!Number.isFinite(rawRaised) || rawRaised < 0) {
+    return { ok: false, message: 'Raised amount must be $0.00 or greater.' };
+  }
+
+  const startDate =
+    typeof body?.startDate === 'string' && body.startDate.trim() ? body.startDate.trim() : null;
+  if (startDate && !FUNDRAISER_DATE_REGEX.test(startDate)) {
+    return { ok: false, message: 'Start date must be in YYYY-MM-DD format.' };
+  }
+
+  const dueDate =
+    typeof body?.dueDate === 'string' && body.dueDate.trim() ? body.dueDate.trim() : null;
+  if (dueDate && !FUNDRAISER_DATE_REGEX.test(dueDate)) {
+    return { ok: false, message: 'Due date must be in YYYY-MM-DD format.' };
+  }
+  if (startDate && dueDate && dueDate < startDate) {
+    return { ok: false, message: 'Due date cannot be earlier than the start date.' };
+  }
+
+  const rawStatus = typeof body?.status === 'string' ? body.status.trim().toLowerCase() : 'active';
+  const status: FundraiserStatusValue = (FUNDRAISER_STATUSES as readonly string[]).includes(rawStatus)
+    ? (rawStatus as FundraiserStatusValue)
+    : 'active';
+
+  const urlValidation = validateSafeExternalHttpUrl(body?.fundraisingUrl);
+  if (!urlValidation.ok) {
+    return { ok: false, message: urlValidation.message };
+  }
+
+  const fundraisingUrlLabel =
+    typeof body?.fundraisingUrlLabel === 'string' && body.fundraisingUrlLabel.trim()
+      ? body.fundraisingUrlLabel.trim().slice(0, 80)
+      : null;
+
+  const organizerName =
+    typeof body?.organizerName === 'string' && body.organizerName.trim()
+      ? body.organizerName.trim().slice(0, 120)
+      : null;
+
+  const syncToCalendar = Boolean(dueDate && body?.syncToCalendar !== false);
+
+  return {
+    ok: true,
+    data: {
+      title,
+      description,
+      category,
+      goalAmount: Math.round(goalAmount * 100) / 100,
+      raisedAmount: Math.round(rawRaised * 100) / 100,
+      startDate,
+      dueDate,
+      status,
+      fundraisingUrl: urlValidation.url,
+      fundraisingUrlLabel,
+      organizerName,
+      syncToCalendar,
+    },
+  };
+}
+
+router.get('/fundraisers', async (_req: Request, res: Response) => {
+  try {
+    const db = await getDb();
+    const enabled = isFundraisingEnabledInDb(db);
+    if (!enabled) {
+      return res.json({
+        status: 'success',
+        enabled: false,
+        fundraisers: [],
+      });
+    }
+
+    const rows = queryAll(
+      db,
+      `SELECT * FROM fundraisers
+       ORDER BY
+         CASE status
+           WHEN 'active' THEN 0
+           WHEN 'upcoming' THEN 1
+           WHEN 'completed' THEN 2
+           ELSE 3
+         END ASC,
+         CASE WHEN due_date IS NULL OR due_date = '' THEN 1 ELSE 0 END ASC,
+         due_date ASC,
+         updated_at DESC`
+    );
+
+    const fundraisers = hydrateFundraisers(db, rows);
+    return res.json({
+      status: 'success',
+      enabled: true,
+      fundraisers,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to load fundraisers: ${err.message}` });
+  }
+});
+
+router.post('/fundraisers', async (req: Request, res: Response) => {
+  try {
+    const validated = validateFundraiserPayload(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ status: 'error', message: validated.message });
+    }
+
+    const db = await getDb();
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const actorName = actor?.name || 'Admin';
+    const now = new Date().toISOString();
+    const id = `fund_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const d = validated.data;
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      const calendarEventId = syncFundraiserCalendarEvent(db, {
+        existingCalendarEventId: null,
+        syncToCalendar: d.syncToCalendar,
+        dueDate: d.dueDate,
+        title: d.title,
+        description: d.description,
+        goalAmount: d.goalAmount,
+        raisedAmount: d.raisedAmount,
+        fundraisingUrl: d.fundraisingUrl,
+        organizerName: d.organizerName,
+        actorName,
+        now,
+      });
+
+      db.run(
+        `INSERT INTO fundraisers (
+          id, title, description, category, goal_amount, raised_amount,
+          start_date, due_date, status, fundraising_url, fundraising_url_label,
+          organizer_name, sync_to_calendar, calendar_event_id, created_by,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          d.title,
+          d.description,
+          d.category,
+          d.goalAmount,
+          d.raisedAmount,
+          d.startDate,
+          d.dueDate,
+          d.status,
+          d.fundraisingUrl,
+          d.fundraisingUrlLabel,
+          d.organizerName,
+          d.syncToCalendar ? 1 : 0,
+          calendarEventId,
+          actorName,
+          now,
+          now,
+        ]
+      );
+
+      if (d.raisedAmount > 0) {
+        db.run(
+          `INSERT INTO fundraiser_updates (id, fundraiser_id, previous_amount, new_amount, delta_amount, note, actor_name, created_at)
+           VALUES (?, ?, 0, ?, ?, ?, ?, ?)`,
+          [
+            `fupd_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+            id,
+            d.raisedAmount,
+            d.raisedAmount,
+            'Initial campaign progress recorded',
+            actorName,
+            now,
+          ]
+        );
+      }
+
+      addAuditLog(
+        db,
+        'FUNDRAISER_CREATED',
+        actorName,
+        actor?.id || null,
+        `Created fundraiser "${d.title}" (Goal: ${formatCurrencySimple(d.goalAmount)}${
+          d.dueDate ? `, Due: ${d.dueDate}` : ''
+        }${calendarEventId ? ', synced to Calendar' : ''})`
+      );
+
+      db.run('COMMIT;');
+      persistDb();
+    } catch (innerErr) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+
+    const createdRow = queryOne(db, 'SELECT * FROM fundraisers WHERE id = ?', [id]);
+    const [hydrated] = hydrateFundraisers(db, [createdRow]);
+    return res.status(201).json({ status: 'success', fundraiser: hydrated });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to create fundraiser: ${err.message}` });
+  }
+});
+
+router.put('/fundraisers/:id', async (req: Request, res: Response) => {
+  try {
+    const fundraiserId = String(req.params.id || '').trim();
+    if (!fundraiserId) {
+      return res.status(400).json({ status: 'error', message: 'Fundraiser ID is required.' });
+    }
+
+    const validated = validateFundraiserPayload(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ status: 'error', message: validated.message });
+    }
+
+    const db = await getDb();
+    const existing = queryOne(db, 'SELECT * FROM fundraisers WHERE id = ?', [fundraiserId]);
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Fundraiser not found.' });
+    }
+
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const actorName = actor?.name || 'Admin';
+    const now = new Date().toISOString();
+    const d = validated.data;
+    const previousAmount = Number(existing.raised_amount || 0);
+    const deltaAmount = Math.round((d.raisedAmount - previousAmount) * 100) / 100;
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      const calendarEventId = syncFundraiserCalendarEvent(db, {
+        existingCalendarEventId: existing.calendar_event_id ? String(existing.calendar_event_id) : null,
+        syncToCalendar: d.syncToCalendar,
+        dueDate: d.dueDate,
+        title: d.title,
+        description: d.description,
+        goalAmount: d.goalAmount,
+        raisedAmount: d.raisedAmount,
+        fundraisingUrl: d.fundraisingUrl,
+        organizerName: d.organizerName,
+        actorName,
+        now,
+      });
+
+      db.run(
+        `UPDATE fundraisers
+         SET title = ?,
+             description = ?,
+             category = ?,
+             goal_amount = ?,
+             raised_amount = ?,
+             start_date = ?,
+             due_date = ?,
+             status = ?,
+             fundraising_url = ?,
+             fundraising_url_label = ?,
+             organizer_name = ?,
+             sync_to_calendar = ?,
+             calendar_event_id = ?,
+             updated_at = ?
+         WHERE id = ?`,
+        [
+          d.title,
+          d.description,
+          d.category,
+          d.goalAmount,
+          d.raisedAmount,
+          d.startDate,
+          d.dueDate,
+          d.status,
+          d.fundraisingUrl,
+          d.fundraisingUrlLabel,
+          d.organizerName,
+          d.syncToCalendar ? 1 : 0,
+          calendarEventId,
+          now,
+          fundraiserId,
+        ]
+      );
+
+      if (Math.abs(deltaAmount) >= 0.005) {
+        db.run(
+          `INSERT INTO fundraiser_updates (id, fundraiser_id, previous_amount, new_amount, delta_amount, note, actor_name, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            `fupd_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+            fundraiserId,
+            previousAmount,
+            d.raisedAmount,
+            deltaAmount,
+            'Updated via fundraiser edit',
+            actorName,
+            now,
+          ]
+        );
+      }
+
+      addAuditLog(
+        db,
+        'FUNDRAISER_UPDATED',
+        actorName,
+        actor?.id || null,
+        `Updated fundraiser "${d.title}" (Raised: ${formatCurrencySimple(d.raisedAmount)} / ${formatCurrencySimple(d.goalAmount)}, Status: ${d.status})`
+      );
+
+      db.run('COMMIT;');
+      persistDb();
+    } catch (innerErr) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+
+    const updatedRow = queryOne(db, 'SELECT * FROM fundraisers WHERE id = ?', [fundraiserId]);
+    const [hydrated] = hydrateFundraisers(db, [updatedRow]);
+    return res.json({ status: 'success', fundraiser: hydrated });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to update fundraiser: ${err.message}` });
+  }
+});
+
+router.patch('/fundraisers/:id/progress', async (req: Request, res: Response) => {
+  try {
+    const fundraiserId = String(req.params.id || '').trim();
+    if (!fundraiserId) {
+      return res.status(400).json({ status: 'error', message: 'Fundraiser ID is required.' });
+    }
+
+    const mode = req.body?.mode === 'set' ? 'set' : 'add';
+    const rawAmount = Number(req.body?.amount);
+    if (!Number.isFinite(rawAmount)) {
+      return res.status(400).json({ status: 'error', message: 'A valid dollar amount is required.' });
+    }
+    if (mode === 'set' && rawAmount < 0) {
+      return res.status(400).json({ status: 'error', message: 'Raised total cannot be negative.' });
+    }
+    if (mode === 'add' && Math.abs(rawAmount) < 0.005) {
+      return res.status(400).json({ status: 'error', message: 'Enter a non-zero adjustment amount.' });
+    }
+
+    const note =
+      typeof req.body?.note === 'string' && req.body.note.trim()
+        ? req.body.note.trim().slice(0, 400)
+        : null;
+    const markCompleted = Boolean(req.body?.markCompleted);
+
+    const db = await getDb();
+    const existing = queryOne(db, 'SELECT * FROM fundraisers WHERE id = ?', [fundraiserId]);
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Fundraiser not found.' });
+    }
+
+    const previousAmount = Number(existing.raised_amount || 0);
+    const nextAmount =
+      mode === 'set'
+        ? Math.round(Math.max(0, rawAmount) * 100) / 100
+        : Math.round(Math.max(0, previousAmount + rawAmount) * 100) / 100;
+    const deltaAmount = Math.round((nextAmount - previousAmount) * 100) / 100;
+    const nextStatus = markCompleted ? 'completed' : String(existing.status || 'active');
+
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const actorName = actor?.name || 'Admin';
+    const now = new Date().toISOString();
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(
+        `UPDATE fundraisers
+         SET raised_amount = ?, status = ?, updated_at = ?
+         WHERE id = ?`,
+        [nextAmount, nextStatus, now, fundraiserId]
+      );
+
+      db.run(
+        `INSERT INTO fundraiser_updates (id, fundraiser_id, previous_amount, new_amount, delta_amount, note, actor_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          `fupd_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+          fundraiserId,
+          previousAmount,
+          nextAmount,
+          deltaAmount,
+          note,
+          actorName,
+          now,
+        ]
+      );
+
+      // Keep synced calendar event description up to date with latest progress
+      if (existing.sync_to_calendar && existing.due_date) {
+        const calId = syncFundraiserCalendarEvent(db, {
+          existingCalendarEventId: existing.calendar_event_id ? String(existing.calendar_event_id) : null,
+          syncToCalendar: true,
+          dueDate: String(existing.due_date),
+          title: String(existing.title),
+          description: existing.description ? String(existing.description) : null,
+          goalAmount: Number(existing.goal_amount || 0),
+          raisedAmount: nextAmount,
+          fundraisingUrl: existing.fundraising_url ? String(existing.fundraising_url) : null,
+          organizerName: existing.organizer_name ? String(existing.organizer_name) : null,
+          actorName,
+          now,
+        });
+        if (calId !== (existing.calendar_event_id ? String(existing.calendar_event_id) : null)) {
+          db.run('UPDATE fundraisers SET calendar_event_id = ? WHERE id = ?', [calId, fundraiserId]);
+        }
+      }
+
+      const deltaSign = deltaAmount >= 0 ? '+' : '-';
+      addAuditLog(
+        db,
+        'FUNDRAISER_PROGRESS_UPDATED',
+        actorName,
+        actor?.id || null,
+        `Updated progress for "${existing.title}": ${formatCurrencySimple(previousAmount)} → ${formatCurrencySimple(nextAmount)} (${deltaSign}${formatCurrencySimple(Math.abs(deltaAmount))})${note ? ` — ${note}` : ''}`
+      );
+
+      db.run('COMMIT;');
+      persistDb();
+    } catch (innerErr) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+
+    const updatedRow = queryOne(db, 'SELECT * FROM fundraisers WHERE id = ?', [fundraiserId]);
+    const [hydrated] = hydrateFundraisers(db, [updatedRow]);
+    return res.json({ status: 'success', fundraiser: hydrated });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to update progress: ${err.message}` });
+  }
+});
+
+router.delete('/fundraisers/:id', async (req: Request, res: Response) => {
+  try {
+    const fundraiserId = String(req.params.id || '').trim();
+    if (!fundraiserId) {
+      return res.status(400).json({ status: 'error', message: 'Fundraiser ID is required.' });
+    }
+
+    const db = await getDb();
+    const existing = queryOne(db, 'SELECT * FROM fundraisers WHERE id = ?', [fundraiserId]);
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Fundraiser not found.' });
+    }
+
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const actorName = actor?.name || 'Admin';
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      if (existing.calendar_event_id) {
+        const calId = String(existing.calendar_event_id);
+        db.run('DELETE FROM volunteer_signups WHERE event_id = ?', [calId]);
+        db.run('DELETE FROM volunteer_slots WHERE event_id = ?', [calId]);
+        db.run('DELETE FROM calendar_events WHERE id = ?', [calId]);
+      }
+      db.run('DELETE FROM fundraiser_updates WHERE fundraiser_id = ?', [fundraiserId]);
+      db.run('DELETE FROM fundraisers WHERE id = ?', [fundraiserId]);
+
+      addAuditLog(
+        db,
+        'FUNDRAISER_DELETED',
+        actorName,
+        actor?.id || null,
+        `Deleted fundraiser "${existing.title}"`
+      );
+
+      db.run('COMMIT;');
+      persistDb();
+    } catch (innerErr) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+
+    return res.json({ status: 'success' });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to delete fundraiser: ${err.message}` });
   }
 });
 

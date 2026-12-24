@@ -117,6 +117,7 @@ export interface SiteSettings {
   csvExportDetailMode?: 'detail' | 'summary';
   calendarEnabled?: boolean;
   volunteerSignupsEnabled?: boolean;
+  fundraisingEnabled?: boolean;
   calendarName?: string;
   assetManagementEnabled?: boolean;
   musicLibraryEnabled?: boolean;
@@ -272,4 +273,38 @@ export interface SystemStats {
   auditLogs: number;
   databaseEngine: string;
   uptime: number;
+}
+
+export type FundraiserStatus = 'upcoming' | 'active' | 'completed' | 'archived';
+
+export interface FundraiserProgressUpdate {
+  id: string;
+  fundraiserId: string;
+  previousAmount: number;
+  newAmount: number;
+  deltaAmount: number;
+  note?: string | null;
+  actorName: string;
+  createdAt: string;
+}
+
+export interface Fundraiser {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  goalAmount: number;
+  raisedAmount: number;
+  startDate?: string | null;
+  dueDate?: string | null;
+  status: FundraiserStatus;
+  fundraisingUrl?: string | null;
+  fundraisingUrlLabel?: string | null;
+  organizerName?: string | null;
+  syncToCalendar: boolean;
+  calendarEventId?: string | null;
+  createdBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  updates: FundraiserProgressUpdate[];
 }

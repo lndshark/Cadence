@@ -1,10 +1,11 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Eye } from 'lucide-react';
-import { User, Transaction, SiteSettings, Asset, CalendarEvent } from './types/ledger';
+import { User, Transaction, SiteSettings, Asset, CalendarEvent, Fundraiser } from './types/ledger';
 import { DEFAULT_LOGO_URL, DEFAULT_LOGO_DATA_URL } from './constants/logo';
 import {
   apiFetchData,
   apiFetchCalendarEvents,
+  apiFetchFundraisers,
   apiLogin,
   apiLogout,
   apiChangePassword,
@@ -44,6 +45,7 @@ import { AuditLogView } from './components/AuditLogView';
 import { SettingsView } from './components/SettingsView';
 import { CalendarView } from './components/CalendarView';
 import { VolunteerView } from './components/VolunteerView';
+import { FundraisingView } from './components/FundraisingView';
 import { AssetManagementView } from './components/AssetManagementView';
 import { MusicLibraryView } from './components/MusicLibraryView';
 import { LoginView } from './components/LoginView';
@@ -98,6 +100,7 @@ export default function App() {
     masterAccountName: 'Master Account',
     calendarEnabled: true,
     volunteerSignupsEnabled: true,
+    fundraisingEnabled: true,
     calendarName: '',
     assetManagementEnabled: true,
     musicLibraryEnabled: true,
@@ -109,6 +112,8 @@ export default function App() {
 
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
   const [loadingCalendarEvents, setLoadingCalendarEvents] = useState(false);
+  const [fundraisers, setFundraisers] = useState<Fundraiser[]>([]);
+  const [loadingFundraisers, setLoadingFundraisers] = useState(false);
   const [initialCalendarEventId, setInitialCalendarEventId] = useState<string | null>(null);
   const [initialVolunteerFilter, setInitialVolunteerFilter] = useState<'all' | 'open' | 'mine' | null>(null);
   const [initialScannedAssetTag, setInitialScannedAssetTag] = useState<string | null>(() => {
@@ -263,6 +268,7 @@ export default function App() {
       const keepCurrentSharedView =
         currentView === 'calendar' ||
         currentView === 'musicLibrary' ||
+        (currentView === 'fundraising' && siteSettings.fundraisingEnabled !== false) ||
         (currentView === 'volunteer' &&
           siteSettings.calendarEnabled !== false &&
           siteSettings.volunteerSignupsEnabled !== false);
@@ -288,6 +294,7 @@ export default function App() {
       siteSettings.assetManagementEnabled,
       siteSettings.calendarEnabled,
       siteSettings.volunteerSignupsEnabled,
+      siteSettings.fundraisingEnabled,
     ]
   );
 
@@ -387,6 +394,18 @@ export default function App() {
     }
   }, []);
 
+  const loadFundraisers = useCallback(async () => {
+    setLoadingFundraisers(true);
+    try {
+      const res = await apiFetchFundraisers();
+      setFundraisers(res.enabled ? res.fundraisers || [] : []);
+    } catch (err) {
+      console.error('Failed to load fundraisers:', err);
+    } finally {
+      setLoadingFundraisers(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadData();
   }, [loadData]);
@@ -413,6 +432,15 @@ export default function App() {
     }
     loadCalendarEvents();
   }, [activeUser, siteSettings.calendarEnabled, loadCalendarEvents]);
+
+  useEffect(() => {
+    if (!activeUser) return;
+    if (siteSettings.fundraisingEnabled === false) {
+      setFundraisers([]);
+      return;
+    }
+    loadFundraisers();
+  }, [activeUser, siteSettings.fundraisingEnabled, loadFundraisers]);
 
   const handleOpenCalendarEvent = useCallback(
     (eventId: string) => {
@@ -471,6 +499,7 @@ export default function App() {
     const musicLibraryEnabled = assetEnabled && siteSettings.musicLibraryEnabled !== false;
     const calendarEnabled = siteSettings.calendarEnabled !== false;
     const volunteerSignupsActive = calendarEnabled && siteSettings.volunteerSignupsEnabled !== false;
+    const fundraisingEnabled = siteSettings.fundraisingEnabled !== false;
     const isViewingOtherUserInParentView =
       effectiveParentView &&
       currentView === 'user' &&
@@ -479,6 +508,7 @@ export default function App() {
       (!isViewingOtherUserInParentView && currentView === 'user') ||
       (currentView === 'calendar' && calendarEnabled) ||
       (currentView === 'volunteer' && volunteerSignupsActive) ||
+      (currentView === 'fundraising' && fundraisingEnabled) ||
       (currentView === 'musicLibrary' && musicLibraryEnabled) ||
       (currentView === 'assets' && canManageAssets(effectiveUser) && assetEnabled) ||
       (currentView === 'settings' && canManageSettings(effectiveUser)) ||
@@ -497,6 +527,7 @@ export default function App() {
     siteSettings.musicLibraryEnabled,
     siteSettings.calendarEnabled,
     siteSettings.volunteerSignupsEnabled,
+    siteSettings.fundraisingEnabled,
     currentView,
     selectedUserId,
     effectiveUser,
@@ -1521,6 +1552,19 @@ export default function App() {
                 onShowToast={showToast}
               />
             )}
+
+          {currentView === 'fundraising' && siteSettings.fundraisingEnabled !== false && (
+            <FundraisingView
+              siteSettings={siteSettings}
+              activeUser={effectiveUser}
+              fundraisers={fundraisers}
+              loading={loadingFundraisers}
+              onFundraisersChanged={loadFundraisers}
+              onCalendarSyncNeeded={loadCalendarEvents}
+              onOpenCalendarEvent={handleOpenCalendarEvent}
+              onShowToast={showToast}
+            />
+          )}
         </div>
       </main>
 

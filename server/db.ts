@@ -511,6 +511,47 @@ function initSchema(db: Database) {
   db.run(`CREATE INDEX IF NOT EXISTS idx_account_logins_user_id ON account_logins(user_id);`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_account_logins_student_id ON account_logins(student_id);`);
 
+  // 14. Fundraisers & Progress Updates tables (with optional Event Calendar integration)
+  db.run(`
+    CREATE TABLE IF NOT EXISTS fundraisers (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      description TEXT,
+      category TEXT NOT NULL DEFAULT 'General',
+      goal_amount REAL NOT NULL DEFAULT 0,
+      raised_amount REAL NOT NULL DEFAULT 0,
+      start_date TEXT,
+      due_date TEXT,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('upcoming', 'active', 'completed', 'archived')),
+      fundraising_url TEXT,
+      fundraising_url_label TEXT,
+      organizer_name TEXT,
+      sync_to_calendar INTEGER NOT NULL DEFAULT 1,
+      calendar_event_id TEXT,
+      created_by TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_fundraisers_status ON fundraisers(status);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_fundraisers_due_date ON fundraisers(due_date);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_fundraisers_calendar_event_id ON fundraisers(calendar_event_id);`);
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS fundraiser_updates (
+      id TEXT PRIMARY KEY,
+      fundraiser_id TEXT NOT NULL,
+      previous_amount REAL NOT NULL DEFAULT 0,
+      new_amount REAL NOT NULL DEFAULT 0,
+      delta_amount REAL NOT NULL DEFAULT 0,
+      note TEXT,
+      actor_name TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (fundraiser_id) REFERENCES fundraisers(id) ON DELETE CASCADE
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_fundraiser_updates_fundraiser_id ON fundraiser_updates(fundraiser_id, created_at DESC);`);
+
   // Seed default admin if no users exist
   const adminCheck = db.exec("SELECT COUNT(*) as count FROM users WHERE is_admin = 1 AND id != 'system_master_account'");
   const adminCount = adminCheck.length > 0 && adminCheck[0].values.length > 0 ? (adminCheck[0].values[0][0] as number) : 0;
@@ -601,6 +642,7 @@ function initSchema(db: Database) {
     csvExportDetailMode: 'detail',
     calendarEnabled: '1',
     volunteerSignupsEnabled: '1',
+    fundraisingEnabled: '1',
     calendarName: '',
     assetManagementEnabled: '1',
     musicLibraryEnabled: '1',

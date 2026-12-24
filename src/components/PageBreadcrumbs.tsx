@@ -46,6 +46,8 @@ export function getViewLabel(
       return siteSettings.calendarName?.trim() || 'Calendar';
     case 'volunteer':
       return 'Volunteer';
+    case 'fundraising':
+      return 'Fundraising';
     case 'user': {
       const targetId = entry.userId || activeUser.id;
       if (targetId === activeUser.id) {

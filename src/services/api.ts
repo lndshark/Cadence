@@ -1,4 +1,4 @@
-import { User, AdminRole, AccountLogin, AccountLoginType, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus } from '../types/ledger';
+import { User, AdminRole, AccountLogin, AccountLoginType, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus, Fundraiser, FundraiserStatus } from '../types/ledger';
 
 const API_BASE = '/api';
 const AUTH_TOKEN_STORAGE_KEY = 'ledger_auth_token_v1';
@@ -1482,6 +1482,100 @@ export async function apiCheckinAsset(
     throw new Error(data.message || 'Failed to check in asset');
   }
   return data.asset;
+}
+
+export interface FundraiserMutationPayload {
+  title: string;
+  description?: string;
+  category?: string;
+  goalAmount: number;
+  raisedAmount?: number;
+  startDate?: string | null;
+  dueDate?: string | null;
+  status?: FundraiserStatus;
+  fundraisingUrl?: string | null;
+  fundraisingUrlLabel?: string | null;
+  organizerName?: string | null;
+  syncToCalendar?: boolean;
+}
+
+export async function apiFetchFundraisers(): Promise<{
+  status: string;
+  enabled: boolean;
+  fundraisers: Fundraiser[];
+}> {
+  const res = await authFetchWithRetry(`${API_BASE}/fundraisers`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to load fundraisers');
+  }
+  return {
+    status: data.status,
+    enabled: Boolean(data.enabled),
+    fundraisers: data.fundraisers || [],
+  };
+}
+
+export async function apiCreateFundraiser(
+  payload: FundraiserMutationPayload
+): Promise<Fundraiser> {
+  const res = await authFetch(`${API_BASE}/fundraisers`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to create fundraiser');
+  }
+  return data.fundraiser;
+}
+
+export async function apiUpdateFundraiser(
+  id: string,
+  payload: FundraiserMutationPayload
+): Promise<Fundraiser> {
+  const res = await authFetch(`${API_BASE}/fundraisers/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update fundraiser');
+  }
+  return data.fundraiser;
+}
+
+export async function apiUpdateFundraiserProgress(
+  id: string,
+  payload: {
+    mode: 'add' | 'set';
+    amount: number;
+    note?: string;
+    markCompleted?: boolean;
+  }
+): Promise<Fundraiser> {
+  const res = await authFetch(`${API_BASE}/fundraisers/${encodeURIComponent(id)}/progress`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update fundraiser progress');
+  }
+  return data.fundraiser;
+}
+
+export async function apiDeleteFundraiser(id: string): Promise<void> {
+  const res = await authFetch(`${API_BASE}/fundraisers/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to delete fundraiser');
+  }
 }
 
 

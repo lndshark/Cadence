@@ -409,6 +409,18 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
     return { mode: 'auth' };
   }
 
+  // 3d. Fundraising Dashboard (all authenticated users have read access; Admins manage campaigns & progress)
+  if (m === 'GET' && p === '/fundraisers') {
+    return { mode: 'auth' };
+  }
+  if (
+    (m === 'POST' && p === '/fundraisers') ||
+    ((m === 'PUT' || m === 'DELETE') && /^\/fundraisers\/[^/]+$/.test(p)) ||
+    (m === 'PATCH' && /^\/fundraisers\/[^/]+\/progress$/.test(p))
+  ) {
+    return { mode: 'roles', roles: ['full', 'financial', 'asset'], label: 'Admin' };
+  }
+
   // 4. Asset Management mutation & custody history routes (Asset Admin or Full Admin)
   if (
     (m === 'POST' && (p === '/assets' || /^\/assets\/[^/]+\/(checkout|checkin)$/.test(p))) ||

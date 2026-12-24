@@ -22,6 +22,7 @@ import {
   Eye,
   GraduationCap,
   UserCheck,
+  TrendingUp,
 } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -65,6 +66,8 @@ function getMobileViewTitle(view: string, siteSettings: SiteSettings): string {
       return siteSettings.calendarName?.trim() || 'Calendar';
     case 'volunteer':
       return 'Volunteer';
+    case 'fundraising':
+      return 'Fundraising';
     case 'musicLibrary':
       return 'Music Library';
     case 'ledger':
@@ -188,6 +191,13 @@ export const Navigation: React.FC<NavigationProps> = ({
         icon: <UserCheck className="w-4 h-4 shrink-0 text-emerald-400" />,
       });
     }
+  }
+  if (siteSettings.fundraisingEnabled !== false) {
+    primaryItems.push({
+      id: 'fundraising',
+      label: 'Fundraising',
+      icon: <TrendingUp className="w-4 h-4 shrink-0 text-teal-400" />,
+    });
   }
   if (showMusicLibrary) {
     primaryItems.push({

@@ -30,6 +30,7 @@ import {
   Music,
   Copy,
   UserCheck,
+  TrendingUp,
 } from 'lucide-react';
 import { SiteSettings, User } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -1182,6 +1183,57 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </>
               )}
+            </div>
+
+            {/* Fundraising Dashboard Module Configuration */}
+            <div className="bg-slate-50/80 rounded-2xl p-5 border border-slate-200 space-y-4">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-emerald-100 text-emerald-700 rounded-xl shrink-0">
+                  <TrendingUp className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-bold text-slate-800">
+                    Fundraising Dashboard
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Create fundraising campaigns with goals, live progress updates, external fundraising site URLs, and Events Calendar due dates.
+                  </p>
+                </div>
+              </div>
+
+              {formData.fundraisingEnabled !== false ? (
+                <div className="p-3.5 bg-emerald-50/60 border border-emerald-200/80 rounded-xl text-xs text-emerald-950 leading-relaxed">
+                  <strong className="font-bold block mb-0.5">Fundraising Dashboard Active:</strong>
+                  Admins can create fundraisers, set goals, update progress, link fundraising websites, and sync due dates to the Events Calendar. All signed-in families and students have read-only access to follow campaigns.
+                </div>
+              ) : (
+                <div className="p-3.5 bg-white border border-slate-200 rounded-xl text-xs text-slate-600 leading-relaxed">
+                  The Fundraising Dashboard is currently disabled. The Fundraising navigation item and dashboard are hidden for all users. Saved campaigns and progress history remain safely stored if you re-enable this feature later.
+                </div>
+              )}
+
+              <div className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-white">
+                <input
+                  type="checkbox"
+                  id="fundraisingEnabled"
+                  checked={formData.fundraisingEnabled !== false}
+                  onChange={e =>
+                    setFormData({ ...formData, fundraisingEnabled: e.target.checked })
+                  }
+                  className="w-4 h-4 mt-0.5 text-emerald-600 rounded border-slate-300 cursor-pointer"
+                />
+                <div>
+                  <label
+                    htmlFor="fundraisingEnabled"
+                    className="text-xs font-semibold text-slate-800 cursor-pointer block"
+                  >
+                    Enable Fundraising Dashboard
+                  </label>
+                  <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                    Toggle this feature on or off for your organization. Turning it off hides Fundraising from the sidebar without deleting saved campaigns or progress updates.
+                  </p>
+                </div>
+              </div>
             </div>
 
             {/* Individual Parent & Student Logins Configuration */}
