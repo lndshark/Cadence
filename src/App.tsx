@@ -5,7 +5,6 @@ import { DEFAULT_LOGO_URL, DEFAULT_LOGO_DATA_URL } from './constants/logo';
 import {
   apiFetchData,
   apiFetchCalendarEvents,
-  apiVolunteerUnsignup,
   apiLogin,
   apiLogout,
   apiChangePassword,
@@ -389,22 +388,14 @@ export default function App() {
     navigateTo('volunteer');
   }, [navigateTo]);
 
+  const handleOpenVolunteerNeeds = useCallback(() => {
+    setInitialVolunteerFilter('open');
+    navigateTo('volunteer');
+  }, [navigateTo]);
+
   const handleCalendarEventUpdated = useCallback((updatedEvent: CalendarEvent) => {
     setCalendarEvents(prev => prev.map(ev => (ev.id === updatedEvent.id ? updatedEvent : ev)));
   }, []);
-
-  const handleCancelVolunteerSignup = useCallback(
-    async (eventId: string, slotId: string, roleTitle: string, eventTitle: string) => {
-      try {
-        const updatedEvent = await apiVolunteerUnsignup(eventId, slotId);
-        handleCalendarEventUpdated(updatedEvent);
-        showToast(`Cancelled volunteer signup (${roleTitle}) for ${eventTitle}.`, 'info');
-      } catch (err: any) {
-        showToast(err.message || 'Could not cancel volunteer signup.', 'error');
-      }
-    },
-    [handleCalendarEventUpdated, showToast]
-  );
 
   // Automatically redirect cleanly back to the user's authorized home view if their role or feature toggles forbid currentView
   useEffect(() => {
@@ -1167,7 +1158,7 @@ export default function App() {
               onOpenPublicPayment={() => openPublicPaymentPortal()}
               calendarEvents={calendarEvents}
               onOpenCalendarEvent={handleOpenCalendarEvent}
-              onCancelVolunteerSignup={handleCancelVolunteerSignup}
+              onOpenVolunteerNeeds={handleOpenVolunteerNeeds}
             />
           )}
 
