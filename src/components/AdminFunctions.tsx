@@ -38,7 +38,7 @@ import {
   Scale,
   Package,
 } from 'lucide-react';
-import { User, AdminRole, Student, Transaction, SiteSettings } from '../types/ledger';
+import { User, AdminRole, AccountLogin, Student, Transaction, SiteSettings } from '../types/ledger';
 import { formatCurrency, exportCSV, parseCSV } from '../utils/formatters';
 import { MultiSearchableSelect } from './SearchableSelect';
 import {
@@ -46,6 +46,9 @@ import {
   apiUpdateUser,
   apiUpdateUserRoles,
   apiDeleteUser,
+  apiUpdateAccountLogin,
+  apiUpdateAccountLoginRoles,
+  apiDeleteAccountLogin,
   apiToggleStudentInactive,
   apiSendEmailBatch,
   apiGetEmailQueueStatus,
@@ -89,6 +92,33 @@ export interface SeniorRecord {
   isUnpaid: boolean;
   unpaidDebt: number;
 }
+
+type AdminAccountEntry =
+  | {
+      kind: 'primary';
+      key: string;
+      user: User;
+      name: string;
+      email: string;
+      phoneNumber?: string;
+      isAdmin: boolean;
+      adminRoles: AdminRole[];
+      requiresPasswordChange?: boolean;
+      createdAt?: string;
+    }
+  | {
+      kind: 'parentLogin';
+      key: string;
+      user: User;
+      login: AccountLogin;
+      name: string;
+      email: string;
+      phoneNumber?: string;
+      isAdmin: boolean;
+      adminRoles: AdminRole[];
+      requiresPasswordChange?: boolean;
+      createdAt?: string;
+    };
 
 interface AdminFunctionsProps {
   users: User[];
@@ -628,50 +658,76 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   };
 
   // ==========================================
-  // MANAGE ADMIN ACCOUNTS (ACCOUNTS WITH NO LINKED STUDENTS)
+  // MANAGE ADMIN ACCOUNTS & ELEVATED PARENT LOGINS
   // ==========================================
 
-  const noStudentAccounts = useMemo(() => {
-    return users
-      .filter(u => u.id !== 'system_master_account' && (!u.students || u.students.length === 0))
-      .sort((a, b) => a.name.localeCompare(b.name));
+  const allManageableUsers = useMemo<AdminAccountEntry[]>(() => {
+    const entries: AdminAccountEntry[] = [];
+    for (const u of users) {
+      if (u.id === 'system_master_account') continue;
+      const primaryRoles = getAdminRoles(u);
+      entries.push({
+        kind: 'primary',
+        key: u.id,
+        user: u,
+        name: u.name,
+        email: u.email || '',
+        phoneNumber: u.phoneNumber,
+        isAdmin: primaryRoles.length > 0,
+        adminRoles: primaryRoles,
+        requiresPasswordChange: u.requiresPasswordChange,
+        createdAt: u.createdAt,
+      });
+      for (const l of u.logins || []) {
+        if (l.loginType !== 'parent') continue;
+        const loginRoles = getAdminRoles(l);
+        entries.push({
+          kind: 'parentLogin',
+          key: `login_${l.id}`,
+          user: u,
+          login: l,
+          name: l.name,
+          email: l.email,
+          phoneNumber: l.phoneNumber || undefined,
+          isAdmin: loginRoles.length > 0,
+          adminRoles: loginRoles,
+          requiresPasswordChange: l.requiresPasswordChange,
+          createdAt: l.createdAt,
+        });
+      }
+    }
+    return entries.sort((a, b) => a.name.localeCompare(b.name));
   }, [users]);
+
+  const noStudentAccounts = useMemo(() => {
+    return allManageableUsers.filter(
+      e => e.kind === 'primary' && (!e.user.students || e.user.students.length === 0)
+    );
+  }, [allManageableUsers]);
 
   const allAdminAccounts = useMemo(() => {
-    return users
-      .filter(u => u.id !== 'system_master_account' && getAdminRoles(u).length > 0)
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [users]);
-
-  const allManageableUsers = useMemo(() => {
-    return users
-      .filter(u => u.id !== 'system_master_account')
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [users]);
+    return allManageableUsers.filter(e => e.adminRoles.length > 0);
+  }, [allManageableUsers]);
 
   const fullAdminCount = useMemo(
-    () => users.filter(u => u.id !== 'system_master_account' && isFullAdmin(u)).length,
-    [users]
+    () => allManageableUsers.filter(e => e.adminRoles.includes('full')).length,
+    [allManageableUsers]
   );
 
   const financialAdminCount = useMemo(
     () =>
-      users.filter(u => {
-        if (u.id === 'system_master_account') return false;
-        const r = getAdminRoles(u);
-        return r.includes('full') || r.includes('financial');
-      }).length,
-    [users]
+      allManageableUsers.filter(
+        e => e.adminRoles.includes('full') || e.adminRoles.includes('financial')
+      ).length,
+    [allManageableUsers]
   );
 
   const assetAdminCount = useMemo(
     () =>
-      users.filter(u => {
-        if (u.id === 'system_master_account') return false;
-        const r = getAdminRoles(u);
-        return r.includes('full') || r.includes('asset');
-      }).length,
-    [users]
+      allManageableUsers.filter(
+        e => e.adminRoles.includes('full') || e.adminRoles.includes('asset')
+      ).length,
+    [allManageableUsers]
   );
 
   // Admin Accounts UI State
@@ -679,11 +735,11 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   const [adminSearchQuery, setAdminSearchQuery] = useState('');
   const [adminRoleFilter, setAdminRoleFilter] = useState<'all' | 'anyAdmin' | 'full' | 'financial' | 'asset' | 'standard'>('all');
   const [createAdminModalOpen, setCreateAdminModalOpen] = useState(false);
-  const [editAdminModal, setEditAdminModal] = useState<User | null>(null);
-  const [roleAssignModal, setRoleAssignModal] = useState<User | null>(null);
+  const [editAdminModal, setEditAdminModal] = useState<AdminAccountEntry | null>(null);
+  const [roleAssignModal, setRoleAssignModal] = useState<AdminAccountEntry | null>(null);
   const [roleAssignSelection, setRoleAssignSelection] = useState<AdminRole[]>([]);
-  const [resetPasswordModal, setResetPasswordModal] = useState<User | null>(null);
-  const [deleteConfirmUser, setDeleteConfirmUser] = useState<User | null>(null);
+  const [resetPasswordModal, setResetPasswordModal] = useState<AdminAccountEntry | null>(null);
+  const [deleteConfirmUser, setDeleteConfirmUser] = useState<AdminAccountEntry | null>(null);
   const [credentialsNotice, setCredentialsNotice] = useState<{
     name: string;
     email: string;
@@ -720,8 +776,8 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
         ? allManageableUsers
         : allAdminAccounts;
 
-    return baseList.filter(u => {
-      const roles = getAdminRoles(u);
+    return baseList.filter(entry => {
+      const roles = entry.adminRoles;
       // Role filter
       if (adminRoleFilter === 'anyAdmin' && roles.length === 0) return false;
       if (adminRoleFilter === 'full' && !roles.includes('full')) return false;
@@ -731,11 +787,13 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       // Search query
       if (adminSearchQuery.trim()) {
         const q = adminSearchQuery.toLowerCase();
-        const matchesName = u.name.toLowerCase().includes(q);
-        const matchesEmail = u.email ? u.email.toLowerCase().includes(q) : false;
-        const matchesPhone = u.phoneNumber ? u.phoneNumber.toLowerCase().includes(q) : false;
-        const matchesRole = getPrimaryRoleLabel(u).toLowerCase().includes(q);
-        if (!matchesName && !matchesEmail && !matchesPhone && !matchesRole) return false;
+        const matchesName = entry.name.toLowerCase().includes(q);
+        const matchesEmail = entry.email ? entry.email.toLowerCase().includes(q) : false;
+        const matchesPhone = entry.phoneNumber ? entry.phoneNumber.toLowerCase().includes(q) : false;
+        const matchesRole = getPrimaryRoleLabel(entry).toLowerCase().includes(q);
+        const matchesFamily =
+          entry.kind === 'parentLogin' && entry.user.name.toLowerCase().includes(q);
+        if (!matchesName && !matchesEmail && !matchesPhone && !matchesRole && !matchesFamily) return false;
       }
       return true;
     });
@@ -793,24 +851,24 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     }
   };
 
-  const handleOpenEditAdmin = (u: User) => {
-    setEditAdminModal(u);
-    setEditName(u.name);
-    setEditEmail(u.email || '');
-    setEditPhone(u.phoneNumber || '');
-    setEditRoles(getAdminRoles(u));
+  const handleOpenEditAdmin = (entry: AdminAccountEntry) => {
+    setEditAdminModal(entry);
+    setEditName(entry.name);
+    setEditEmail(entry.email || '');
+    setEditPhone(entry.phoneNumber || '');
+    setEditRoles(entry.adminRoles);
   };
 
-  const handleOpenAssignRoles = (u: User) => {
-    setRoleAssignModal(u);
-    setRoleAssignSelection(getAdminRoles(u));
+  const handleOpenAssignRoles = (entry: AdminAccountEntry) => {
+    setRoleAssignModal(entry);
+    setRoleAssignSelection(entry.adminRoles);
   };
 
   const handleSaveAssignedRoles = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!roleAssignModal) return;
 
-    const currentRoles = getAdminRoles(roleAssignModal);
+    const currentRoles = roleAssignModal.adminRoles;
     if (currentRoles.includes('full') && !roleAssignSelection.includes('full') && fullAdminCount <= 1) {
       setStatusNotice({
         type: 'error',
@@ -822,12 +880,25 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     setIsSavingAdmin(true);
     setStatusNotice(null);
     try {
-      await apiUpdateUserRoles(roleAssignModal.id, roleAssignSelection);
+      if (roleAssignModal.kind === 'parentLogin') {
+        await apiUpdateAccountLoginRoles(
+          roleAssignModal.user.id,
+          roleAssignModal.login.id,
+          roleAssignSelection
+        );
+      } else {
+        await apiUpdateUserRoles(roleAssignModal.user.id, roleAssignSelection);
+      }
       await onReloadData?.();
-      const summary = getPrimaryRoleLabel({
-        isAdmin: roleAssignSelection.length > 0,
-        adminRoles: roleAssignSelection,
-      });
+      const summary =
+        roleAssignSelection.length > 0
+          ? getPrimaryRoleLabel({
+              isAdmin: true,
+              adminRoles: roleAssignSelection,
+            })
+          : roleAssignModal.kind === 'parentLogin'
+          ? 'Standard Parent Login'
+          : 'Student Account';
       setRoleAssignModal(null);
       setStatusNotice({
         type: 'success',
@@ -850,7 +921,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     }
 
     // Safety: Protect the last remaining Full Admin from losing Full Admin status
-    const currentRoles = getAdminRoles(editAdminModal);
+    const currentRoles = editAdminModal.adminRoles;
     if (currentRoles.includes('full') && !editRoles.includes('full') && fullAdminCount <= 1) {
       setStatusNotice({
         type: 'error',
@@ -862,14 +933,23 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     setIsSavingAdmin(true);
     setStatusNotice(null);
     try {
-      await apiUpdateUser(editAdminModal.id, {
-        name: editName.trim(),
-        email: editEmail.trim(),
-        phoneNumber: editPhone.trim() || undefined,
-        isAdmin: editRoles.length > 0,
-        adminRoles: editRoles,
-        students: editAdminModal.students || [],
-      });
+      if (editAdminModal.kind === 'parentLogin') {
+        await apiUpdateAccountLogin(editAdminModal.user.id, editAdminModal.login.id, {
+          name: editName.trim(),
+          email: editEmail.trim(),
+          phoneNumber: editPhone.trim() || null,
+          adminRoles: editRoles,
+        });
+      } else {
+        await apiUpdateUser(editAdminModal.user.id, {
+          name: editName.trim(),
+          email: editEmail.trim(),
+          phoneNumber: editPhone.trim() || undefined,
+          isAdmin: editRoles.length > 0,
+          adminRoles: editRoles,
+          students: editAdminModal.user.students || [],
+        });
+      }
       await onReloadData?.();
       setEditAdminModal(null);
       setStatusNotice({ type: 'success', text: `Updated account details for ${editName.trim()}.` });
@@ -880,8 +960,8 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     }
   };
 
-  const handleOpenResetPassword = (u: User) => {
-    setResetPasswordModal(u);
+  const handleOpenResetPassword = (entry: AdminAccountEntry) => {
+    setResetPasswordModal(entry);
     const randomPass =
       Math.random().toString(36).substring(2, 6) +
       Math.random().toString(36).substring(2, 6).toUpperCase() +
@@ -901,13 +981,20 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     setIsSavingAdmin(true);
     setStatusNotice(null);
     try {
-      await apiUpdateUser(resetPasswordModal.id, {
-        name: resetPasswordModal.name,
-        email: resetPasswordModal.email,
-        newPassword: resetPassValue.trim(),
-        requiresPasswordChange: resetMustChange,
-        students: resetPasswordModal.students || [],
-      });
+      if (resetPasswordModal.kind === 'parentLogin') {
+        await apiUpdateAccountLogin(resetPasswordModal.user.id, resetPasswordModal.login.id, {
+          newPassword: resetPassValue.trim(),
+          requiresPasswordChange: resetMustChange,
+        });
+      } else {
+        await apiUpdateUser(resetPasswordModal.user.id, {
+          name: resetPasswordModal.user.name,
+          email: resetPasswordModal.user.email,
+          newPassword: resetPassValue.trim(),
+          requiresPasswordChange: resetMustChange,
+          students: resetPasswordModal.user.students || [],
+        });
+      }
       await onReloadData?.();
       setResetPasswordModal(null);
       setCredentialsNotice({
@@ -927,14 +1014,38 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     }
   };
 
+  const isCurrentSessionEntry = (entry: AdminAccountEntry) => {
+    if (!activeUser) return false;
+    if (entry.kind === 'parentLogin') {
+      return activeUser.activeLoginId === entry.login.id;
+    }
+    return activeUser.id === entry.user.id && !activeUser.activeLoginId;
+  };
+
   const handleDeleteAdminSubmit = async () => {
     if (!deleteConfirmUser) return;
-    if (activeUser?.id === deleteConfirmUser.id) {
+    if (isCurrentSessionEntry(deleteConfirmUser)) {
       setStatusNotice({ type: 'error', text: 'Cannot delete your own currently signed-in account.' });
       setDeleteConfirmUser(null);
       return;
     }
-    if (isFullAdmin(deleteConfirmUser) && fullAdminCount <= 1) {
+    if (deleteConfirmUser.kind === 'primary' && activeUser?.id === deleteConfirmUser.user.id) {
+      setStatusNotice({ type: 'error', text: 'Cannot delete the family account you are currently signed in with.' });
+      setDeleteConfirmUser(null);
+      return;
+    }
+
+    const removedFullAdmins =
+      deleteConfirmUser.kind === 'parentLogin'
+        ? deleteConfirmUser.adminRoles.includes('full')
+          ? 1
+          : 0
+        : (deleteConfirmUser.adminRoles.includes('full') ? 1 : 0) +
+          (deleteConfirmUser.user.logins || []).filter(
+            l => l.loginType === 'parent' && isFullAdmin(l)
+          ).length;
+
+    if (removedFullAdmins > 0 && fullAdminCount - removedFullAdmins < 1) {
       setStatusNotice({
         type: 'error',
         text: 'Action denied: Cannot delete the last remaining Full Admin account.',
@@ -946,11 +1057,18 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     setIsSavingAdmin(true);
     setStatusNotice(null);
     try {
-      await apiDeleteUser(deleteConfirmUser.id);
+      if (deleteConfirmUser.kind === 'parentLogin') {
+        await apiDeleteAccountLogin(deleteConfirmUser.user.id, deleteConfirmUser.login.id);
+      } else {
+        await apiDeleteUser(deleteConfirmUser.user.id);
+      }
       await onReloadData?.();
       setStatusNotice({
         type: 'success',
-        text: `Successfully deleted account for ${deleteConfirmUser.name}.`,
+        text:
+          deleteConfirmUser.kind === 'parentLogin'
+            ? `Successfully removed parent login for ${deleteConfirmUser.name}.`
+            : `Successfully deleted account for ${deleteConfirmUser.name}.`,
       });
       setDeleteConfirmUser(null);
     } catch (err: any) {
@@ -963,16 +1081,17 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   const handleExportAdminAccountsCsv = () => {
     exportCSV(
       `Admin_Roles_Accounts_${new Date().toISOString().slice(0, 10)}`,
-      ['Name', 'Email', 'Phone', 'Assigned Roles', 'Linked Students', 'Requires Password Change', 'Account Balance', 'Created Date'],
-      displayedAdminAccounts.map(u => [
-        u.name,
-        u.email || 'N/A',
-        u.phoneNumber || 'N/A',
-        getPrimaryRoleLabel(u),
-        String(u.students?.length || 0),
-        u.requiresPasswordChange ? 'Yes' : 'No',
-        formatCurrency(u.balance),
-        u.createdAt ? new Date(u.createdAt).toLocaleDateString() : 'N/A',
+      ['Name', 'Account Type', 'Email', 'Phone', 'Assigned Roles', 'Linked Students', 'Requires Password Change', 'Account Balance', 'Created Date'],
+      displayedAdminAccounts.map(entry => [
+        entry.name,
+        entry.kind === 'parentLogin' ? `Parent Login (${entry.user.name})` : 'Primary Account',
+        entry.email || 'N/A',
+        entry.phoneNumber || 'N/A',
+        getPrimaryRoleLabel(entry),
+        String(entry.user.students?.length || 0),
+        entry.requiresPasswordChange ? 'Yes' : 'No',
+        formatCurrency(entry.user.balance),
+        entry.createdAt ? new Date(entry.createdAt).toLocaleDateString() : 'N/A',
       ])
     );
   };
@@ -2460,30 +2579,44 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {displayedAdminAccounts.map(u => {
-                      const isCurrentUser = activeUser?.id === u.id;
-                      const studentCount = u.students?.length || 0;
-                      const userRoles = getAdminRoles(u);
+                    {displayedAdminAccounts.map(entry => {
+                      const isCurrentUser =
+                        isCurrentSessionEntry(entry) ||
+                        (entry.kind === 'primary' && activeUser?.id === entry.user.id);
+                      const studentCount = entry.user.students?.length || 0;
+                      const userRoles = entry.adminRoles;
                       return (
-                        <tr key={u.id} className="hover:bg-slate-50/60 transition-colors">
+                        <tr key={entry.key} className="hover:bg-slate-50/60 transition-colors">
                           {/* Name & Email */}
                           <td className="py-3.5 px-4">
                             <div className="flex items-center gap-3">
                               <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-700 font-bold flex items-center justify-center shrink-0 border border-slate-200 uppercase">
-                                {u.name ? u.name.slice(0, 2) : 'AD'}
+                                {entry.name ? entry.name.slice(0, 2) : 'AD'}
                               </div>
                               <div>
-                                <div className="flex items-center gap-2">
-                                  <span className="font-bold text-slate-800">{u.name}</span>
-                                  {isCurrentUser && (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-bold text-slate-800">{entry.name}</span>
+                                  {entry.kind === 'parentLogin' && (
+                                    <span className="px-1.5 py-0.2 rounded text-2xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                                      Parent Login
+                                    </span>
+                                  )}
+                                  {isCurrentSessionEntry(entry) && (
                                     <span className="px-1.5 py-0.2 rounded text-2xs font-bold bg-blue-100 text-blue-700 border border-blue-200">
                                       You
                                     </span>
                                   )}
                                 </div>
-                                <span className="text-slate-400 text-2xs font-mono">
-                                  {u.email || 'No email (login inactive)'}
-                                </span>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-slate-400 text-2xs font-mono">
+                                    {entry.email || 'No email (login inactive)'}
+                                  </span>
+                                  {entry.kind === 'parentLogin' && (
+                                    <span className="text-slate-400 text-2xs">
+                                      &bull; Family: {entry.user.name}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
                             </div>
                           </td>
@@ -2494,7 +2627,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                               <AdminRoleBadges roles={userRoles} />
                               <button
                                 type="button"
-                                onClick={() => handleOpenAssignRoles(u)}
+                                onClick={() => handleOpenAssignRoles(entry)}
                                 className="text-2xs font-semibold text-blue-600 hover:text-blue-700 hover:underline cursor-pointer"
                                 title="Assign or revoke admin roles"
                               >
@@ -2518,7 +2651,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
 
                           {/* Security Status */}
                           <td className="py-3.5 px-4">
-                            {u.requiresPasswordChange ? (
+                            {entry.requiresPasswordChange ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
                                 <Key className="w-3 h-3" /> Password Change Required
                               </span>
@@ -2532,7 +2665,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                           {/* Contact */}
                           <td className="py-3.5 px-4">
                             <span className="text-slate-600 text-xs">
-                              {u.phoneNumber || <span className="text-slate-300">None</span>}
+                              {entry.phoneNumber || <span className="text-slate-300">None</span>}
                             </span>
                           </td>
 
@@ -2542,9 +2675,13 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                               {/* Edit Profile */}
                               <button
                                 type="button"
-                                onClick={() => handleOpenEditAdmin(u)}
+                                onClick={() => handleOpenEditAdmin(entry)}
                                 className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
-                                title="Edit account details"
+                                title={
+                                  entry.kind === 'parentLogin'
+                                    ? 'Edit parent login details & roles'
+                                    : 'Edit account details'
+                                }
                               >
                                 <Edit className="w-3.5 h-3.5" />
                               </button>
@@ -2552,9 +2689,9 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                               {/* Reset Password */}
                               <button
                                 type="button"
-                                onClick={() => handleOpenResetPassword(u)}
+                                onClick={() => handleOpenResetPassword(entry)}
                                 className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors cursor-pointer"
-                                title="Reset account password"
+                                title="Reset login password"
                               >
                                 <Key className="w-3.5 h-3.5" />
                               </button>
@@ -2562,20 +2699,26 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                               {/* Dashboard Link */}
                               <button
                                 type="button"
-                                onClick={() => onNavigateToUser?.(u.id)}
+                                onClick={() => onNavigateToUser?.(entry.user.id)}
                                 className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer"
-                                title="View account statement"
+                                title="View family account statement"
                               >
                                 <ExternalLink className="w-3.5 h-3.5" />
                               </button>
 
-                              {/* Delete Account */}
+                              {/* Delete Account / Parent Login */}
                               <button
                                 type="button"
                                 disabled={isCurrentUser}
-                                onClick={() => setDeleteConfirmUser(u)}
+                                onClick={() => setDeleteConfirmUser(entry)}
                                 className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                                title={isCurrentUser ? 'Cannot delete your own account' : 'Delete user account'}
+                                title={
+                                  isCurrentUser
+                                    ? 'Cannot delete your own active account'
+                                    : entry.kind === 'parentLogin'
+                                    ? 'Remove parent login'
+                                    : 'Delete user account'
+                                }
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -3279,8 +3422,13 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                   <Edit className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-800">Edit Account Details</h3>
-                  <p className="text-2xs text-slate-400">{editAdminModal.name}</p>
+                  <h3 className="text-base font-bold text-slate-800">
+                    {editAdminModal.kind === 'parentLogin' ? 'Edit Parent Login' : 'Edit Account Details'}
+                  </h3>
+                  <p className="text-2xs text-slate-400">
+                    {editAdminModal.name}
+                    {editAdminModal.kind === 'parentLogin' ? ` • Family: ${editAdminModal.user.name}` : ''}
+                  </p>
                 </div>
               </div>
               <button
@@ -3330,7 +3478,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 <AdminRoleSelector
                   roles={editRoles}
                   onChange={setEditRoles}
-                  disableFullUncheck={isFullAdmin(editAdminModal) && fullAdminCount <= 1}
+                  disableFullUncheck={editAdminModal.adminRoles.includes('full') && fullAdminCount <= 1}
                   compact
                 />
               </div>
@@ -3369,6 +3517,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                   <h3 className="text-base font-bold text-slate-800">Assign Admin Roles</h3>
                   <p className="text-2xs text-slate-500">
                     {roleAssignModal.name} {roleAssignModal.email ? `(${roleAssignModal.email})` : ''}
+                    {roleAssignModal.kind === 'parentLogin' ? ` • Parent Login on ${roleAssignModal.user.name}` : ''}
                   </p>
                 </div>
               </div>
@@ -3385,7 +3534,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
               <AdminRoleSelector
                 roles={roleAssignSelection}
                 onChange={setRoleAssignSelection}
-                disableFullUncheck={isFullAdmin(roleAssignModal) && fullAdminCount <= 1}
+                disableFullUncheck={roleAssignModal.adminRoles.includes('full') && fullAdminCount <= 1}
               />
 
               <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
@@ -3420,8 +3569,14 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                   <Key className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-800">Reset Account Password</h3>
-                  <p className="text-2xs text-slate-400">{resetPasswordModal.name} ({resetPasswordModal.email})</p>
+                  <h3 className="text-base font-bold text-slate-800">
+                    {resetPasswordModal.kind === 'parentLogin'
+                      ? 'Reset Parent Login Password'
+                      : 'Reset Account Password'}
+                  </h3>
+                  <p className="text-2xs text-slate-400">
+                    {resetPasswordModal.name} ({resetPasswordModal.email})
+                  </p>
                 </div>
               </div>
               <button
@@ -3480,7 +3635,7 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
         </div>
       )}
 
-      {/* Delete Admin Account Confirmation Modal */}
+      {/* Delete Admin Account / Parent Login Confirmation Modal */}
       {deleteConfirmUser && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in">
           <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 p-6 space-y-4">
@@ -3490,8 +3645,15 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                   <Trash2 className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-800">Delete Account</h3>
-                  <p className="text-2xs text-slate-400">{deleteConfirmUser.name}</p>
+                  <h3 className="text-base font-bold text-slate-800">
+                    {deleteConfirmUser.kind === 'parentLogin' ? 'Remove Parent Login' : 'Delete Account'}
+                  </h3>
+                  <p className="text-2xs text-slate-400">
+                    {deleteConfirmUser.name}
+                    {deleteConfirmUser.kind === 'parentLogin'
+                      ? ` • Family: ${deleteConfirmUser.user.name}`
+                      : ''}
+                  </p>
                 </div>
               </div>
               <button
@@ -3504,9 +3666,21 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed">
-              Are you sure you want to permanently delete the account for <strong className="text-slate-800">{deleteConfirmUser.name}</strong> {deleteConfirmUser.email ? `(${deleteConfirmUser.email})` : '(No email)'}?
-              {siteSettings?.masterAccountEnabled && siteSettings?.masterAccountMirroring !== false && (
-                <> Mirrored transactions in the Master Account will remain intact as organizational revenue.</>
+              {deleteConfirmUser.kind === 'parentLogin' ? (
+                <>
+                  Are you sure you want to remove the additional parent login for{' '}
+                  <strong className="text-slate-800">{deleteConfirmUser.name}</strong> ({deleteConfirmUser.email})?
+                  The family account (<strong className="text-slate-800">{deleteConfirmUser.user.name}</strong>), students, and transaction history will remain intact.
+                </>
+              ) : (
+                <>
+                  Are you sure you want to permanently delete the account for{' '}
+                  <strong className="text-slate-800">{deleteConfirmUser.name}</strong>{' '}
+                  {deleteConfirmUser.email ? `(${deleteConfirmUser.email})` : '(No email)'}?
+                  {siteSettings?.masterAccountEnabled && siteSettings?.masterAccountMirroring !== false && (
+                    <> Mirrored transactions in the Master Account will remain intact as organizational revenue.</>
+                  )}
+                </>
               )}
             </p>
 
@@ -3525,7 +3699,13 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer disabled:cursor-not-allowed"
               >
                 <Trash2 className="w-4 h-4" />
-                <span>{isSavingAdmin ? 'Deleting...' : 'Delete Account'}</span>
+                <span>
+                  {isSavingAdmin
+                    ? 'Removing...'
+                    : deleteConfirmUser.kind === 'parentLogin'
+                    ? 'Remove Login'
+                    : 'Delete Account'}
+                </span>
               </button>
             </div>
           </div>

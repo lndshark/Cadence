@@ -104,54 +104,43 @@ export function normalizeAdminRoles(
   return legacyIsAdmin ? ['full'] : [];
 }
 
-export function getAdminRoles(
-  user?: Pick<User, 'isAdmin' | 'adminRoles'> | null
-): AdminRole[] {
+type RoleBearer = {
+  isAdmin?: boolean | null;
+  adminRoles?: AdminRole[] | null;
+};
+
+export function getAdminRoles(user?: RoleBearer | null): AdminRole[] {
   if (!user) return [];
   return normalizeAdminRoles(user.adminRoles, user.isAdmin);
 }
 
-export function isFullAdmin(
-  user?: Pick<User, 'isAdmin' | 'adminRoles'> | null
-): boolean {
+export function isFullAdmin(user?: RoleBearer | null): boolean {
   return getAdminRoles(user).includes('full');
 }
 
-export function canManageRoles(
-  user?: Pick<User, 'isAdmin' | 'adminRoles'> | null
-): boolean {
+export function canManageRoles(user?: RoleBearer | null): boolean {
   return isFullAdmin(user);
 }
 
-export function canManageSettings(
-  user?: Pick<User, 'isAdmin' | 'adminRoles'> | null
-): boolean {
+export function canManageSettings(user?: RoleBearer | null): boolean {
   return isFullAdmin(user);
 }
 
-export function canManageFinances(
-  user?: Pick<User, 'isAdmin' | 'adminRoles'> | null
-): boolean {
+export function canManageFinances(user?: RoleBearer | null): boolean {
   const roles = getAdminRoles(user);
   return roles.includes('full') || roles.includes('financial');
 }
 
-export function canManageAssets(
-  user?: Pick<User, 'isAdmin' | 'adminRoles'> | null
-): boolean {
+export function canManageAssets(user?: RoleBearer | null): boolean {
   const roles = getAdminRoles(user);
   return roles.includes('full') || roles.includes('asset');
 }
 
-export function hasAnyAdminRole(
-  user?: Pick<User, 'isAdmin' | 'adminRoles'> | null
-): boolean {
+export function hasAnyAdminRole(user?: RoleBearer | null): boolean {
   return getAdminRoles(user).length > 0;
 }
 
-export function getPrimaryRoleLabel(
-  user?: Pick<User, 'isAdmin' | 'adminRoles'> | null
-): string {
+export function getPrimaryRoleLabel(user?: RoleBearer | null): string {
   const roles = getAdminRoles(user);
   if (roles.includes('full')) return 'Full Admin';
   if (roles.includes('financial') && roles.includes('asset')) return 'Financial & Asset Admin';

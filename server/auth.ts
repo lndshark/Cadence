@@ -254,7 +254,7 @@ export function resolveActorFromRequest(req: Request, db: Database): Authenticat
   if (verified.loginId) {
     const login = queryRow(
       db,
-      `SELECT l.id, l.user_id, l.login_type, l.student_id, l.name, l.email
+      `SELECT l.id, l.user_id, l.login_type, l.student_id, l.name, l.email, l.is_admin, l.admin_roles
        FROM account_logins l
        INNER JOIN users u ON u.id = l.user_id
        WHERE l.id = ? AND l.user_id = ? AND u.id != 'system_master_account'`,
@@ -275,6 +275,12 @@ export function resolveActorFromRequest(req: Request, db: Database): Authenticat
       studentId = String(studentRow.id);
     }
 
+    // Only parent logins can hold admin roles; student logins are never admins
+    const adminRoles =
+      loginType === 'parent'
+        ? normalizeAdminRoles(login.admin_roles, login.is_admin)
+        : [];
+
     return {
       id: String(login.user_id),
       loginId: String(login.id),
@@ -282,8 +288,8 @@ export function resolveActorFromRequest(req: Request, db: Database): Authenticat
       studentId,
       name: String(login.name || 'User'),
       email: login.email ? String(login.email) : null,
-      isAdmin: false,
-      adminRoles: [],
+      isAdmin: adminRoles.length > 0,
+      adminRoles,
     };
   }
 
@@ -316,7 +322,11 @@ export function actorHasAnyRole(
   return allowedRoles.some(r => actor.adminRoles.includes(r));
 }
 
-export function countFullAdmins(db: Database, excludeUserId?: string): number {
+export function countFullAdmins(
+  db: Database,
+  excludeUserId?: string,
+  excludeLoginId?: string
+): number {
   const rows = queryRows(
     db,
     "SELECT id, is_admin, admin_roles FROM users WHERE id != 'system_master_account'"
@@ -325,6 +335,21 @@ export function countFullAdmins(db: Database, excludeUserId?: string): number {
   for (const r of rows) {
     if (excludeUserId && String(r.id) === excludeUserId) continue;
     const roles = normalizeAdminRoles(r.admin_roles, r.is_admin);
+    if (roles.includes('full')) {
+      count++;
+    }
+  }
+  const loginRows = queryRows(
+    db,
+    `SELECT l.id, l.user_id, l.is_admin, l.admin_roles
+     FROM account_logins l
+     INNER JOIN users u ON u.id = l.user_id
+     WHERE l.login_type = 'parent' AND u.id != 'system_master_account'`
+  );
+  for (const lr of loginRows) {
+    if (excludeUserId && String(lr.user_id) === excludeUserId) continue;
+    if (excludeLoginId && String(lr.id) === excludeLoginId) continue;
+    const roles = normalizeAdminRoles(lr.admin_roles, lr.is_admin);
     if (roles.includes('full')) {
       count++;
     }
@@ -357,7 +382,7 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
 
   // 2. Full Admin exclusive routes (role management, backups, branding logo, test connections)
   if (
-    (m === 'PUT' && /^\/users\/[^/]+\/roles$/.test(p)) ||
+    (m === 'PUT' && (/^\/users\/[^/]+\/roles$/.test(p) || /^\/users\/[^/]+\/logins\/[^/]+\/roles$/.test(p))) ||
     (m === 'POST' && (p === '/upload/logo' || p === '/payments/square/test-connection' || p === '/backup' || p === '/backup/trigger-auto' || p === '/backup/upload-restore' || /^\/backups\/[^/]+\/restore$/.test(p))) ||
     (m === 'GET' && (p === '/backup/schedule' || p === '/backups' || /^\/backups\/[^/]+\/download$/.test(p))) ||
     (m === 'DELETE' && (p === '/logo' || /^\/backups\/[^/]+$/.test(p)))

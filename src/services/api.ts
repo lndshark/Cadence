@@ -350,6 +350,7 @@ export async function apiCreateAccountLogin(
     phoneNumber?: string;
     initialPassword?: string;
     requiresPasswordChange?: boolean;
+    adminRoles?: AdminRole[];
   }
 ): Promise<{ login: AccountLogin; tempPassword: string }> {
   const res = await authFetch(`${API_BASE}/users/${encodeURIComponent(userId)}/logins`, {
@@ -373,6 +374,7 @@ export async function apiUpdateAccountLogin(
     phoneNumber?: string | null;
     newPassword?: string;
     requiresPasswordChange?: boolean;
+    adminRoles?: AdminRole[];
   }
 ): Promise<AccountLogin> {
   const res = await authFetch(
@@ -388,6 +390,26 @@ export async function apiUpdateAccountLogin(
     throw new Error(data.message || 'Failed to update login');
   }
   return data.login;
+}
+
+export async function apiUpdateAccountLoginRoles(
+  userId: string,
+  loginId: string,
+  adminRoles: AdminRole[]
+): Promise<{ isAdmin: boolean; adminRoles: AdminRole[] }> {
+  const res = await authFetch(
+    `${API_BASE}/users/${encodeURIComponent(userId)}/logins/${encodeURIComponent(loginId)}/roles`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ adminRoles }),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update login roles');
+  }
+  return { isAdmin: Boolean(data.isAdmin), adminRoles: data.adminRoles || [] };
 }
 
 export async function apiDeleteAccountLogin(userId: string, loginId: string): Promise<void> {

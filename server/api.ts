@@ -372,6 +372,11 @@ router.post('/auth/login', async (req: Request, res: Response) => {
     );
     persistDb();
 
+    const loginRoles =
+      loginRow.login_type === 'parent'
+        ? normalizeAdminRoles(loginRow.admin_roles, loginRow.is_admin)
+        : [];
+
     return res.json({
       status: 'success',
       authToken,
@@ -380,8 +385,8 @@ router.post('/auth/login', async (req: Request, res: Response) => {
         name: familyUser.name,
         email: familyUser.email,
         phoneNumber: familyUser.phone_number,
-        isAdmin: false,
-        adminRoles: [],
+        isAdmin: loginRoles.length > 0,
+        adminRoles: loginRoles,
         requiresPasswordChange: Boolean(loginRow.requires_password_change),
         createdAt: familyUser.created_at,
         balance: 0,
@@ -420,8 +425,17 @@ router.post('/auth/change-password', async (req: Request, res: Response) => {
         return res.status(404).json({ status: 'error', message: 'Login account not found' });
       }
 
+      const targetLoginRoles =
+        targetLogin.login_type === 'parent'
+          ? normalizeAdminRoles(targetLogin.admin_roles, targetLogin.is_admin)
+          : [];
       const isSelfLogin = actor?.loginId === targetLogin.id;
-      const isFamilyParent = Boolean(actor && actor.id === targetLogin.user_id && actor.loginType !== 'student');
+      const isFamilyParent = Boolean(
+        actor &&
+        actor.id === targetLogin.user_id &&
+        actor.loginType !== 'student' &&
+        targetLoginRoles.length === 0
+      );
       const isFull = actorHasAnyRole(actor, ['full']);
       const isForcedChange = Boolean(targetLogin.requires_password_change);
 
@@ -798,6 +812,8 @@ router.get('/data', async (_req: Request, res: Response) => {
         name,
         email,
         phone_number as phoneNumber,
+        is_admin as isAdmin,
+        admin_roles as adminRoles,
         requires_password_change as requiresPasswordChange,
         created_at as createdAt
       FROM account_logins
@@ -807,8 +823,12 @@ router.get('/data', async (_req: Request, res: Response) => {
     const loginsByUser: Record<string, any[]> = {};
     for (const l of loginRows) {
       if (!loginsByUser[l.userId]) loginsByUser[l.userId] = [];
+      const normalizedLoginRoles =
+        l.loginType === 'parent' ? normalizeAdminRoles(l.adminRoles, l.isAdmin) : [];
       loginsByUser[l.userId].push({
         ...l,
+        isAdmin: normalizedLoginRoles.length > 0,
+        adminRoles: normalizedLoginRoles,
         requiresPasswordChange: Boolean(l.requiresPasswordChange),
       });
     }
@@ -2498,14 +2518,26 @@ router.delete('/users/:id', async (req: Request, res: Response) => {
     }
 
     const existingRoles = normalizeAdminRoles(existing.admin_roles, existing.is_admin);
-    if (existingRoles.length > 0) {
+    const childLogins = queryAll(
+      db,
+      "SELECT id, is_admin, admin_roles FROM account_logins WHERE user_id = ? AND login_type = 'parent'",
+      [id]
+    );
+    const hasElevatedChildLogin = childLogins.some(
+      l => normalizeAdminRoles(l.admin_roles, l.is_admin).length > 0
+    );
+    const hasFullChildLogin = childLogins.some(l =>
+      normalizeAdminRoles(l.admin_roles, l.is_admin).includes('full')
+    );
+
+    if (existingRoles.length > 0 || hasElevatedChildLogin) {
       if (!actorHasAnyRole(actor, ['full'])) {
         return res.status(403).json({
           status: 'error',
-          message: 'Access denied: Only a Full Admin can delete administrator accounts.',
+          message: 'Access denied: Only a Full Admin can delete accounts with administrator privileges.',
         });
       }
-      if (existingRoles.includes('full')) {
+      if (existingRoles.includes('full') || hasFullChildLogin) {
         const otherFullAdmins = countFullAdmins(db, id);
         if (otherFullAdmins < 1) {
           return res.status(400).json({
@@ -2598,7 +2630,7 @@ router.post('/users/:userId/logins', async (req: Request, res: Response) => {
   try {
     const actor = res.locals.actor as AuthenticatedActor | null;
     const { userId } = req.params;
-    const { loginType, studentId, name, email, phoneNumber, initialPassword, requiresPasswordChange } = req.body;
+    const { loginType, studentId, name, email, phoneNumber, initialPassword, requiresPasswordChange, adminRoles } = req.body;
 
     if (loginType !== 'parent' && loginType !== 'student') {
       return res.status(400).json({ status: 'error', message: 'Login type must be "parent" or "student".' });
@@ -2625,6 +2657,30 @@ router.post('/users/:userId/logins', async (req: Request, res: Response) => {
         status: 'error',
         message: 'Access denied: You are not authorized to add logins to this family account.',
       });
+    }
+
+    // Validate optional admin roles (Full Admin only, parent logins only)
+    let resolvedAdminRoles: AdminRole[] = [];
+    if (adminRoles !== undefined) {
+      const validation = validateIncomingRoles(adminRoles);
+      if (!validation.valid) {
+        return res.status(400).json({ status: 'error', message: validation.error });
+      }
+      if (validation.roles.length > 0) {
+        if (loginType !== 'parent') {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Student logins cannot be assigned administrator roles.',
+          });
+        }
+        if (!actorHasAnyRole(actor, ['full'])) {
+          return res.status(403).json({
+            status: 'error',
+            message: 'Access denied: Only a Full Admin can assign administrator roles to parent logins.',
+          });
+        }
+        resolvedAdminRoles = validation.roles;
+      }
     }
 
     if (isEmailTaken(db, cleanEmail)) {
@@ -2661,23 +2717,26 @@ router.post('/users/:userId/logins', async (req: Request, res: Response) => {
     const finalPassword = providedPass || crypto.randomBytes(6).toString('base64url');
     const hash = bcrypt.hashSync(finalPassword, bcrypt.genSaltSync(10));
     const mustChange = requiresPasswordChange !== undefined ? (requiresPasswordChange ? 1 : 0) : 1;
+    const isAdminFlag = resolvedAdminRoles.length > 0 ? 1 : 0;
+    const adminRolesJson = JSON.stringify(resolvedAdminRoles);
 
     const loginId = `login_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const now = new Date().toISOString();
     const cleanPhone = typeof phoneNumber === 'string' && phoneNumber.trim() ? phoneNumber.trim() : null;
 
     db.run(
-      `INSERT INTO account_logins (id, user_id, login_type, student_id, name, email, phone_number, password_hash, requires_password_change, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [loginId, userId, loginType, resolvedStudentId, cleanName, cleanEmail, cleanPhone, hash, mustChange, now]
+      `INSERT INTO account_logins (id, user_id, login_type, student_id, name, email, phone_number, password_hash, is_admin, admin_roles, requires_password_change, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [loginId, userId, loginType, resolvedStudentId, cleanName, cleanEmail, cleanPhone, hash, isAdminFlag, adminRolesJson, mustChange, now]
     );
 
+    const roleSuffix = resolvedAdminRoles.length > 0 ? ` [Roles: ${resolvedAdminRoles.join(', ')}]` : '';
     addAuditLog(
       db,
       'CREATE_ACCOUNT_LOGIN',
       actor?.name || 'User',
       actor?.id || null,
-      `Created ${loginType} login for ${cleanName} (${cleanEmail}) on account ${targetUser.name}`
+      `Created ${loginType} login for ${cleanName} (${cleanEmail}) on account ${targetUser.name}${roleSuffix}`
     );
     persistDb();
 
@@ -2692,6 +2751,8 @@ router.post('/users/:userId/logins', async (req: Request, res: Response) => {
         name: cleanName,
         email: cleanEmail,
         phoneNumber: cleanPhone,
+        isAdmin: resolvedAdminRoles.length > 0,
+        adminRoles: resolvedAdminRoles,
         requiresPasswordChange: Boolean(mustChange),
         createdAt: now,
       },
@@ -2705,7 +2766,7 @@ router.put('/users/:userId/logins/:loginId', async (req: Request, res: Response)
   try {
     const actor = res.locals.actor as AuthenticatedActor | null;
     const { userId, loginId } = req.params;
-    const { name, email, phoneNumber, newPassword, requiresPasswordChange } = req.body;
+    const { name, email, phoneNumber, newPassword, requiresPasswordChange, adminRoles } = req.body;
 
     const db = await getDb();
     const targetUser = queryOne(db, 'SELECT * FROM users WHERE id = ?', [userId]);
@@ -2723,11 +2784,62 @@ router.put('/users/:userId/logins/:loginId', async (req: Request, res: Response)
     }
 
     const targetRoles = normalizeAdminRoles(targetUser.admin_roles, targetUser.is_admin);
+    const existingLoginRoles =
+      existingLogin.login_type === 'parent'
+        ? normalizeAdminRoles(existingLogin.admin_roles, existingLogin.is_admin)
+        : [];
+    const isFullActor = actorHasAnyRole(actor, ['full']);
+    const isSelfLogin = actor?.loginId === existingLogin.id;
+
     if (!canManageAccountLogins(actor, userId, targetRoles)) {
       return res.status(403).json({
         status: 'error',
         message: 'Access denied: You are not authorized to update logins on this family account.',
       });
+    }
+
+    // Prevent non-Full-Admin parents or scoped admins from resetting credentials on an admin-elevated login
+    if (existingLoginRoles.length > 0 && !isFullActor && !isSelfLogin) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Access denied: Only a Full Admin can modify an administrator-elevated parent login.',
+      });
+    }
+
+    let nextAdminRoles: AdminRole[] = existingLoginRoles;
+    if (adminRoles !== undefined) {
+      const validation = validateIncomingRoles(adminRoles);
+      if (!validation.valid) {
+        return res.status(400).json({ status: 'error', message: validation.error });
+      }
+      const rolesChanged =
+        validation.roles.length !== existingLoginRoles.length ||
+        validation.roles.some((r, idx) => existingLoginRoles[idx] !== r);
+
+      if (rolesChanged) {
+        if (existingLogin.login_type !== 'parent') {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Student logins cannot be assigned administrator roles.',
+          });
+        }
+        if (!isFullActor) {
+          return res.status(403).json({
+            status: 'error',
+            message: 'Access denied: Only a Full Admin can assign or change administrator roles.',
+          });
+        }
+        if (existingLoginRoles.includes('full') && !validation.roles.includes('full')) {
+          const otherFullAdmins = countFullAdmins(db, undefined, existingLogin.id);
+          if (otherFullAdmins < 1) {
+            return res.status(400).json({
+              status: 'error',
+              message: 'Action denied: At least one Full Admin must remain in the system.',
+            });
+          }
+        }
+        nextAdminRoles = validation.roles;
+      }
     }
 
     const cleanName = typeof name === 'string' && name.trim() ? name.trim() : existingLogin.name;
@@ -2757,11 +2869,14 @@ router.put('/users/:userId/logins/:loginId', async (req: Request, res: Response)
       mustChange = requiresPasswordChange ? 1 : 0;
     }
 
+    const nextIsAdmin = nextAdminRoles.length > 0 ? 1 : 0;
+    const nextAdminRolesJson = JSON.stringify(nextAdminRoles);
+
     db.run(
       `UPDATE account_logins
-       SET name = ?, email = ?, phone_number = ?, password_hash = ?, requires_password_change = ?
+       SET name = ?, email = ?, phone_number = ?, password_hash = ?, is_admin = ?, admin_roles = ?, requires_password_change = ?
        WHERE id = ? AND user_id = ?`,
-      [cleanName, cleanEmail, cleanPhone, hash, mustChange, loginId, userId]
+      [cleanName, cleanEmail, cleanPhone, hash, nextIsAdmin, nextAdminRolesJson, mustChange, loginId, userId]
     );
 
     addAuditLog(
@@ -2769,7 +2884,9 @@ router.put('/users/:userId/logins/:loginId', async (req: Request, res: Response)
       'UPDATE_ACCOUNT_LOGIN',
       actor?.name || 'User',
       actor?.id || null,
-      `Updated ${existingLogin.login_type} login ${cleanName} (${cleanEmail}) on account ${targetUser.name}`
+      `Updated ${existingLogin.login_type} login ${cleanName} (${cleanEmail}) on account ${targetUser.name}${
+        existingLogin.login_type === 'parent' ? ` [Roles: ${nextAdminRoles.length > 0 ? nextAdminRoles.join(', ') : 'standard'}]` : ''
+      }`
     );
     persistDb();
 
@@ -2783,9 +2900,88 @@ router.put('/users/:userId/logins/:loginId', async (req: Request, res: Response)
         name: cleanName,
         email: cleanEmail,
         phoneNumber: cleanPhone,
+        isAdmin: nextAdminRoles.length > 0,
+        adminRoles: nextAdminRoles,
         requiresPasswordChange: Boolean(mustChange),
         createdAt: existingLogin.created_at,
       },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// Dedicated Full Admin endpoint to assign or revoke admin roles on an additional parent login
+router.put('/users/:userId/logins/:loginId/roles', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actorHasAnyRole(actor, ['full'])) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Access denied: Only a Full Admin can assign or revoke administrator roles.',
+      });
+    }
+
+    const { userId, loginId } = req.params;
+    const validation = validateIncomingRoles(req.body?.adminRoles);
+    if (!validation.valid) {
+      return res.status(400).json({ status: 'error', message: validation.error });
+    }
+
+    const db = await getDb();
+    const targetUser = queryOne(db, 'SELECT id, name FROM users WHERE id = ?', [userId]);
+    if (!targetUser || targetUser.id === 'system_master_account') {
+      return res.status(404).json({ status: 'error', message: 'Family account not found.' });
+    }
+
+    const existingLogin = queryOne(
+      db,
+      'SELECT * FROM account_logins WHERE id = ? AND user_id = ?',
+      [loginId, userId]
+    );
+    if (!existingLogin) {
+      return res.status(404).json({ status: 'error', message: 'Login not found.' });
+    }
+    if (existingLogin.login_type !== 'parent') {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Student logins cannot be elevated to administrator roles.',
+      });
+    }
+
+    const currentRoles = normalizeAdminRoles(existingLogin.admin_roles, existingLogin.is_admin);
+    const nextRoles = validation.roles;
+
+    if (currentRoles.includes('full') && !nextRoles.includes('full')) {
+      const otherFullAdmins = countFullAdmins(db, undefined, existingLogin.id);
+      if (otherFullAdmins < 1) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Action denied: At least one Full Admin must remain in the system.',
+        });
+      }
+    }
+
+    db.run(
+      'UPDATE account_logins SET is_admin = ?, admin_roles = ? WHERE id = ? AND user_id = ?',
+      [nextRoles.length > 0 ? 1 : 0, JSON.stringify(nextRoles), loginId, userId]
+    );
+
+    const prevLabel = currentRoles.length > 0 ? currentRoles.join(', ') : 'standard';
+    const nextLabel = nextRoles.length > 0 ? nextRoles.join(', ') : 'standard';
+    addAuditLog(
+      db,
+      'UPDATE_ACCOUNT_LOGIN_ROLES',
+      actor?.name || 'Full Admin',
+      actor?.id || null,
+      `Updated admin roles for parent login ${existingLogin.name} (${existingLogin.email}) on account ${targetUser.name}: [${prevLabel}] → [${nextLabel}]`
+    );
+    persistDb();
+
+    return res.json({
+      status: 'success',
+      isAdmin: nextRoles.length > 0,
+      adminRoles: nextRoles,
     });
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: err.message });
@@ -2820,11 +3016,34 @@ router.delete('/users/:userId/logins/:loginId', async (req: Request, res: Respon
     }
 
     const targetRoles = normalizeAdminRoles(targetUser.admin_roles, targetUser.is_admin);
+    const existingLoginRoles =
+      existingLogin.login_type === 'parent'
+        ? normalizeAdminRoles(existingLogin.admin_roles, existingLogin.is_admin)
+        : [];
+
     if (!canManageAccountLogins(actor, userId, targetRoles)) {
       return res.status(403).json({
         status: 'error',
         message: 'Access denied: You are not authorized to remove logins on this family account.',
       });
+    }
+
+    if (existingLoginRoles.length > 0) {
+      if (!actorHasAnyRole(actor, ['full'])) {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Access denied: Only a Full Admin can remove an administrator-elevated parent login.',
+        });
+      }
+      if (existingLoginRoles.includes('full')) {
+        const otherFullAdmins = countFullAdmins(db, undefined, existingLogin.id);
+        if (otherFullAdmins < 1) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Action denied: At least one Full Admin must remain in the system.',
+          });
+        }
+      }
     }
 
     db.run('DELETE FROM account_logins WHERE id = ? AND user_id = ?', [loginId, userId]);

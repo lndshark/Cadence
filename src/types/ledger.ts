@@ -34,6 +34,8 @@ export interface AccountLogin {
   name: string;
   email: string;
   phoneNumber?: string | null;
+  isAdmin?: boolean;
+  adminRoles?: AdminRole[];
   requiresPasswordChange: boolean;
   createdAt?: string;
 }

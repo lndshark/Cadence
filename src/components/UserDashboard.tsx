@@ -93,6 +93,7 @@ interface UserDashboardProps {
   calendarEvents?: CalendarEvent[];
   onOpenCalendar?: () => void;
   onOpenCalendarEvent?: (eventId: string) => void;
+  totalFullAdmins?: number;
 }
 
 export const UserDashboard: React.FC<UserDashboardProps> = ({
@@ -116,6 +117,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   calendarEvents = [],
   onOpenCalendar,
   onOpenCalendarEvent,
+  totalFullAdmins,
 }) => {
   const isAdmin = canManageFinances(activeUser);
   const isAssetAdmin = canManageAssets(activeUser);
@@ -125,16 +127,22 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const showFinancials = !isStudentLogin || Boolean(siteSettings.studentShowFinancials);
   const isOwnProfile = activeUser.id === user.id;
   const targetRoles = getAdminRoles(user);
+  const targetHasElevatedParentLogin = (user.logins || []).some(
+    l => l.loginType === 'parent' && getAdminRoles(l).length > 0
+  );
   const targetIsAdmin = targetRoles.length > 0;
   const canEditTargetAccount =
     (!isStudentLogin && !isSecondaryParentLogin && isOwnProfile) ||
     (isAdmin && !targetIsAdmin) ||
     isFullAdminUser;
   const canDeleteTargetAccount =
-    !isStudentLogin && !isOwnProfile && ((isAdmin && !targetIsAdmin) || isFullAdminUser);
+    !isStudentLogin &&
+    !isOwnProfile &&
+    ((isAdmin && !targetIsAdmin && !targetHasElevatedParentLogin) || isFullAdminUser);
   const canManageLogins =
     !isStudentLogin && (isOwnProfile || (isAdmin && !targetIsAdmin) || isFullAdminUser);
   const totalLoginsCount = (user.email ? 1 : 0) + (user.logins?.length || 0);
+  const headerRoles = isSecondaryParentLogin && isOwnProfile ? getAdminRoles(activeUser) : targetRoles;
 
   const [dateFilter, setDateFilter] = useState({ start: '', end: '' });
   const [selectedStudentFilter, setSelectedStudentFilter] = useState<string>('all');
@@ -603,7 +611,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                   Parent Login
                 </span>
               )}
-              {targetIsAdmin && <AdminRoleBadges roles={targetRoles} />}
+              {headerRoles.length > 0 && <AdminRoleBadges roles={headerRoles} />}
               {user.needsReview && !isStudentLogin && (
                 <span
                   className="text-[11px] font-bold px-2.5 py-0.5 bg-amber-100 text-amber-900 rounded-full border border-amber-300 flex items-center gap-1 shadow-2xs"
@@ -2004,6 +2012,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           user={user}
           activeUser={activeUser}
           studentShowFinancials={Boolean(siteSettings.studentShowFinancials)}
+          totalFullAdmins={totalFullAdmins}
           onClose={() => setIsLoginsModalOpen(false)}
           onChanged={async () => {
             if (onReloadData) await onReloadData();

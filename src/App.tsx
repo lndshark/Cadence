@@ -62,6 +62,7 @@ import {
   canManageAssets,
   canManageSettings,
   canManageRoles,
+  getAdminRoles,
   isFullAdmin,
   hasAnyAdminRole,
 } from './utils/permissions';
@@ -323,10 +324,20 @@ export default function App() {
         const matchedLogin = prevActive.activeLoginId
           ? fresh.logins?.find(l => l.id === prevActive.activeLoginId)
           : undefined;
+        const loginType = prevActive.activeLoginType || 'primary';
+        const resolvedAdminRoles = prevActive.activeLoginId
+          ? loginType === 'parent'
+            ? matchedLogin
+              ? getAdminRoles(matchedLogin)
+              : getAdminRoles(prevActive)
+            : []
+          : getAdminRoles(fresh);
         return {
           ...fresh,
+          isAdmin: resolvedAdminRoles.length > 0,
+          adminRoles: resolvedAdminRoles,
           activeLoginId: prevActive.activeLoginId ?? null,
-          activeLoginType: prevActive.activeLoginType || 'primary',
+          activeLoginType: loginType,
           activeStudentId: prevActive.activeStudentId ?? null,
           activeLoginName: matchedLogin?.name || prevActive.activeLoginName || fresh.name,
           activeLoginEmail: matchedLogin?.email || prevActive.activeLoginEmail || fresh.email || undefined,
@@ -453,17 +464,28 @@ export default function App() {
     return users.filter(u => u.balance < 0 && u.id !== 'system_master_account');
   }, [users]);
 
-  const fullAdminCount = useMemo(
-    () => users.filter(u => isFullAdmin(u) && u.id !== 'system_master_account').length,
-    [users]
-  );
+  const fullAdminCount = useMemo(() => {
+    let count = 0;
+    for (const u of users) {
+      if (u.id === 'system_master_account') continue;
+      if (isFullAdmin(u)) count++;
+      for (const l of u.logins || []) {
+        if (l.loginType === 'parent' && isFullAdmin(l)) count++;
+      }
+    }
+    return count;
+  }, [users]);
 
   // Determine if another administrator has been defined beyond initial unconfigured admin
   const hasOtherAdmin = useMemo(() => {
-    const admins = users.filter(u => hasAnyAdminRole(u) && u.id !== 'system_master_account');
-    if (admins.length > 1) return true;
-    if (admins.length === 1) {
-      const admin = admins[0];
+    const primaryAdmins = users.filter(u => hasAnyAdminRole(u) && u.id !== 'system_master_account');
+    const elevatedParentLogins = users
+      .filter(u => u.id !== 'system_master_account')
+      .flatMap(u => (u.logins || []).filter(l => l.loginType === 'parent' && hasAnyAdminRole(l)));
+    if (primaryAdmins.length + elevatedParentLogins.length > 1) return true;
+    if (elevatedParentLogins.length === 1) return true;
+    if (primaryAdmins.length === 1) {
+      const admin = primaryAdmins[0];
       if (admin.id !== 'admin_default_1' && admin.email && admin.email.toLowerCase() !== 'admin@example.com') {
         return true;
       }
@@ -519,13 +541,26 @@ export default function App() {
     const refreshed = await apiFetchData();
     const user = refreshed.users.find(u => u.id === userId);
     if (user) {
+      const matchedLogin = pendingUser?.activeLoginId
+        ? user.logins?.find(l => l.id === pendingUser.activeLoginId)
+        : undefined;
+      const loginType = pendingUser?.activeLoginType || 'primary';
+      const resolvedAdminRoles = pendingUser?.activeLoginId
+        ? loginType === 'parent'
+          ? matchedLogin
+            ? getAdminRoles(matchedLogin)
+            : getAdminRoles(pendingUser)
+          : []
+        : getAdminRoles(user);
       const mergedUser: User = {
         ...user,
+        isAdmin: resolvedAdminRoles.length > 0,
+        adminRoles: resolvedAdminRoles,
         activeLoginId: pendingUser?.activeLoginId ?? null,
-        activeLoginType: pendingUser?.activeLoginType || 'primary',
+        activeLoginType: loginType,
         activeStudentId: pendingUser?.activeStudentId ?? null,
-        activeLoginName: pendingUser?.activeLoginName || user.name,
-        activeLoginEmail: pendingUser?.activeLoginEmail || user.email || undefined,
+        activeLoginName: matchedLogin?.name || pendingUser?.activeLoginName || user.name,
+        activeLoginEmail: matchedLogin?.email || pendingUser?.activeLoginEmail || user.email || undefined,
       };
       setIsParentView(false);
       setActiveUser(mergedUser);
@@ -1243,6 +1278,7 @@ export default function App() {
               calendarEvents={calendarEvents}
               onOpenCalendar={() => navigateTo('calendar')}
               onOpenCalendarEvent={handleOpenCalendarEvent}
+              totalFullAdmins={fullAdminCount}
             />
           )}
 

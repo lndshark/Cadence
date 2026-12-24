@@ -419,12 +419,29 @@ function initSchema(db: Database) {
       email TEXT NOT NULL UNIQUE,
       phone_number TEXT,
       password_hash TEXT NOT NULL,
+      is_admin INTEGER NOT NULL DEFAULT 0,
+      admin_roles TEXT NOT NULL DEFAULT '[]',
       requires_password_change INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
       FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
     );
   `);
+  // Migrate existing account_logins table if is_admin / admin_roles columns are missing
+  try {
+    const loginColInfo = db.exec('PRAGMA table_info(account_logins);');
+    if (loginColInfo.length > 0 && loginColInfo[0].values.length > 0) {
+      const loginCols = loginColInfo[0].values.map(v => String(v[1]));
+      if (!loginCols.includes('is_admin')) {
+        db.run('ALTER TABLE account_logins ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0;');
+      }
+      if (!loginCols.includes('admin_roles')) {
+        db.run("ALTER TABLE account_logins ADD COLUMN admin_roles TEXT NOT NULL DEFAULT '[]';");
+      }
+    }
+  } catch (e) {
+    console.warn('account_logins admin role column migration warning:', e);
+  }
   db.run(`CREATE INDEX IF NOT EXISTS idx_account_logins_user_id ON account_logins(user_id);`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_account_logins_student_id ON account_logins(student_id);`);
 
