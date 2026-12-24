@@ -48,6 +48,8 @@ export function getViewLabel(
       return 'Volunteer';
     case 'fundraising':
       return 'Fundraising';
+    case 'documents':
+      return 'Documents';
     case 'user': {
       const targetId = entry.userId || activeUser.id;
       if (targetId === activeUser.id) {

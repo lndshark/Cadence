@@ -1,4 +1,4 @@
-import { User, AdminRole, AccountLogin, AccountLoginType, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus, Fundraiser, FundraiserStatus } from '../types/ledger';
+import { User, AdminRole, AccountLogin, AccountLoginType, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus, Fundraiser, FundraiserStatus, DocumentItem, DocumentEntityType } from '../types/ledger';
 
 const API_BASE = '/api';
 const AUTH_TOKEN_STORAGE_KEY = 'ledger_auth_token_v1';
@@ -1174,6 +1174,7 @@ export interface CalendarEventMutationPayload {
     spotsNeeded: number;
     notes?: string | null;
   }>;
+  attachmentIds?: string[];
 }
 
 export async function apiFetchCalendarEvents(): Promise<{
@@ -1496,7 +1497,9 @@ export interface FundraiserMutationPayload {
   fundraisingUrl?: string | null;
   fundraisingUrlLabel?: string | null;
   organizerName?: string | null;
+  syncStartToCalendar?: boolean;
   syncToCalendar?: boolean;
+  attachmentIds?: string[];
 }
 
 export async function apiFetchFundraisers(): Promise<{
@@ -1576,6 +1579,118 @@ export async function apiDeleteFundraiser(id: string): Promise<void> {
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to delete fundraiser');
   }
+}
+
+export async function apiFetchDocuments(): Promise<DocumentItem[]> {
+  const res = await authFetchWithRetry(`${API_BASE}/documents`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to load documents');
+  }
+  return data.documents || [];
+}
+
+export async function apiUploadDocument(payload: {
+  file: File;
+  title?: string;
+  description?: string;
+  category?: string;
+  attachEntityType?: DocumentEntityType;
+  attachEntityId?: string;
+}): Promise<DocumentItem> {
+  const formData = new FormData();
+  formData.append('file', payload.file);
+  if (payload.title) formData.append('title', payload.title);
+  if (payload.description) formData.append('description', payload.description);
+  if (payload.category) formData.append('category', payload.category);
+  if (payload.attachEntityType) formData.append('attachEntityType', payload.attachEntityType);
+  if (payload.attachEntityId) formData.append('attachEntityId', payload.attachEntityId);
+
+  const res = await authFetch(`${API_BASE}/documents`, {
+    method: 'POST',
+    body: formData,
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to upload file');
+  }
+  return data.document;
+}
+
+export async function apiUpdateDocument(
+  id: string,
+  payload: { title: string; category?: string; description?: string }
+): Promise<DocumentItem> {
+  const res = await authFetch(`${API_BASE}/documents/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update document');
+  }
+  return data.document;
+}
+
+export async function apiDeleteDocument(id: string): Promise<void> {
+  const res = await authFetch(`${API_BASE}/documents/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to delete document');
+  }
+}
+
+export async function apiAttachDocument(payload: {
+  documentId: string;
+  entityType: DocumentEntityType;
+  entityId: string;
+}): Promise<DocumentItem[]> {
+  const res = await authFetch(`${API_BASE}/documents/attachments`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to attach document');
+  }
+  return data.attachments || [];
+}
+
+export async function apiDetachDocument(payload: {
+  documentId: string;
+  entityType: DocumentEntityType;
+  entityId: string;
+}): Promise<DocumentItem[]> {
+  const res = await authFetch(`${API_BASE}/documents/attachments`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to detach document');
+  }
+  return data.attachments || [];
+}
+
+export async function apiFetchDocumentBlob(id: string, download = false): Promise<Blob> {
+  const suffix = download ? '?download=1' : '';
+  const res = await authFetch(`${API_BASE}/documents/${encodeURIComponent(id)}/file${suffix}`);
+  if (!res.ok) {
+    let message = 'Failed to fetch document file';
+    try {
+      const errData = await res.json();
+      if (errData?.message) message = errData.message;
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(message);
+  }
+  return res.blob();
 }
 
 

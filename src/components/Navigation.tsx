@@ -23,6 +23,7 @@ import {
   GraduationCap,
   UserCheck,
   TrendingUp,
+  FolderOpen,
 } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -68,6 +69,8 @@ function getMobileViewTitle(view: string, siteSettings: SiteSettings): string {
       return 'Volunteer';
     case 'fundraising':
       return 'Fundraising';
+    case 'documents':
+      return 'Documents';
     case 'musicLibrary':
       return 'Music Library';
     case 'ledger':
@@ -199,6 +202,11 @@ export const Navigation: React.FC<NavigationProps> = ({
       icon: <TrendingUp className="w-4 h-4 shrink-0 text-teal-400" />,
     });
   }
+  primaryItems.push({
+    id: 'documents',
+    label: 'Documents',
+    icon: <FolderOpen className="w-4 h-4 shrink-0 text-sky-400" />,
+  });
   if (showMusicLibrary) {
     primaryItems.push({
       id: 'musicLibrary',

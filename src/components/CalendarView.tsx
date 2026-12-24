@@ -23,8 +23,10 @@ import {
   UserCheck,
   UserPlus,
   UserMinus,
+  Paperclip,
 } from 'lucide-react';
-import { CalendarEvent, SiteSettings, User, VolunteerSlot, VolunteerSlotInput } from '../types/ledger';
+import { CalendarEvent, DocumentItem, SiteSettings, User, VolunteerSlot, VolunteerSlotInput } from '../types/ledger';
+import { DocumentAttachmentPicker, DocumentAttachmentsList } from './DocumentAttachments';
 import {
   apiCreateCalendarEvent,
   apiUpdateCalendarEvent,
@@ -59,6 +61,8 @@ interface CalendarViewProps {
   onClearInitialEventId?: () => void;
   onEventsChanged: () => Promise<void>;
   onEventUpdated?: (updatedEvent: CalendarEvent) => void;
+  documents?: DocumentItem[];
+  onDocumentsChanged?: () => Promise<void> | void;
   onShowToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -112,6 +116,7 @@ interface EventFormState {
   volunteerEnabled: boolean;
   volunteerInstructions: string;
   volunteerSlots: VolunteerSlotFormRow[];
+  attachmentIds: string[];
 }
 
 function makeDefaultVolunteerSlot(roleTitle = 'General Volunteer', spotsNeeded = 4): VolunteerSlotFormRow {
@@ -164,6 +169,7 @@ function buildInitialFormState(editingEvent?: CalendarEvent | null, presetDateSt
         locationAddress: editingEvent.locationAddress || '',
         description: editingEvent.description || '',
         ...volunteerFields,
+        attachmentIds: (editingEvent.attachments || []).map(a => a.id),
       };
     }
     const startD = new Date(editingEvent.start);
@@ -180,6 +186,7 @@ function buildInitialFormState(editingEvent?: CalendarEvent | null, presetDateSt
       locationAddress: editingEvent.locationAddress || '',
       description: editingEvent.description || '',
       ...volunteerFields,
+      attachmentIds: (editingEvent.attachments || []).map(a => a.id),
     };
   }
 
@@ -198,6 +205,7 @@ function buildInitialFormState(editingEvent?: CalendarEvent | null, presetDateSt
     volunteerEnabled: false,
     volunteerInstructions: '',
     volunteerSlots: [],
+    attachmentIds: [],
   };
 }
 
@@ -210,6 +218,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onClearInitialEventId,
   onEventsChanged,
   onEventUpdated,
+  documents = [],
+  onDocumentsChanged,
   onShowToast,
 }) => {
   const canManageEvents = hasAnyAdminRole(activeUser);
@@ -572,6 +582,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             : null
           : editingEvent?.volunteerInstructions || null,
         volunteerSlots: normalizedVolunteerSlots,
+        attachmentIds: formState.attachmentIds,
       };
 
       if (editingEvent) {
@@ -583,6 +594,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       }
 
       setEditorModalOpen(false);
+      await onDocumentsChanged?.();
       setEditingEvent(null);
       await onEventsChanged();
     } catch (err: any) {
@@ -1177,6 +1189,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                                     )}
                                   </span>
                                 )}
+                                {(ev.attachments?.length || 0) > 0 && (
+                                  <span className="inline-flex items-center gap-1 tabular-nums text-slate-500">
+                                    <Paperclip className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                                    <span>
+                                      {ev.attachments!.length}{' '}
+                                      {ev.attachments!.length === 1 ? 'file' : 'files'}
+                                    </span>
+                                  </span>
+                                )}
                               </div>
                             </div>
 
@@ -1644,6 +1665,24 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 </div>
               )}
 
+              {/* Attached Documents & Images */}
+              <DocumentAttachmentsList
+                entityType="event"
+                entityId={selectedEvent.id}
+                attachments={selectedEvent.attachments || []}
+                libraryDocuments={documents}
+                canManage={canManageEvents}
+                onAttachmentsUpdated={nextAttachments => {
+                  const updatedEvent: CalendarEvent = {
+                    ...selectedEvent,
+                    attachments: nextAttachments,
+                  };
+                  setSelectedEvent(updatedEvent);
+                  onEventUpdated?.(updatedEvent);
+                }}
+                onLibraryChanged={onDocumentsChanged}
+              />
+
               {/* Add to Personal Calendar Actions (All Users) */}
               <div className="pt-3 border-t border-slate-100 space-y-2">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -2098,6 +2137,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   )}
                   </div>
                 )}
+
+                {/* Document & Image Attachments */}
+                <DocumentAttachmentPicker
+                  selectedIds={formState.attachmentIds}
+                  onChange={nextIds =>
+                    setFormState(prev => ({ ...prev, attachmentIds: nextIds }))
+                  }
+                  libraryDocuments={documents}
+                  onDocumentUploaded={() => {
+                    void onDocumentsChanged?.();
+                  }}
+                />
               </div>
 
               <div className="px-6 py-4 bg-slate-50 border-t border-slate-200/80 flex items-center justify-end gap-2">

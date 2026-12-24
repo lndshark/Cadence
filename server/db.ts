@@ -5,11 +5,12 @@ import bcrypt from 'bcryptjs';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads/receipts');
+const DOCUMENTS_DIR = path.resolve(process.cwd(), 'uploads/documents');
 const BACKUPS_DIR = path.resolve(process.cwd(), 'backups');
 const DB_FILE = path.join(DATA_DIR, 'ledger.sqlite');
 
 // Ensure required directories exist
-for (const dir of [DATA_DIR, UPLOADS_DIR, BACKUPS_DIR]) {
+for (const dir of [DATA_DIR, UPLOADS_DIR, DOCUMENTS_DIR, BACKUPS_DIR]) {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -526,6 +527,8 @@ function initSchema(db: Database) {
       fundraising_url TEXT,
       fundraising_url_label TEXT,
       organizer_name TEXT,
+      sync_start_to_calendar INTEGER NOT NULL DEFAULT 1,
+      start_calendar_event_id TEXT,
       sync_to_calendar INTEGER NOT NULL DEFAULT 1,
       calendar_event_id TEXT,
       created_by TEXT,
@@ -533,9 +536,25 @@ function initSchema(db: Database) {
       updated_at TEXT NOT NULL
     );
   `);
+  // Safe migration for start_calendar_event_id / sync_start_to_calendar on existing databases
+  try {
+    const fundColInfo = db.exec('PRAGMA table_info(fundraisers);');
+    if (fundColInfo.length > 0 && fundColInfo[0].values.length > 0) {
+      const fundCols = fundColInfo[0].values.map(v => String(v[1]));
+      if (!fundCols.includes('sync_start_to_calendar')) {
+        db.run('ALTER TABLE fundraisers ADD COLUMN sync_start_to_calendar INTEGER NOT NULL DEFAULT 1;');
+      }
+      if (!fundCols.includes('start_calendar_event_id')) {
+        db.run('ALTER TABLE fundraisers ADD COLUMN start_calendar_event_id TEXT;');
+      }
+    }
+  } catch (e) {
+    console.warn('fundraisers start calendar column migration warning:', e);
+  }
   db.run(`CREATE INDEX IF NOT EXISTS idx_fundraisers_status ON fundraisers(status);`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_fundraisers_due_date ON fundraisers(due_date);`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_fundraisers_calendar_event_id ON fundraisers(calendar_event_id);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_fundraisers_start_calendar_event_id ON fundraisers(start_calendar_event_id);`);
 
   db.run(`
     CREATE TABLE IF NOT EXISTS fundraiser_updates (
@@ -551,6 +570,42 @@ function initSchema(db: Database) {
     );
   `);
   db.run(`CREATE INDEX IF NOT EXISTS idx_fundraiser_updates_fundraiser_id ON fundraiser_updates(fundraiser_id, created_at DESC);`);
+
+  // 15. Document Management & Entity Attachments (Events & Fundraisers)
+  db.run(`
+    CREATE TABLE IF NOT EXISTS documents (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      description TEXT,
+      category TEXT NOT NULL DEFAULT 'General',
+      original_filename TEXT NOT NULL,
+      stored_filename TEXT NOT NULL UNIQUE,
+      mime_type TEXT NOT NULL,
+      file_size INTEGER NOT NULL DEFAULT 0,
+      is_image INTEGER NOT NULL DEFAULT 0,
+      uploaded_by TEXT NOT NULL,
+      uploaded_by_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_documents_category ON documents(category);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_documents_is_image ON documents(is_image);`);
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS document_attachments (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      entity_type TEXT NOT NULL CHECK(entity_type IN ('event', 'fundraiser')),
+      entity_id TEXT NOT NULL,
+      attached_by TEXT,
+      created_at TEXT NOT NULL,
+      UNIQUE(document_id, entity_type, entity_id),
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_doc_attachments_entity ON document_attachments(entity_type, entity_id);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_doc_attachments_doc_id ON document_attachments(document_id);`);
 
   // Seed default admin if no users exist
   const adminCheck = db.exec("SELECT COUNT(*) as count FROM users WHERE is_admin = 1 AND id != 'system_master_account'");

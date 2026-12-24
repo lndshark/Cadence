@@ -31,6 +31,7 @@ export interface NativeCalendarEvent {
     isSignedUpByMe: boolean;
     mySignedUpSlotIds: string[];
   };
+  attachments?: any[];
   createdBy?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;

@@ -17,11 +17,13 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import {
+  DocumentItem,
   Fundraiser,
   FundraiserStatus,
   SiteSettings,
   User,
 } from '../types/ledger';
+import { DocumentAttachmentPicker, DocumentAttachmentsList } from './DocumentAttachments';
 import {
   apiCreateFundraiser,
   apiUpdateFundraiser,
@@ -30,7 +32,7 @@ import {
   FundraiserMutationPayload,
 } from '../services/api';
 import { hasAnyAdminRole } from '../utils/permissions';
-import { parseLocalDateStr } from '../utils/calendarCategories';
+import { formatLocalDateKey, parseLocalDateStr } from '../utils/calendarCategories';
 
 interface FundraisingViewProps {
   siteSettings: SiteSettings;
@@ -40,6 +42,8 @@ interface FundraisingViewProps {
   onFundraisersChanged: () => Promise<void>;
   onCalendarSyncNeeded: () => Promise<void>;
   onOpenCalendarEvent?: (eventId: string) => void;
+  documents?: DocumentItem[];
+  onDocumentsChanged?: () => Promise<void> | void;
   onShowToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -179,6 +183,19 @@ function getStatusMeta(status: FundraiserStatus): { label: string; textClass: st
   }
 }
 
+function resolveClientFundraiserStatus(
+  status: FundraiserStatus,
+  startDate?: string | null,
+  dueDate?: string | null,
+  todayKey: string = formatLocalDateKey(new Date())
+): FundraiserStatus {
+  if (status === 'archived') return 'archived';
+  if (!startDate && !dueDate) return status;
+  if (startDate && todayKey < startDate) return 'upcoming';
+  if (dueDate && todayKey > dueDate) return 'completed';
+  return 'active';
+}
+
 interface FundraiserFormState {
   title: string;
   description: string;
@@ -191,7 +208,9 @@ interface FundraiserFormState {
   fundraisingUrl: string;
   fundraisingUrlLabel: string;
   organizerName: string;
+  syncStartToCalendar: boolean;
   syncToCalendar: boolean;
+  attachmentIds: string[];
 }
 
 function createEmptyFormState(defaultOrganizer?: string | null): FundraiserFormState {
@@ -207,7 +226,9 @@ function createEmptyFormState(defaultOrganizer?: string | null): FundraiserFormS
     fundraisingUrl: '',
     fundraisingUrlLabel: '',
     organizerName: defaultOrganizer || '',
+    syncStartToCalendar: true,
     syncToCalendar: true,
+    attachmentIds: [],
   };
 }
 
@@ -219,6 +240,8 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
   onFundraisersChanged,
   onCalendarSyncNeeded,
   onOpenCalendarEvent,
+  documents = [],
+  onDocumentsChanged,
   onShowToast,
 }) => {
   const isAdmin = hasAnyAdminRole(activeUser);
@@ -252,11 +275,20 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<Fundraiser | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Normalize status against local browser date so auto-status is always exact
+  const normalizedFundraisers = useMemo(() => {
+    const todayKey = formatLocalDateKey(new Date());
+    return fundraisers.map(f => ({
+      ...f,
+      status: resolveClientFundraiserStatus(f.status, f.startDate, f.dueDate, todayKey),
+    }));
+  }, [fundraisers]);
+
   // Non-admin users do not see archived campaigns
   const visibleBaseFundraisers = useMemo(() => {
-    if (isAdmin) return fundraisers;
-    return fundraisers.filter(f => f.status !== 'archived');
-  }, [fundraisers, isAdmin]);
+    if (isAdmin) return normalizedFundraisers;
+    return normalizedFundraisers.filter(f => f.status !== 'archived');
+  }, [normalizedFundraisers, isAdmin]);
 
   // Summary metrics across non-archived fundraisers
   const summaryStats = useMemo(() => {
@@ -365,7 +397,9 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
       fundraisingUrl: fundraiser.fundraisingUrl || '',
       fundraisingUrlLabel: fundraiser.fundraisingUrlLabel || '',
       organizerName: fundraiser.organizerName || '',
+      syncStartToCalendar: fundraiser.syncStartToCalendar ?? Boolean(fundraiser.startDate),
       syncToCalendar: fundraiser.syncToCalendar,
+      attachmentIds: (fundraiser.attachments || []).map(a => a.id),
     });
     setFormError(null);
     setFormModalOpen(true);
@@ -403,9 +437,15 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
     }
 
     if (formState.startDate && formState.dueDate && formState.dueDate < formState.startDate) {
-      setFormError('Due date cannot be earlier than the start date.');
+      setFormError('End / due date cannot be earlier than the start date.');
       return;
     }
+
+    const effectiveFormStatus = resolveClientFundraiserStatus(
+      formState.status,
+      formState.startDate || null,
+      formState.dueDate || null
+    );
 
     const payload: FundraiserMutationPayload = {
       title,
@@ -415,11 +455,13 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
       raisedAmount: raised,
       startDate: formState.startDate || null,
       dueDate: formState.dueDate || null,
-      status: formState.status,
+      status: effectiveFormStatus,
       fundraisingUrl: formState.fundraisingUrl.trim() || null,
       fundraisingUrlLabel: formState.fundraisingUrlLabel.trim() || null,
       organizerName: formState.organizerName.trim() || null,
+      syncStartToCalendar: Boolean(formState.startDate && formState.syncStartToCalendar),
       syncToCalendar: Boolean(formState.dueDate && formState.syncToCalendar),
+      attachmentIds: formState.attachmentIds,
     };
 
     setSavingForm(true);
@@ -432,7 +474,11 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
         onShowToast(`Created fundraiser "${title}".`, 'success');
       }
       setFormModalOpen(false);
-      await Promise.all([onFundraisersChanged(), onCalendarSyncNeeded()]);
+      await Promise.all([
+        onFundraisersChanged(),
+        onCalendarSyncNeeded(),
+        Promise.resolve(onDocumentsChanged?.()),
+      ]);
     } catch (err: any) {
       setFormError(err.message || 'Could not save fundraiser.');
     } finally {
@@ -485,7 +531,11 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
       await apiDeleteFundraiser(deleteTarget.id);
       setDeleteTarget(null);
       onShowToast(`Deleted "${deletedTitle}".`, 'info');
-      await Promise.all([onFundraisersChanged(), onCalendarSyncNeeded()]);
+      await Promise.all([
+        onFundraisersChanged(),
+        onCalendarSyncNeeded(),
+        Promise.resolve(onDocumentsChanged?.()),
+      ]);
     } catch (err: any) {
       onShowToast(err.message || 'Failed to delete fundraiser.', 'error');
     } finally {
@@ -746,7 +796,10 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
             const countdown = getDueCountdown(fundraiser.dueDate, fundraiser.status);
             const safeUrl = getSafeExternalUrl(fundraiser.fundraisingUrl);
             const historyExpanded = Boolean(expandedHistoryIds[fundraiser.id]);
-            const canOpenOnCalendar = Boolean(
+            const hasStartCalLink = Boolean(
+              calendarEnabled && fundraiser.startCalendarEventId && onOpenCalendarEvent
+            );
+            const hasEndCalLink = Boolean(
               calendarEnabled && fundraiser.calendarEventId && onOpenCalendarEvent
             );
 
@@ -875,7 +928,7 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
                         )}
                         {fundraiser.dueDate && (
                           <span className="font-medium text-slate-800">
-                            Due {formatDateLabel(fundraiser.dueDate)}
+                            Ends {formatDateLabel(fundraiser.dueDate)}
                           </span>
                         )}
                         {countdown && (
@@ -888,15 +941,50 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
                         )}
                       </div>
 
-                      {canOpenOnCalendar && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenCalendarEvent?.(fundraiser.calendarEventId!)}
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:text-blue-800 hover:underline transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          <span>View on Calendar</span>
-                          <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-                        </button>
+                      {(hasStartCalLink || hasEndCalLink) && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          {hasStartCalLink && hasEndCalLink ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onOpenCalendarEvent?.(fundraiser.startCalendarEventId!)}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:text-blue-800 hover:underline transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <span>Start on Calendar</span>
+                                <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                              </button>
+                              <span aria-hidden="true" className="text-slate-300">
+                                ·
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => onOpenCalendarEvent?.(fundraiser.calendarEventId!)}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:text-blue-800 hover:underline transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <span>End on Calendar</span>
+                                <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                              </button>
+                            </>
+                          ) : hasEndCalLink ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenCalendarEvent?.(fundraiser.calendarEventId!)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:text-blue-800 hover:underline transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <span>View on Calendar</span>
+                              <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onOpenCalendarEvent?.(fundraiser.startCalendarEventId!)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:text-blue-800 hover:underline transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <span>Start on Calendar</span>
+                              <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   )}
@@ -956,6 +1044,20 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
                       )}
                     </div>
                   )}
+
+                  {/* Attached Documents & Images */}
+                  <DocumentAttachmentsList
+                    entityType="fundraiser"
+                    entityId={fundraiser.id}
+                    attachments={fundraiser.attachments || []}
+                    libraryDocuments={documents}
+                    canManage={isAdmin}
+                    compact
+                    onAttachmentsUpdated={() => {
+                      void onFundraisersChanged();
+                    }}
+                    onLibraryChanged={onDocumentsChanged}
+                  />
                 </div>
 
                 {/* Action Footer (External Site Link + Admin Quick Progress Update) */}
@@ -1087,18 +1189,44 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Status
                   </label>
-                  <select
-                    value={formState.status}
-                    onChange={e =>
-                      setFormState(prev => ({ ...prev, status: e.target.value as FundraiserStatus }))
-                    }
-                    className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
-                  >
-                    <option value="active">Active</option>
-                    <option value="upcoming">Upcoming</option>
-                    <option value="completed">Completed</option>
-                    <option value="archived">Archived</option>
-                  </select>
+                  {formState.startDate || formState.dueDate ? (
+                    (() => {
+                      const autoPreviewStatus = resolveClientFundraiserStatus(
+                        'active',
+                        formState.startDate || null,
+                        formState.dueDate || null
+                      );
+                      const autoLabel = getStatusMeta(autoPreviewStatus).label;
+                      return (
+                        <select
+                          value={formState.status === 'archived' ? 'archived' : 'auto'}
+                          onChange={e =>
+                            setFormState(prev => ({
+                              ...prev,
+                              status: e.target.value === 'archived' ? 'archived' : autoPreviewStatus,
+                            }))
+                          }
+                          className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                        >
+                          <option value="auto">Auto — {autoLabel} (from dates)</option>
+                          <option value="archived">Archived</option>
+                        </select>
+                      );
+                    })()
+                  ) : (
+                    <select
+                      value={formState.status}
+                      onChange={e =>
+                        setFormState(prev => ({ ...prev, status: e.target.value as FundraiserStatus }))
+                      }
+                      className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                    >
+                      <option value="active">Active</option>
+                      <option value="upcoming">Upcoming</option>
+                      <option value="completed">Completed</option>
+                      <option value="archived">Archived</option>
+                    </select>
+                  )}
                 </div>
               </div>
 
@@ -1143,53 +1271,87 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
                   <input
                     type="date"
                     value={formState.startDate}
-                    onChange={e => setFormState(prev => ({ ...prev, startDate: e.target.value }))}
+                    onChange={e => {
+                      const nextStart = e.target.value;
+                      setFormState(prev => ({
+                        ...prev,
+                        startDate: nextStart,
+                        syncStartToCalendar: !prev.startDate && nextStart ? true : prev.syncStartToCalendar,
+                      }));
+                    }}
                     className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Due Date (Optional)
+                    End / Due Date (Optional)
                   </label>
                   <input
                     type="date"
                     value={formState.dueDate}
-                    onChange={e => setFormState(prev => ({ ...prev, dueDate: e.target.value }))}
+                    onChange={e => {
+                      const nextDue = e.target.value;
+                      setFormState(prev => ({
+                        ...prev,
+                        dueDate: nextDue,
+                        syncToCalendar: !prev.dueDate && nextDue ? true : prev.syncToCalendar,
+                      }));
+                    }}
                     className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
                   />
                 </div>
               </div>
 
-              {/* Events Calendar Sync Checkbox */}
-              <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 flex items-start gap-2.5">
-                <input
-                  type="checkbox"
-                  id="fundraiserSyncToCalendar"
-                  checked={formState.syncToCalendar}
-                  disabled={!formState.dueDate}
-                  onChange={e =>
-                    setFormState(prev => ({ ...prev, syncToCalendar: e.target.checked }))
-                  }
-                  className="w-4 h-4 mt-0.5 text-emerald-600 rounded border-slate-300 cursor-pointer disabled:opacity-50"
-                />
-                <div className="text-xs">
+              {/* Events Calendar Sync Controls (Start & End Dates) */}
+              <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 space-y-2.5 text-xs">
+                <div className="font-semibold text-slate-800">Events Calendar Integration</div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <label
-                    htmlFor="fundraiserSyncToCalendar"
-                    className={`font-semibold block ${
-                      formState.dueDate ? 'text-slate-800 cursor-pointer' : 'text-slate-400'
+                    className={`flex items-start gap-2 ${
+                      formState.startDate ? 'text-slate-800 cursor-pointer' : 'text-slate-400 cursor-not-allowed'
                     }`}
                   >
-                    Sync due date to Events Calendar
+                    <input
+                      type="checkbox"
+                      checked={Boolean(formState.startDate && formState.syncStartToCalendar)}
+                      disabled={!formState.startDate}
+                      onChange={e =>
+                        setFormState(prev => ({ ...prev, syncStartToCalendar: e.target.checked }))
+                      }
+                      className="w-4 h-4 mt-0.5 text-emerald-600 rounded border-slate-300 cursor-pointer disabled:opacity-50"
+                    />
+                    <span>Add start date to Events Calendar</span>
                   </label>
-                  <p className="text-slate-500 mt-0.5 leading-relaxed">
-                    {!formState.dueDate
-                      ? 'Add a due date above to automatically publish a Fundraiser deadline on the Events Calendar.'
-                      : calendarEnabled
-                      ? 'Automatically creates and updates an all-day Fundraiser event on the Events Calendar and upcoming dashboard widget.'
-                      : 'The Event Calendar is currently turned off in Settings; the due date will still sync so it appears if re-enabled.'}
-                  </p>
+
+                  <label
+                    className={`flex items-start gap-2 ${
+                      formState.dueDate ? 'text-slate-800 cursor-pointer' : 'text-slate-400 cursor-not-allowed'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean(formState.dueDate && formState.syncToCalendar)}
+                      disabled={!formState.dueDate}
+                      onChange={e =>
+                        setFormState(prev => ({ ...prev, syncToCalendar: e.target.checked }))
+                      }
+                      className="w-4 h-4 mt-0.5 text-emerald-600 rounded border-slate-300 cursor-pointer disabled:opacity-50"
+                    />
+                    <span>Add end / due date to Events Calendar</span>
+                  </label>
                 </div>
+
+                <p className="text-slate-500 leading-relaxed">
+                  {!formState.startDate && !formState.dueDate
+                    ? 'Add a start date and/or end date above to automatically determine status and publish Fundraiser milestones on the Events Calendar.'
+                    : calendarEnabled
+                    ? formState.startDate && formState.dueDate && formState.startDate === formState.dueDate
+                      ? 'Start and end fall on the same day—one combined Fundraiser event will be synced to the Events Calendar.'
+                      : 'Selected start and end dates automatically sync as Fundraiser events on the Events Calendar and dashboard previews. Campaign status updates automatically from these dates.'
+                    : 'The Event Calendar is currently turned off in Settings; selected dates will still sync so they appear if re-enabled.'}
+                </p>
               </div>
 
               {/* External Fundraising Site URL */}
@@ -1253,6 +1415,17 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
                   className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 resize-y"
                 />
               </div>
+
+              <DocumentAttachmentPicker
+                selectedIds={formState.attachmentIds}
+                onChange={nextIds =>
+                  setFormState(prev => ({ ...prev, attachmentIds: nextIds }))
+                }
+                libraryDocuments={documents}
+                onDocumentUploaded={() => {
+                  void onDocumentsChanged?.();
+                }}
+              />
 
               <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2.5">
                 <button
@@ -1400,16 +1573,22 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
                 />
               </div>
 
-              {progressTarget.status !== 'completed' && (
-                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={progressMarkCompleted}
-                    onChange={e => setProgressMarkCompleted(e.target.checked)}
-                    className="w-4 h-4 text-emerald-600 rounded border-slate-300 cursor-pointer"
-                  />
-                  <span>Mark campaign as Completed</span>
-                </label>
+              {progressTarget.startDate || progressTarget.dueDate ? (
+                <p className="text-xs text-slate-500">
+                  Campaign status updates automatically based on its start and end dates.
+                </p>
+              ) : (
+                progressTarget.status !== 'completed' && (
+                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={progressMarkCompleted}
+                      onChange={e => setProgressMarkCompleted(e.target.checked)}
+                      className="w-4 h-4 text-emerald-600 rounded border-slate-300 cursor-pointer"
+                    />
+                    <span>Mark campaign as Completed</span>
+                  </label>
+                )
               )}
 
               <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2.5">
@@ -1448,8 +1627,10 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
               <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
                 Are you sure you want to permanently delete{' '}
                 <strong className="font-semibold text-slate-900">{deleteTarget.title}</strong>?
-                {deleteTarget.calendarEventId
-                  ? ' Its synced due-date event will also be removed from the Events Calendar.'
+                {deleteTarget.startCalendarEventId && deleteTarget.calendarEventId
+                  ? ' Its synced start and end events will also be removed from the Events Calendar.'
+                  : deleteTarget.startCalendarEventId || deleteTarget.calendarEventId
+                  ? ' Its synced event will also be removed from the Events Calendar.'
                   : ''}
               </p>
             </div>

@@ -421,6 +421,21 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
     return { mode: 'roles', roles: ['full', 'financial', 'asset'], label: 'Admin' };
   }
 
+  // 3e. Document Management (all authenticated users have read/download access; Admins upload, edit, delete & attach)
+  if (
+    m === 'GET' &&
+    (p === '/documents' || /^\/documents\/[^/]+\/file$/.test(p))
+  ) {
+    return { mode: 'auth' };
+  }
+  if (
+    (m === 'POST' && (p === '/documents' || p === '/documents/attachments')) ||
+    ((m === 'PUT' || m === 'DELETE') && /^\/documents\/[^/]+$/.test(p)) ||
+    (m === 'DELETE' && p === '/documents/attachments')
+  ) {
+    return { mode: 'roles', roles: ['full', 'financial', 'asset'], label: 'Admin' };
+  }
+
   // 4. Asset Management mutation & custody history routes (Asset Admin or Full Admin)
   if (
     (m === 'POST' && (p === '/assets' || /^\/assets\/[^/]+\/(checkout|checkin)$/.test(p))) ||

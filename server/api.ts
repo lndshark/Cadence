@@ -93,9 +93,10 @@ startEmailQueueWorker();
 // Ensure safe upload directories
 const RECEIPTS_DIR = path.resolve(process.cwd(), 'uploads/receipts');
 const LOGOS_DIR = path.resolve(process.cwd(), 'uploads/logos');
+const DOCUMENTS_DIR = path.resolve(process.cwd(), 'uploads/documents');
 const BACKUPS_DIR = path.resolve(process.cwd(), 'backups');
 
-for (const dir of [RECEIPTS_DIR, LOGOS_DIR, BACKUPS_DIR]) {
+for (const dir of [RECEIPTS_DIR, LOGOS_DIR, DOCUMENTS_DIR, BACKUPS_DIR]) {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -163,6 +164,202 @@ const uploadBackup = multer({
     }
   }
 });
+
+// Document Management: strict allowlist (explicitly excluding .svg, .html, .js, executables)
+const DOCUMENT_MIME_BY_EXT: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.txt': 'text/plain; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+};
+
+const IMAGE_DOCUMENT_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
+const INLINE_PREVIEW_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.pdf']);
+
+const documentStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    cb(null, DOCUMENTS_DIR);
+  },
+  filename: (_req, file, cb) => {
+    const safeExt = path.extname(file.originalname).toLowerCase();
+    const ext = DOCUMENT_MIME_BY_EXT[safeExt] ? safeExt : '';
+    const uniqueSuffix = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+    cb(null, `doc_${uniqueSuffix}${ext}`);
+  }
+});
+
+const uploadDocument = multer({
+  storage: documentStorage,
+  limits: { fileSize: 15 * 1024 * 1024 }, // 15 MB max
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (DOCUMENT_MIME_BY_EXT[ext]) {
+      cb(null, true);
+    } else {
+      cb(
+        new Error(
+          'Unsupported file type. Allowed formats: PDF, Word, Excel, PowerPoint, TXT, CSV, JPG, PNG, WEBP, GIF.'
+        )
+      );
+    }
+  }
+});
+
+function sanitizeDownloadFilename(name: string): string {
+  const base = path.basename(String(name || 'document')).replace(/[\r\n"\\/:*?<>|]+/g, '_').trim();
+  const ascii = base.replace(/[^\x20-\x7E]/g, '_').slice(0, 140);
+  return ascii || 'document';
+}
+
+function mapDocumentRow(row: any) {
+  const id = String(row.id);
+  return {
+    id,
+    title: String(row.title || row.original_filename || 'Untitled Document'),
+    description: row.description ? String(row.description) : '',
+    category: String(row.category || 'General'),
+    originalFilename: String(row.original_filename || ''),
+    mimeType: String(row.mime_type || 'application/octet-stream'),
+    fileSize: Number(row.file_size || 0),
+    isImage: Boolean(row.is_image),
+    uploadedBy: row.uploaded_by ? String(row.uploaded_by) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    fileUrl: `/api/documents/${encodeURIComponent(id)}/file`,
+  };
+}
+
+function queryAttachmentsByEntityType(
+  db: any,
+  entityType: 'event' | 'fundraiser'
+): Map<string, any[]> {
+  const rows = queryAll(
+    db,
+    `SELECT da.entity_id, d.*
+     FROM document_attachments da
+     INNER JOIN documents d ON d.id = da.document_id
+     WHERE da.entity_type = ?
+     ORDER BY d.is_image DESC, da.created_at DESC`,
+    [entityType]
+  );
+  const byEntity = new Map<string, any[]>();
+  for (const row of rows) {
+    const key = String(row.entity_id);
+    const list = byEntity.get(key) || [];
+    list.push(mapDocumentRow(row));
+    byEntity.set(key, list);
+  }
+  return byEntity;
+}
+
+function queryAttachmentsForSingleEntity(
+  db: any,
+  entityType: 'event' | 'fundraiser',
+  entityId: string
+): any[] {
+  const rows = queryAll(
+    db,
+    `SELECT d.*
+     FROM document_attachments da
+     INNER JOIN documents d ON d.id = da.document_id
+     WHERE da.entity_type = ? AND da.entity_id = ?
+     ORDER BY d.is_image DESC, da.created_at DESC`,
+    [entityType, entityId]
+  );
+  return rows.map(mapDocumentRow);
+}
+
+function syncEntityDocumentAttachments(
+  db: any,
+  entityType: 'event' | 'fundraiser',
+  entityId: string,
+  attachmentIds: unknown,
+  actorName: string,
+  now: string
+) {
+  if (!Array.isArray(attachmentIds)) return;
+  const cleanedIds = Array.from(
+    new Set(
+      attachmentIds
+        .map(v => (typeof v === 'string' ? v.trim() : ''))
+        .filter(Boolean)
+    )
+  ).slice(0, 50);
+
+  db.run('DELETE FROM document_attachments WHERE entity_type = ? AND entity_id = ?', [
+    entityType,
+    entityId,
+  ]);
+
+  if (cleanedIds.length === 0) return;
+
+  for (const docId of cleanedIds) {
+    const exists = queryOne(db, 'SELECT id FROM documents WHERE id = ?', [docId]);
+    if (!exists) continue;
+    const attachId = `att_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    db.run(
+      `INSERT OR IGNORE INTO document_attachments (id, document_id, entity_type, entity_id, attached_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [attachId, docId, entityType, entityId, actorName, now]
+    );
+  }
+}
+
+function deleteEntityDocumentAttachments(
+  db: any,
+  entityType: 'event' | 'fundraiser',
+  entityId: string
+) {
+  db.run('DELETE FROM document_attachments WHERE entity_type = ? AND entity_id = ?', [
+    entityType,
+    entityId,
+  ]);
+}
+
+function hydrateDocumentsWithLinks(db: any, docRows: any[]) {
+  const linksRows = queryAll(
+    db,
+    'SELECT document_id, entity_type, entity_id, created_at FROM document_attachments ORDER BY created_at DESC'
+  );
+  const eventTitleMap = new Map<string, string>();
+  for (const row of queryAll(db, 'SELECT id, title FROM calendar_events')) {
+    eventTitleMap.set(String(row.id), String(row.title));
+  }
+  const fundraiserTitleMap = new Map<string, string>();
+  for (const row of queryAll(db, 'SELECT id, title FROM fundraisers')) {
+    fundraiserTitleMap.set(String(row.id), String(row.title));
+  }
+
+  const linksByDoc = new Map<string, Array<{ entityType: 'event' | 'fundraiser'; entityId: string; entityTitle: string }>>();
+  for (const link of linksRows) {
+    const docId = String(link.document_id);
+    const entityType = link.entity_type === 'fundraiser' ? 'fundraiser' : 'event';
+    const entityId = String(link.entity_id);
+    const entityTitle =
+      entityType === 'event'
+        ? eventTitleMap.get(entityId)
+        : fundraiserTitleMap.get(entityId);
+    if (!entityTitle) continue; // skip stale links if entity was removed
+    const list = linksByDoc.get(docId) || [];
+    list.push({ entityType, entityId, entityTitle });
+    linksByDoc.set(docId, list);
+  }
+
+  return docRows.map(row => ({
+    ...mapDocumentRow(row),
+    links: linksByDoc.get(String(row.id)) || [],
+  }));
+}
 
 // Helper: Query helper to convert sql.js exec output to Array of objects
 function queryAll(db: any, sql: string, params: any[] = []): any[] {
@@ -4867,6 +5064,10 @@ function hydrateCalendarEventsWithVolunteers(
     });
   }
 
+  const attachmentsByEvent = actor
+    ? queryAttachmentsByEntityType(db, 'event')
+    : new Map<string, any[]>();
+
   for (const ev of mapped) {
     const slots = ev.volunteerEnabled ? (slotsByEvent[ev.id] || []) : [];
     const totalSpots = slots.reduce((sum, s) => sum + s.spotsNeeded, 0);
@@ -4881,6 +5082,7 @@ function hydrateCalendarEventsWithVolunteers(
       isSignedUpByMe: mySignedUpSlotIds.length > 0,
       mySignedUpSlotIds,
     };
+    ev.attachments = attachmentsByEvent.get(ev.id) || [];
   }
 
   return mapped;
@@ -5221,6 +5423,9 @@ router.post('/calendar/events', async (req: Request, res: Response) => {
       );
 
       syncEventVolunteerSlots(db, id, d.volunteerEnabled, d.volunteerSlots, now);
+      if (Array.isArray(req.body?.attachmentIds)) {
+        syncEntityDocumentAttachments(db, 'event', id, req.body.attachmentIds, actor?.name || 'Admin', now);
+      }
 
       const volSuffix = d.volunteerEnabled
         ? ` [Volunteer signup enabled: ${d.volunteerSlots.length} role(s)]`
@@ -5306,6 +5511,9 @@ router.put('/calendar/events/:id', async (req: Request, res: Response) => {
       );
 
       syncEventVolunteerSlots(db, eventId, d.volunteerEnabled, d.volunteerSlots, now);
+      if (Array.isArray(req.body?.attachmentIds)) {
+        syncEntityDocumentAttachments(db, 'event', eventId, req.body.attachmentIds, actor?.name || 'Admin', now);
+      }
 
       addAuditLog(
         db,
@@ -5353,8 +5561,13 @@ router.delete('/calendar/events/:id', async (req: Request, res: Response) => {
     try {
       db.run('DELETE FROM volunteer_signups WHERE event_id = ?', [eventId]);
       db.run('DELETE FROM volunteer_slots WHERE event_id = ?', [eventId]);
+      deleteEntityDocumentAttachments(db, 'event', eventId);
       db.run(
         'UPDATE fundraisers SET calendar_event_id = NULL, sync_to_calendar = 0 WHERE calendar_event_id = ?',
+        [eventId]
+      );
+      db.run(
+        'UPDATE fundraisers SET start_calendar_event_id = NULL, sync_start_to_calendar = 0 WHERE start_calendar_event_id = ?',
         [eventId]
       );
       db.run('DELETE FROM calendar_events WHERE id = ?', [eventId]);
@@ -6817,6 +7030,39 @@ function isFundraisingEnabledInDb(db: any): boolean {
   return row ? row.value === '1' : true;
 }
 
+function getServerTodayDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Automatically determines fundraiser status from startDate and dueDate when either is provided.
+ * Preserves 'archived' as an explicit manual override.
+ */
+function resolveFundraiserStatus(
+  manualStatus: FundraiserStatusValue,
+  startDate: string | null,
+  dueDate: string | null,
+  todayKey: string = getServerTodayDateKey()
+): FundraiserStatusValue {
+  if (manualStatus === 'archived') {
+    return 'archived';
+  }
+  if (!startDate && !dueDate) {
+    return manualStatus;
+  }
+  if (startDate && todayKey < startDate) {
+    return 'upcoming';
+  }
+  if (dueDate && todayKey > dueDate) {
+    return 'completed';
+  }
+  return 'active';
+}
+
 function validateSafeExternalHttpUrl(raw: unknown): { ok: true; url: string | null } | { ok: false; message: string } {
   if (raw === undefined || raw === null) {
     return { ok: true, url: null };
@@ -6858,6 +7104,8 @@ function formatCurrencySimple(amount: number): string {
 
 function buildFundraiserCalendarDescription(params: {
   description: string | null;
+  startDate: string | null;
+  dueDate: string | null;
   goalAmount: number;
   raisedAmount: number;
   fundraisingUrl: string | null;
@@ -6866,6 +7114,17 @@ function buildFundraiserCalendarDescription(params: {
   const lines: string[] = [];
   if (params.description) {
     lines.push(params.description);
+  }
+  if (params.startDate && params.dueDate) {
+    lines.push(
+      params.startDate === params.dueDate
+        ? `Campaign Date: ${params.startDate}`
+        : `Campaign Dates: ${params.startDate} through ${params.dueDate}`
+    );
+  } else if (params.startDate) {
+    lines.push(`Campaign Start Date: ${params.startDate}`);
+  } else if (params.dueDate) {
+    lines.push(`Campaign End / Due Date: ${params.dueDate}`);
   }
   const pct = params.goalAmount > 0 ? Math.round((params.raisedAmount / params.goalAmount) * 100) : 0;
   lines.push(
@@ -6882,60 +7141,41 @@ function buildFundraiserCalendarDescription(params: {
   return lines.join('\n\n').slice(0, 4000);
 }
 
-function syncFundraiserCalendarEvent(
+function deleteCalendarEventById(db: any, eventId: string | null | undefined) {
+  if (!eventId) return;
+  db.run('DELETE FROM volunteer_signups WHERE event_id = ?', [eventId]);
+  db.run('DELETE FROM volunteer_slots WHERE event_id = ?', [eventId]);
+  deleteEntityDocumentAttachments(db, 'event', eventId);
+  db.run('DELETE FROM calendar_events WHERE id = ?', [eventId]);
+}
+
+function upsertSingleFundraiserCalendarEvent(
   db: any,
   params: {
-    existingCalendarEventId: string | null;
-    syncToCalendar: boolean;
-    dueDate: string | null;
-    title: string;
-    description: string | null;
-    goalAmount: number;
-    raisedAmount: number;
-    fundraisingUrl: string | null;
-    organizerName: string | null;
+    existingEventId: string | null;
+    shouldExist: boolean;
+    dateStr: string | null;
+    eventTitle: string;
+    eventDescription: string;
     actorName: string;
     now: string;
+    idPrefix: string;
   }
 ): string | null {
-  const {
-    existingCalendarEventId,
-    syncToCalendar,
-    dueDate,
-    title,
-    description,
-    goalAmount,
-    raisedAmount,
-    fundraisingUrl,
-    organizerName,
-    actorName,
-    now,
-  } = params;
-
-  const shouldHaveEvent = Boolean(syncToCalendar && dueDate);
-  const existingEvent = existingCalendarEventId
-    ? queryOne(db, 'SELECT id FROM calendar_events WHERE id = ?', [existingCalendarEventId])
+  const { existingEventId, shouldExist, dateStr, eventTitle, eventDescription, actorName, now, idPrefix } = params;
+  const existingEvent = existingEventId
+    ? queryOne(db, 'SELECT id FROM calendar_events WHERE id = ?', [existingEventId])
     : null;
 
-  if (!shouldHaveEvent) {
+  if (!shouldExist || !dateStr) {
     if (existingEvent) {
-      db.run('DELETE FROM volunteer_signups WHERE event_id = ?', [existingEvent.id]);
-      db.run('DELETE FROM volunteer_slots WHERE event_id = ?', [existingEvent.id]);
-      db.run('DELETE FROM calendar_events WHERE id = ?', [existingEvent.id]);
+      deleteCalendarEventById(db, String(existingEvent.id));
     }
     return null;
   }
 
-  const eventTitle = `Fundraiser Due: ${title}`.slice(0, 200);
-  const eventDescription = buildFundraiserCalendarDescription({
-    description,
-    goalAmount,
-    raisedAmount,
-    fundraisingUrl,
-    organizerName,
-  });
-  const startDate = `${dueDate}T12:00:00.000Z`;
-  const endDate = `${dueDate}T12:00:00.000Z`;
+  const startDateIso = `${dateStr}T12:00:00.000Z`;
+  const endDateIso = `${dateStr}T12:00:00.000Z`;
 
   if (existingEvent) {
     db.run(
@@ -6950,12 +7190,12 @@ function syncFundraiserCalendarEvent(
            end_date_str = ?,
            updated_at = ?
        WHERE id = ?`,
-      [eventTitle, eventDescription, startDate, endDate, dueDate, dueDate, now, existingEvent.id]
+      [eventTitle, eventDescription, startDateIso, endDateIso, dateStr, dateStr, now, existingEvent.id]
     );
     return String(existingEvent.id);
   }
 
-  const newEventId = `evt_fund_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const newEventId = `${idPrefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   db.run(
     `INSERT INTO calendar_events (
       id, title, description, category, location, location_address,
@@ -6963,9 +7203,101 @@ function syncFundraiserCalendarEvent(
       start_date_str, end_date_str, volunteer_enabled, volunteer_instructions,
       created_by, created_at, updated_at
     ) VALUES (?, ?, ?, 'Fundraiser', '', NULL, NULL, NULL, NULL, ?, ?, 1, ?, ?, 0, NULL, ?, ?, ?)`,
-    [newEventId, eventTitle, eventDescription, startDate, endDate, dueDate, dueDate, actorName, now, now]
+    [newEventId, eventTitle, eventDescription, startDateIso, endDateIso, dateStr, dateStr, actorName, now, now]
   );
   return newEventId;
+}
+
+function syncFundraiserCalendarEvents(
+  db: any,
+  params: {
+    existingStartCalendarEventId: string | null;
+    existingEndCalendarEventId: string | null;
+    syncStartToCalendar: boolean;
+    syncEndToCalendar: boolean;
+    startDate: string | null;
+    dueDate: string | null;
+    title: string;
+    description: string | null;
+    goalAmount: number;
+    raisedAmount: number;
+    fundraisingUrl: string | null;
+    organizerName: string | null;
+    actorName: string;
+    now: string;
+  }
+): { startCalendarEventId: string | null; endCalendarEventId: string | null } {
+  const {
+    existingStartCalendarEventId,
+    existingEndCalendarEventId,
+    syncStartToCalendar,
+    syncEndToCalendar,
+    startDate,
+    dueDate,
+    title,
+    description,
+    goalAmount,
+    raisedAmount,
+    fundraisingUrl,
+    organizerName,
+    actorName,
+    now,
+  } = params;
+
+  const eventDescription = buildFundraiserCalendarDescription({
+    description,
+    startDate,
+    dueDate,
+    goalAmount,
+    raisedAmount,
+    fundraisingUrl,
+    organizerName,
+  });
+
+  const wantStart = Boolean(syncStartToCalendar && startDate);
+  const wantEnd = Boolean(syncEndToCalendar && dueDate);
+
+  // If both start and end are synced on the exact same day, merge into one clean event
+  if (wantStart && wantEnd && startDate === dueDate) {
+    if (existingStartCalendarEventId && existingStartCalendarEventId !== existingEndCalendarEventId) {
+      deleteCalendarEventById(db, existingStartCalendarEventId);
+    }
+    const combinedId = upsertSingleFundraiserCalendarEvent(db, {
+      existingEventId: existingEndCalendarEventId || existingStartCalendarEventId,
+      shouldExist: true,
+      dateStr: dueDate,
+      eventTitle: `Fundraiser: ${title}`.slice(0, 200),
+      eventDescription,
+      actorName,
+      now,
+      idPrefix: 'evt_fund',
+    });
+    return { startCalendarEventId: null, endCalendarEventId: combinedId };
+  }
+
+  const startCalendarEventId = upsertSingleFundraiserCalendarEvent(db, {
+    existingEventId: existingStartCalendarEventId,
+    shouldExist: wantStart,
+    dateStr: startDate,
+    eventTitle: `Fundraiser Starts: ${title}`.slice(0, 200),
+    eventDescription,
+    actorName,
+    now,
+    idPrefix: 'evt_fstart',
+  });
+
+  const endCalendarEventId = upsertSingleFundraiserCalendarEvent(db, {
+    existingEventId: existingEndCalendarEventId,
+    shouldExist: wantEnd,
+    dateStr: dueDate,
+    eventTitle: `Fundraiser Ends: ${title}`.slice(0, 200),
+    eventDescription,
+    actorName,
+    now,
+    idPrefix: 'evt_fund',
+  });
+
+  return { startCalendarEventId, endCalendarEventId };
 }
 
 function hydrateFundraisers(db: any, rows: any[]): any[] {
@@ -6999,11 +7331,23 @@ function hydrateFundraisers(db: any, rows: any[]): any[] {
 
   const existingCalRows = queryAll(db, 'SELECT id FROM calendar_events');
   const validCalIds = new Set(existingCalRows.map(r => String(r.id)));
+  const attachmentsByFundraiser = queryAttachmentsByEntityType(db, 'fundraiser');
+  const todayKey = getServerTodayDateKey();
 
   return rows.map(row => {
-    const calId = row.calendar_event_id && validCalIds.has(String(row.calendar_event_id))
+    const endCalId = row.calendar_event_id && validCalIds.has(String(row.calendar_event_id))
       ? String(row.calendar_event_id)
       : null;
+    const startCalId = row.start_calendar_event_id && validCalIds.has(String(row.start_calendar_event_id))
+      ? String(row.start_calendar_event_id)
+      : null;
+    const startDate = row.start_date ? String(row.start_date) : null;
+    const dueDate = row.due_date ? String(row.due_date) : null;
+    const storedStatus = (FUNDRAISER_STATUSES as readonly string[]).includes(String(row.status || 'active'))
+      ? (String(row.status) as FundraiserStatusValue)
+      : 'active';
+    const effectiveStatus = resolveFundraiserStatus(storedStatus, startDate, dueDate, todayKey);
+
     return {
       id: String(row.id),
       title: String(row.title),
@@ -7011,18 +7355,21 @@ function hydrateFundraisers(db: any, rows: any[]): any[] {
       category: String(row.category || 'General'),
       goalAmount: Number(row.goal_amount || 0),
       raisedAmount: Number(row.raised_amount || 0),
-      startDate: row.start_date ? String(row.start_date) : null,
-      dueDate: row.due_date ? String(row.due_date) : null,
-      status: String(row.status || 'active'),
+      startDate,
+      dueDate,
+      status: effectiveStatus,
       fundraisingUrl: row.fundraising_url ? String(row.fundraising_url) : null,
       fundraisingUrlLabel: row.fundraising_url_label ? String(row.fundraising_url_label) : null,
       organizerName: row.organizer_name ? String(row.organizer_name) : null,
+      syncStartToCalendar: Boolean(row.sync_start_to_calendar),
+      startCalendarEventId: startCalId,
       syncToCalendar: Boolean(row.sync_to_calendar),
-      calendarEventId: calId,
+      calendarEventId: endCalId,
       createdBy: row.created_by ? String(row.created_by) : null,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
       updates: updatesByFundraiser.get(String(row.id)) || [],
+      attachments: attachmentsByFundraiser.get(String(row.id)) || [],
     };
   });
 }
@@ -7042,6 +7389,7 @@ function validateFundraiserPayload(body: any):
         fundraisingUrl: string | null;
         fundraisingUrlLabel: string | null;
         organizerName: string | null;
+        syncStartToCalendar: boolean;
         syncToCalendar: boolean;
       };
     }
@@ -7085,16 +7433,17 @@ function validateFundraiserPayload(body: any):
   const dueDate =
     typeof body?.dueDate === 'string' && body.dueDate.trim() ? body.dueDate.trim() : null;
   if (dueDate && !FUNDRAISER_DATE_REGEX.test(dueDate)) {
-    return { ok: false, message: 'Due date must be in YYYY-MM-DD format.' };
+    return { ok: false, message: 'End / due date must be in YYYY-MM-DD format.' };
   }
   if (startDate && dueDate && dueDate < startDate) {
-    return { ok: false, message: 'Due date cannot be earlier than the start date.' };
+    return { ok: false, message: 'End / due date cannot be earlier than the start date.' };
   }
 
   const rawStatus = typeof body?.status === 'string' ? body.status.trim().toLowerCase() : 'active';
-  const status: FundraiserStatusValue = (FUNDRAISER_STATUSES as readonly string[]).includes(rawStatus)
+  const requestedStatus: FundraiserStatusValue = (FUNDRAISER_STATUSES as readonly string[]).includes(rawStatus)
     ? (rawStatus as FundraiserStatusValue)
     : 'active';
+  const status = resolveFundraiserStatus(requestedStatus, startDate, dueDate);
 
   const urlValidation = validateSafeExternalHttpUrl(body?.fundraisingUrl);
   if (!urlValidation.ok) {
@@ -7111,6 +7460,7 @@ function validateFundraiserPayload(body: any):
       ? body.organizerName.trim().slice(0, 120)
       : null;
 
+  const syncStartToCalendar = Boolean(startDate && body?.syncStartToCalendar !== false);
   const syncToCalendar = Boolean(dueDate && body?.syncToCalendar !== false);
 
   return {
@@ -7127,6 +7477,7 @@ function validateFundraiserPayload(body: any):
       fundraisingUrl: urlValidation.url,
       fundraisingUrlLabel,
       organizerName,
+      syncStartToCalendar,
       syncToCalendar,
     },
   };
@@ -7144,22 +7495,23 @@ router.get('/fundraisers', async (_req: Request, res: Response) => {
       });
     }
 
-    const rows = queryAll(
-      db,
-      `SELECT * FROM fundraisers
-       ORDER BY
-         CASE status
-           WHEN 'active' THEN 0
-           WHEN 'upcoming' THEN 1
-           WHEN 'completed' THEN 2
-           ELSE 3
-         END ASC,
-         CASE WHEN due_date IS NULL OR due_date = '' THEN 1 ELSE 0 END ASC,
-         due_date ASC,
-         updated_at DESC`
-    );
+    const rows = queryAll(db, 'SELECT * FROM fundraisers');
+    const statusOrder: Record<string, number> = {
+      active: 0,
+      upcoming: 1,
+      completed: 2,
+      archived: 3,
+    };
+    const fundraisers = hydrateFundraisers(db, rows).sort((a, b) => {
+      const sa = statusOrder[a.status] ?? 4;
+      const sb = statusOrder[b.status] ?? 4;
+      if (sa !== sb) return sa - sb;
+      if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+      if (a.dueDate) return -1;
+      if (b.dueDate) return 1;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
 
-    const fundraisers = hydrateFundraisers(db, rows);
     return res.json({
       status: 'success',
       enabled: true,
@@ -7186,9 +7538,12 @@ router.post('/fundraisers', async (req: Request, res: Response) => {
 
     db.run('BEGIN TRANSACTION;');
     try {
-      const calendarEventId = syncFundraiserCalendarEvent(db, {
-        existingCalendarEventId: null,
-        syncToCalendar: d.syncToCalendar,
+      const synced = syncFundraiserCalendarEvents(db, {
+        existingStartCalendarEventId: null,
+        existingEndCalendarEventId: null,
+        syncStartToCalendar: d.syncStartToCalendar,
+        syncEndToCalendar: d.syncToCalendar,
+        startDate: d.startDate,
         dueDate: d.dueDate,
         title: d.title,
         description: d.description,
@@ -7204,9 +7559,10 @@ router.post('/fundraisers', async (req: Request, res: Response) => {
         `INSERT INTO fundraisers (
           id, title, description, category, goal_amount, raised_amount,
           start_date, due_date, status, fundraising_url, fundraising_url_label,
-          organizer_name, sync_to_calendar, calendar_event_id, created_by,
+          organizer_name, sync_start_to_calendar, start_calendar_event_id,
+          sync_to_calendar, calendar_event_id, created_by,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           d.title,
@@ -7220,8 +7576,10 @@ router.post('/fundraisers', async (req: Request, res: Response) => {
           d.fundraisingUrl,
           d.fundraisingUrlLabel,
           d.organizerName,
+          d.syncStartToCalendar ? 1 : 0,
+          synced.startCalendarEventId,
           d.syncToCalendar ? 1 : 0,
-          calendarEventId,
+          synced.endCalendarEventId,
           actorName,
           now,
           now,
@@ -7244,14 +7602,19 @@ router.post('/fundraisers', async (req: Request, res: Response) => {
         );
       }
 
+      if (Array.isArray(req.body?.attachmentIds)) {
+        syncEntityDocumentAttachments(db, 'fundraiser', id, req.body.attachmentIds, actorName, now);
+      }
+
+      const calSynced = Boolean(synced.startCalendarEventId || synced.endCalendarEventId);
       addAuditLog(
         db,
         'FUNDRAISER_CREATED',
         actorName,
         actor?.id || null,
         `Created fundraiser "${d.title}" (Goal: ${formatCurrencySimple(d.goalAmount)}${
-          d.dueDate ? `, Due: ${d.dueDate}` : ''
-        }${calendarEventId ? ', synced to Calendar' : ''})`
+          d.startDate ? `, Starts: ${d.startDate}` : ''
+        }${d.dueDate ? `, Ends: ${d.dueDate}` : ''}${calSynced ? ', synced to Calendar' : ''})`
       );
 
       db.run('COMMIT;');
@@ -7296,9 +7659,12 @@ router.put('/fundraisers/:id', async (req: Request, res: Response) => {
 
     db.run('BEGIN TRANSACTION;');
     try {
-      const calendarEventId = syncFundraiserCalendarEvent(db, {
-        existingCalendarEventId: existing.calendar_event_id ? String(existing.calendar_event_id) : null,
-        syncToCalendar: d.syncToCalendar,
+      const synced = syncFundraiserCalendarEvents(db, {
+        existingStartCalendarEventId: existing.start_calendar_event_id ? String(existing.start_calendar_event_id) : null,
+        existingEndCalendarEventId: existing.calendar_event_id ? String(existing.calendar_event_id) : null,
+        syncStartToCalendar: d.syncStartToCalendar,
+        syncEndToCalendar: d.syncToCalendar,
+        startDate: d.startDate,
         dueDate: d.dueDate,
         title: d.title,
         description: d.description,
@@ -7323,6 +7689,8 @@ router.put('/fundraisers/:id', async (req: Request, res: Response) => {
              fundraising_url = ?,
              fundraising_url_label = ?,
              organizer_name = ?,
+             sync_start_to_calendar = ?,
+             start_calendar_event_id = ?,
              sync_to_calendar = ?,
              calendar_event_id = ?,
              updated_at = ?
@@ -7339,8 +7707,10 @@ router.put('/fundraisers/:id', async (req: Request, res: Response) => {
           d.fundraisingUrl,
           d.fundraisingUrlLabel,
           d.organizerName,
+          d.syncStartToCalendar ? 1 : 0,
+          synced.startCalendarEventId,
           d.syncToCalendar ? 1 : 0,
-          calendarEventId,
+          synced.endCalendarEventId,
           now,
           fundraiserId,
         ]
@@ -7361,6 +7731,10 @@ router.put('/fundraisers/:id', async (req: Request, res: Response) => {
             now,
           ]
         );
+      }
+
+      if (Array.isArray(req.body?.attachmentIds)) {
+        syncEntityDocumentAttachments(db, 'fundraiser', fundraiserId, req.body.attachmentIds, actorName, now);
       }
 
       addAuditLog(
@@ -7423,7 +7797,17 @@ router.patch('/fundraisers/:id/progress', async (req: Request, res: Response) =>
         ? Math.round(Math.max(0, rawAmount) * 100) / 100
         : Math.round(Math.max(0, previousAmount + rawAmount) * 100) / 100;
     const deltaAmount = Math.round((nextAmount - previousAmount) * 100) / 100;
-    const nextStatus = markCompleted ? 'completed' : String(existing.status || 'active');
+    const startDate = existing.start_date ? String(existing.start_date) : null;
+    const dueDate = existing.due_date ? String(existing.due_date) : null;
+    const hasDates = Boolean(startDate || dueDate);
+    const baseStatus = (FUNDRAISER_STATUSES as readonly string[]).includes(String(existing.status || 'active'))
+      ? (String(existing.status) as FundraiserStatusValue)
+      : 'active';
+    const nextStatus = hasDates
+      ? resolveFundraiserStatus(baseStatus, startDate, dueDate)
+      : markCompleted
+      ? 'completed'
+      : baseStatus;
 
     const actor = res.locals.actor as AuthenticatedActor | null;
     const actorName = actor?.name || 'Admin';
@@ -7453,12 +7837,17 @@ router.patch('/fundraisers/:id/progress', async (req: Request, res: Response) =>
         ]
       );
 
-      // Keep synced calendar event description up to date with latest progress
-      if (existing.sync_to_calendar && existing.due_date) {
-        const calId = syncFundraiserCalendarEvent(db, {
-          existingCalendarEventId: existing.calendar_event_id ? String(existing.calendar_event_id) : null,
-          syncToCalendar: true,
-          dueDate: String(existing.due_date),
+      // Keep synced calendar event description(s) up to date with latest progress
+      const syncStart = Boolean(existing.sync_start_to_calendar && startDate);
+      const syncEnd = Boolean(existing.sync_to_calendar && dueDate);
+      if (syncStart || syncEnd) {
+        const synced = syncFundraiserCalendarEvents(db, {
+          existingStartCalendarEventId: existing.start_calendar_event_id ? String(existing.start_calendar_event_id) : null,
+          existingEndCalendarEventId: existing.calendar_event_id ? String(existing.calendar_event_id) : null,
+          syncStartToCalendar: syncStart,
+          syncEndToCalendar: syncEnd,
+          startDate,
+          dueDate,
           title: String(existing.title),
           description: existing.description ? String(existing.description) : null,
           goalAmount: Number(existing.goal_amount || 0),
@@ -7468,9 +7857,10 @@ router.patch('/fundraisers/:id/progress', async (req: Request, res: Response) =>
           actorName,
           now,
         });
-        if (calId !== (existing.calendar_event_id ? String(existing.calendar_event_id) : null)) {
-          db.run('UPDATE fundraisers SET calendar_event_id = ? WHERE id = ?', [calId, fundraiserId]);
-        }
+        db.run(
+          'UPDATE fundraisers SET start_calendar_event_id = ?, calendar_event_id = ? WHERE id = ?',
+          [synced.startCalendarEventId, synced.endCalendarEventId, fundraiserId]
+        );
       }
 
       const deltaSign = deltaAmount >= 0 ? '+' : '-';
@@ -7515,12 +7905,9 @@ router.delete('/fundraisers/:id', async (req: Request, res: Response) => {
 
     db.run('BEGIN TRANSACTION;');
     try {
-      if (existing.calendar_event_id) {
-        const calId = String(existing.calendar_event_id);
-        db.run('DELETE FROM volunteer_signups WHERE event_id = ?', [calId]);
-        db.run('DELETE FROM volunteer_slots WHERE event_id = ?', [calId]);
-        db.run('DELETE FROM calendar_events WHERE id = ?', [calId]);
-      }
+      deleteCalendarEventById(db, existing.start_calendar_event_id ? String(existing.start_calendar_event_id) : null);
+      deleteCalendarEventById(db, existing.calendar_event_id ? String(existing.calendar_event_id) : null);
+      deleteEntityDocumentAttachments(db, 'fundraiser', fundraiserId);
       db.run('DELETE FROM fundraiser_updates WHERE fundraiser_id = ?', [fundraiserId]);
       db.run('DELETE FROM fundraisers WHERE id = ?', [fundraiserId]);
 
@@ -7542,6 +7929,405 @@ router.delete('/fundraisers/:id', async (req: Request, res: Response) => {
     return res.json({ status: 'success' });
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: `Failed to delete fundraiser: ${err.message}` });
+  }
+});
+
+// =========================================================================
+// DOCUMENT MANAGEMENT & ATTACHMENTS API
+// =========================================================================
+
+router.get('/documents', async (_req: Request, res: Response) => {
+  try {
+    const db = await getDb();
+    const rows = queryAll(db, 'SELECT * FROM documents ORDER BY created_at DESC');
+    const documents = hydrateDocumentsWithLinks(db, rows);
+    return res.json({ status: 'success', documents });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to load documents: ${err.message}` });
+  }
+});
+
+router.post('/documents', (req: Request, res: Response) => {
+  uploadDocument.single('file')(req, res, async (uploadErr: any) => {
+    if (uploadErr) {
+      const msg =
+        uploadErr.code === 'LIMIT_FILE_SIZE'
+          ? 'File exceeds the 15 MB upload limit.'
+          : uploadErr.message || 'File upload failed.';
+      return res.status(400).json({ status: 'error', message: msg });
+    }
+
+    const file = (req as any).file as Express.Multer.File | undefined;
+    if (!file) {
+      return res.status(400).json({ status: 'error', message: 'Please select a file to upload.' });
+    }
+
+    const cleanupUploadedFile = () => {
+      try {
+        const resolved = path.resolve(file.path);
+        if (resolved.startsWith(DOCUMENTS_DIR + path.sep) && fs.existsSync(resolved)) {
+          fs.unlinkSync(resolved);
+        }
+      } catch {
+        // ignore cleanup error
+      }
+    };
+
+    try {
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      const canonicalMime = DOCUMENT_MIME_BY_EXT[ext];
+      if (!canonicalMime) {
+        cleanupUploadedFile();
+        return res.status(400).json({ status: 'error', message: 'Unsupported file type.' });
+      }
+
+      const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+      const defaultTitle = path.basename(file.originalname || 'Document', ext).trim() || 'Untitled Document';
+      const title = (rawTitle || defaultTitle).slice(0, 160);
+      const description =
+        typeof req.body?.description === 'string' && req.body.description.trim()
+          ? req.body.description.trim().slice(0, 1000)
+          : null;
+      const category =
+        typeof req.body?.category === 'string' && req.body.category.trim()
+          ? req.body.category.trim().slice(0, 60)
+          : 'General';
+
+      const attachEntityTypeRaw =
+        typeof req.body?.attachEntityType === 'string' ? req.body.attachEntityType.trim().toLowerCase() : '';
+      const attachEntityId =
+        typeof req.body?.attachEntityId === 'string' ? req.body.attachEntityId.trim() : '';
+
+      const isImage = IMAGE_DOCUMENT_EXTS.has(ext) ? 1 : 0;
+      const actor = res.locals.actor as AuthenticatedActor | null;
+      const actorName = actor?.name || 'Admin';
+      const now = new Date().toISOString();
+      const id = `doc_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+
+      const db = await getDb();
+
+      if (attachEntityTypeRaw && attachEntityId) {
+        if (attachEntityTypeRaw !== 'event' && attachEntityTypeRaw !== 'fundraiser') {
+          cleanupUploadedFile();
+          return res.status(400).json({ status: 'error', message: 'Invalid attachment target type.' });
+        }
+        const targetTable = attachEntityTypeRaw === 'event' ? 'calendar_events' : 'fundraisers';
+        const targetRow = queryOne(db, `SELECT id FROM ${targetTable} WHERE id = ?`, [attachEntityId]);
+        if (!targetRow) {
+          cleanupUploadedFile();
+          return res.status(404).json({ status: 'error', message: 'Target event or fundraiser not found.' });
+        }
+      }
+
+      db.run('BEGIN TRANSACTION;');
+      try {
+        db.run(
+          `INSERT INTO documents (
+            id, title, description, category, original_filename, stored_filename,
+            mime_type, file_size, is_image, uploaded_by, uploaded_by_id, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            title,
+            description,
+            category,
+            path.basename(file.originalname || file.filename).slice(0, 240),
+            file.filename,
+            canonicalMime,
+            Number(file.size || 0),
+            isImage,
+            actorName,
+            actor?.id || null,
+            now,
+            now,
+          ]
+        );
+
+        if ((attachEntityTypeRaw === 'event' || attachEntityTypeRaw === 'fundraiser') && attachEntityId) {
+          const attachId = `att_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+          db.run(
+            `INSERT OR IGNORE INTO document_attachments (id, document_id, entity_type, entity_id, attached_by, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [attachId, id, attachEntityTypeRaw, attachEntityId, actorName, now]
+          );
+        }
+
+        addAuditLog(
+          db,
+          'DOCUMENT_UPLOADED',
+          actorName,
+          actor?.id || null,
+          `Uploaded ${isImage ? 'image' : 'document'} "${title}" (${path.basename(file.originalname || file.filename)})`
+        );
+
+        db.run('COMMIT;');
+        persistDb();
+      } catch (innerErr) {
+        db.run('ROLLBACK;');
+        cleanupUploadedFile();
+        throw innerErr;
+      }
+
+      const createdRow = queryOne(db, 'SELECT * FROM documents WHERE id = ?', [id]);
+      const [hydrated] = hydrateDocumentsWithLinks(db, [createdRow]);
+      return res.status(201).json({ status: 'success', document: hydrated });
+    } catch (err: any) {
+      cleanupUploadedFile();
+      return res.status(500).json({ status: 'error', message: `Failed to save document: ${err.message}` });
+    }
+  });
+});
+
+router.put('/documents/:id', async (req: Request, res: Response) => {
+  try {
+    const docId = String(req.params.id || '').trim();
+    if (!docId) {
+      return res.status(400).json({ status: 'error', message: 'Document ID is required.' });
+    }
+
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    if (!title) {
+      return res.status(400).json({ status: 'error', message: 'Document title is required.' });
+    }
+
+    const description =
+      typeof req.body?.description === 'string' && req.body.description.trim()
+        ? req.body.description.trim().slice(0, 1000)
+        : null;
+    const category =
+      typeof req.body?.category === 'string' && req.body.category.trim()
+        ? req.body.category.trim().slice(0, 60)
+        : 'General';
+
+    const db = await getDb();
+    const existing = queryOne(db, 'SELECT * FROM documents WHERE id = ?', [docId]);
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Document not found.' });
+    }
+
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const now = new Date().toISOString();
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(
+        `UPDATE documents SET title = ?, description = ?, category = ?, updated_at = ? WHERE id = ?`,
+        [title.slice(0, 160), description, category, now, docId]
+      );
+      addAuditLog(
+        db,
+        'DOCUMENT_UPDATED',
+        actor?.name || 'Admin',
+        actor?.id || null,
+        `Updated document "${title.slice(0, 160)}" (${category})`
+      );
+      db.run('COMMIT;');
+      persistDb();
+    } catch (innerErr) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+
+    const updatedRow = queryOne(db, 'SELECT * FROM documents WHERE id = ?', [docId]);
+    const [hydrated] = hydrateDocumentsWithLinks(db, [updatedRow]);
+    return res.json({ status: 'success', document: hydrated });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to update document: ${err.message}` });
+  }
+});
+
+router.delete('/documents/:id', async (req: Request, res: Response) => {
+  try {
+    const docId = String(req.params.id || '').trim();
+    if (!docId) {
+      return res.status(400).json({ status: 'error', message: 'Document ID is required.' });
+    }
+
+    const db = await getDb();
+    const existing = queryOne(db, 'SELECT * FROM documents WHERE id = ?', [docId]);
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Document not found.' });
+    }
+
+    const actor = res.locals.actor as AuthenticatedActor | null;
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run('DELETE FROM document_attachments WHERE document_id = ?', [docId]);
+      db.run('DELETE FROM documents WHERE id = ?', [docId]);
+      addAuditLog(
+        db,
+        'DOCUMENT_DELETED',
+        actor?.name || 'Admin',
+        actor?.id || null,
+        `Deleted document "${existing.title}" (${existing.original_filename})`
+      );
+      db.run('COMMIT;');
+      persistDb();
+    } catch (innerErr) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+
+    const storedName = path.basename(String(existing.stored_filename || ''));
+    if (storedName) {
+      const resolvedPath = path.resolve(DOCUMENTS_DIR, storedName);
+      if (resolvedPath.startsWith(DOCUMENTS_DIR + path.sep) && fs.existsSync(resolvedPath)) {
+        try {
+          fs.unlinkSync(resolvedPath);
+        } catch (unlinkErr) {
+          console.error('Failed to remove document file from disk:', unlinkErr);
+        }
+      }
+    }
+
+    return res.json({ status: 'success' });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to delete document: ${err.message}` });
+  }
+});
+
+router.get('/documents/:id/file', async (req: Request, res: Response) => {
+  try {
+    const docId = String(req.params.id || '').trim();
+    if (!docId) {
+      return res.status(400).json({ status: 'error', message: 'Document ID is required.' });
+    }
+
+    const db = await getDb();
+    const doc = queryOne(db, 'SELECT * FROM documents WHERE id = ?', [docId]);
+    if (!doc) {
+      return res.status(404).json({ status: 'error', message: 'Document not found.' });
+    }
+
+    const storedName = path.basename(String(doc.stored_filename || ''));
+    const resolvedPath = path.resolve(DOCUMENTS_DIR, storedName);
+    if (!storedName || !resolvedPath.startsWith(DOCUMENTS_DIR + path.sep)) {
+      return res.status(403).json({ status: 'error', message: 'Invalid file path.' });
+    }
+    if (!fs.existsSync(resolvedPath)) {
+      return res.status(404).json({ status: 'error', message: 'Stored document file is missing.' });
+    }
+
+    const ext = path.extname(storedName).toLowerCase();
+    const contentType = DOCUMENT_MIME_BY_EXT[ext] || 'application/octet-stream';
+    const forceDownload = req.query.download === '1' || req.query.download === 'true';
+    const disposition = !forceDownload && INLINE_PREVIEW_EXTS.has(ext) ? 'inline' : 'attachment';
+    const safeFilename = sanitizeDownloadFilename(String(doc.original_filename || storedName));
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeFilename}"`);
+    return res.sendFile(resolvedPath);
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to serve document: ${err.message}` });
+  }
+});
+
+router.post('/documents/attachments', async (req: Request, res: Response) => {
+  try {
+    const documentId = typeof req.body?.documentId === 'string' ? req.body.documentId.trim() : '';
+    const entityType =
+      req.body?.entityType === 'event' || req.body?.entityType === 'fundraiser'
+        ? (req.body.entityType as 'event' | 'fundraiser')
+        : null;
+    const entityId = typeof req.body?.entityId === 'string' ? req.body.entityId.trim() : '';
+
+    if (!documentId || !entityType || !entityId) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'documentId, entityType (event or fundraiser), and entityId are required.',
+      });
+    }
+
+    const db = await getDb();
+    const doc = queryOne(db, 'SELECT id, title FROM documents WHERE id = ?', [documentId]);
+    if (!doc) {
+      return res.status(404).json({ status: 'error', message: 'Document not found.' });
+    }
+    const targetTable = entityType === 'event' ? 'calendar_events' : 'fundraisers';
+    const entity = queryOne(db, `SELECT id, title FROM ${targetTable} WHERE id = ?`, [entityId]);
+    if (!entity) {
+      return res.status(404).json({ status: 'error', message: 'Target event or fundraiser not found.' });
+    }
+
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const now = new Date().toISOString();
+    const attachId = `att_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(
+        `INSERT OR IGNORE INTO document_attachments (id, document_id, entity_type, entity_id, attached_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [attachId, documentId, entityType, entityId, actor?.name || 'Admin', now]
+      );
+      addAuditLog(
+        db,
+        'DOCUMENT_ATTACHED',
+        actor?.name || 'Admin',
+        actor?.id || null,
+        `Attached "${doc.title}" to ${entityType} "${entity.title}"`
+      );
+      db.run('COMMIT;');
+      persistDb();
+    } catch (innerErr) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+
+    const attachments = queryAttachmentsForSingleEntity(db, entityType, entityId);
+    return res.status(201).json({ status: 'success', attachments });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to attach document: ${err.message}` });
+  }
+});
+
+router.delete('/documents/attachments', async (req: Request, res: Response) => {
+  try {
+    const documentId = String(req.body?.documentId || req.query?.documentId || '').trim();
+    const rawEntityType = String(req.body?.entityType || req.query?.entityType || '').trim();
+    const entityType =
+      rawEntityType === 'event' || rawEntityType === 'fundraiser'
+        ? (rawEntityType as 'event' | 'fundraiser')
+        : null;
+    const entityId = String(req.body?.entityId || req.query?.entityId || '').trim();
+
+    if (!documentId || !entityType || !entityId) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'documentId, entityType (event or fundraiser), and entityId are required.',
+      });
+    }
+
+    const db = await getDb();
+    const actor = res.locals.actor as AuthenticatedActor | null;
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(
+        'DELETE FROM document_attachments WHERE document_id = ? AND entity_type = ? AND entity_id = ?',
+        [documentId, entityType, entityId]
+      );
+      addAuditLog(
+        db,
+        'DOCUMENT_DETACHED',
+        actor?.name || 'Admin',
+        actor?.id || null,
+        `Detached document ${documentId} from ${entityType} ${entityId}`
+      );
+      db.run('COMMIT;');
+      persistDb();
+    } catch (innerErr) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+
+    const attachments = queryAttachmentsForSingleEntity(db, entityType, entityId);
+    return res.json({ status: 'success', attachments });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to detach document: ${err.message}` });
   }
 });
 

@@ -1,11 +1,12 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Eye } from 'lucide-react';
-import { User, Transaction, SiteSettings, Asset, CalendarEvent, Fundraiser } from './types/ledger';
+import { User, Transaction, SiteSettings, Asset, CalendarEvent, Fundraiser, DocumentItem } from './types/ledger';
 import { DEFAULT_LOGO_URL, DEFAULT_LOGO_DATA_URL } from './constants/logo';
 import {
   apiFetchData,
   apiFetchCalendarEvents,
   apiFetchFundraisers,
+  apiFetchDocuments,
   apiLogin,
   apiLogout,
   apiChangePassword,
@@ -46,6 +47,7 @@ import { SettingsView } from './components/SettingsView';
 import { CalendarView } from './components/CalendarView';
 import { VolunteerView } from './components/VolunteerView';
 import { FundraisingView } from './components/FundraisingView';
+import { DocumentsView } from './components/DocumentsView';
 import { AssetManagementView } from './components/AssetManagementView';
 import { MusicLibraryView } from './components/MusicLibraryView';
 import { LoginView } from './components/LoginView';
@@ -114,6 +116,8 @@ export default function App() {
   const [loadingCalendarEvents, setLoadingCalendarEvents] = useState(false);
   const [fundraisers, setFundraisers] = useState<Fundraiser[]>([]);
   const [loadingFundraisers, setLoadingFundraisers] = useState(false);
+  const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [loadingDocuments, setLoadingDocuments] = useState(false);
   const [initialCalendarEventId, setInitialCalendarEventId] = useState<string | null>(null);
   const [initialVolunteerFilter, setInitialVolunteerFilter] = useState<'all' | 'open' | 'mine' | null>(null);
   const [initialScannedAssetTag, setInitialScannedAssetTag] = useState<string | null>(() => {
@@ -267,6 +271,7 @@ export default function App() {
       setIsParentView(nextParentView);
       const keepCurrentSharedView =
         currentView === 'calendar' ||
+        currentView === 'documents' ||
         currentView === 'musicLibrary' ||
         (currentView === 'fundraising' && siteSettings.fundraisingEnabled !== false) ||
         (currentView === 'volunteer' &&
@@ -406,6 +411,18 @@ export default function App() {
     }
   }, []);
 
+  const loadDocuments = useCallback(async () => {
+    setLoadingDocuments(true);
+    try {
+      const docs = await apiFetchDocuments();
+      setDocuments(docs);
+    } catch (err) {
+      console.error('Failed to load documents:', err);
+    } finally {
+      setLoadingDocuments(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadData();
   }, [loadData]);
@@ -441,6 +458,14 @@ export default function App() {
     }
     loadFundraisers();
   }, [activeUser, siteSettings.fundraisingEnabled, loadFundraisers]);
+
+  useEffect(() => {
+    if (!activeUser) {
+      setDocuments([]);
+      return;
+    }
+    loadDocuments();
+  }, [activeUser, loadDocuments]);
 
   const handleOpenCalendarEvent = useCallback(
     (eventId: string) => {
@@ -509,6 +534,7 @@ export default function App() {
       (currentView === 'calendar' && calendarEnabled) ||
       (currentView === 'volunteer' && volunteerSignupsActive) ||
       (currentView === 'fundraising' && fundraisingEnabled) ||
+      currentView === 'documents' ||
       (currentView === 'musicLibrary' && musicLibraryEnabled) ||
       (currentView === 'assets' && canManageAssets(effectiveUser) && assetEnabled) ||
       (currentView === 'settings' && canManageSettings(effectiveUser)) ||
@@ -1531,6 +1557,8 @@ export default function App() {
               onClearInitialEventId={() => setInitialCalendarEventId(null)}
               onEventsChanged={loadCalendarEvents}
               onEventUpdated={handleCalendarEventUpdated}
+              documents={documents}
+              onDocumentsChanged={loadDocuments}
               onShowToast={showToast}
             />
           )}
@@ -1562,7 +1590,23 @@ export default function App() {
               onFundraisersChanged={loadFundraisers}
               onCalendarSyncNeeded={loadCalendarEvents}
               onOpenCalendarEvent={handleOpenCalendarEvent}
+              documents={documents}
+              onDocumentsChanged={loadDocuments}
               onShowToast={showToast}
+            />
+          )}
+
+          {currentView === 'documents' && (
+            <DocumentsView
+              activeUser={effectiveUser}
+              documents={documents}
+              loading={loadingDocuments}
+              calendarEvents={calendarEvents}
+              fundraisers={fundraisers}
+              onRefreshDocuments={loadDocuments}
+              onRefreshEvents={loadCalendarEvents}
+              onRefreshFundraisers={loadFundraisers}
+              onNavigateView={view => navigateTo(view)}
             />
           )}
         </div>

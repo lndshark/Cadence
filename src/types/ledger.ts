@@ -252,6 +252,7 @@ export interface CalendarEvent {
   volunteerInstructions?: string | null;
   volunteerSlots?: VolunteerSlot[];
   volunteerSummary?: VolunteerSummary;
+  attachments?: DocumentItem[];
   createdBy?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
@@ -301,10 +302,37 @@ export interface Fundraiser {
   fundraisingUrl?: string | null;
   fundraisingUrlLabel?: string | null;
   organizerName?: string | null;
+  syncStartToCalendar?: boolean;
+  startCalendarEventId?: string | null;
   syncToCalendar: boolean;
   calendarEventId?: string | null;
   createdBy?: string | null;
   createdAt: string;
   updatedAt: string;
   updates: FundraiserProgressUpdate[];
+  attachments?: DocumentItem[];
+}
+
+export type DocumentEntityType = 'event' | 'fundraiser';
+
+export interface DocumentAttachmentLink {
+  entityType: DocumentEntityType;
+  entityId: string;
+  entityTitle: string;
+}
+
+export interface DocumentItem {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  originalFilename: string;
+  mimeType: string;
+  fileSize: number;
+  isImage: boolean;
+  uploadedBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  fileUrl: string;
+  links?: DocumentAttachmentLink[];
 }
