@@ -400,13 +400,69 @@ function initSchema(db: Database) {
       is_all_day INTEGER NOT NULL DEFAULT 0,
       start_date_str TEXT,
       end_date_str TEXT,
+      volunteer_enabled INTEGER NOT NULL DEFAULT 0,
+      volunteer_instructions TEXT,
       created_by TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
   `);
+  // Migrate existing calendar_events table if volunteer columns are missing
+  try {
+    const calColInfo = db.exec('PRAGMA table_info(calendar_events);');
+    if (calColInfo.length > 0 && calColInfo[0].values.length > 0) {
+      const calCols = calColInfo[0].values.map(v => String(v[1]));
+      if (!calCols.includes('volunteer_enabled')) {
+        db.run('ALTER TABLE calendar_events ADD COLUMN volunteer_enabled INTEGER NOT NULL DEFAULT 0;');
+      }
+      if (!calCols.includes('volunteer_instructions')) {
+        db.run('ALTER TABLE calendar_events ADD COLUMN volunteer_instructions TEXT;');
+      }
+    }
+  } catch (e) {
+    console.warn('calendar_events volunteer column migration warning:', e);
+  }
   db.run(`CREATE INDEX IF NOT EXISTS idx_calendar_events_start_date ON calendar_events(start_date);`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_calendar_events_category ON calendar_events(category);`);
+
+  // 12b. Volunteer Signup Slots & Signups tables (integrated with Calendar Events)
+  db.run(`
+    CREATE TABLE IF NOT EXISTS volunteer_slots (
+      id TEXT PRIMARY KEY,
+      event_id TEXT NOT NULL,
+      role_title TEXT NOT NULL,
+      shift_time TEXT,
+      spots_needed INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      notes TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (event_id) REFERENCES calendar_events(id) ON DELETE CASCADE
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_volunteer_slots_event_id ON volunteer_slots(event_id, sort_order ASC);`);
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS volunteer_signups (
+      id TEXT PRIMARY KEY,
+      event_id TEXT NOT NULL,
+      slot_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      login_id TEXT,
+      actor_key TEXT NOT NULL,
+      login_type TEXT NOT NULL DEFAULT 'primary',
+      volunteer_name TEXT NOT NULL,
+      volunteer_email TEXT,
+      notes TEXT,
+      created_at TEXT NOT NULL,
+      UNIQUE(slot_id, actor_key),
+      FOREIGN KEY (event_id) REFERENCES calendar_events(id) ON DELETE CASCADE,
+      FOREIGN KEY (slot_id) REFERENCES volunteer_slots(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_volunteer_signups_event_id ON volunteer_signups(event_id);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_volunteer_signups_slot_id ON volunteer_signups(slot_id);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_volunteer_signups_actor_key ON volunteer_signups(actor_key);`);
 
   // 13. Individual Account Logins table (additional Parent & Student logins tied to a Family Account)
   db.run(`

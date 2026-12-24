@@ -21,6 +21,16 @@ export interface NativeCalendarEvent {
   startDateStr?: string | null; // YYYY-MM-DD (inclusive)
   endDateStr?: string | null;   // YYYY-MM-DD (inclusive)
   status: string;
+  volunteerEnabled?: boolean;
+  volunteerInstructions?: string | null;
+  volunteerSlots?: any[];
+  volunteerSummary?: {
+    totalSpots: number;
+    filledSpots: number;
+    openSpots: number;
+    isSignedUpByMe: boolean;
+    mySignedUpSlotIds: string[];
+  };
   createdBy?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;

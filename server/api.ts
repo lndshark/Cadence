@@ -2595,8 +2595,9 @@ router.delete('/users/:id', async (req: Request, res: Response) => {
         );
       }
 
-      // Delete non-master transactions, students, notes, individual logins, and user
+      // Delete non-master transactions, students, notes, individual logins, volunteer signups, and user
       db.run('DELETE FROM transactions WHERE user_id = ? AND user_id != "system_master_account"', [id]);
+      db.run('DELETE FROM volunteer_signups WHERE user_id = ?', [id]);
       db.run('DELETE FROM account_logins WHERE user_id = ?', [id]);
       db.run('DELETE FROM students WHERE user_id = ?', [id]);
       db.run('DELETE FROM user_notes WHERE user_id = ?', [id]);
@@ -3046,6 +3047,7 @@ router.delete('/users/:userId/logins/:loginId', async (req: Request, res: Respon
       }
     }
 
+    db.run('DELETE FROM volunteer_signups WHERE login_id = ? AND user_id = ?', [loginId, userId]);
     db.run('DELETE FROM account_logins WHERE id = ? AND user_id = ?', [loginId, userId]);
 
     addAuditLog(
@@ -4613,10 +4615,134 @@ function mapCalendarEventRow(row: any): NativeCalendarEvent {
     startDateStr: row.start_date_str || null,
     endDateStr: row.end_date_str || null,
     status: 'CONFIRMED',
+    volunteerEnabled: Boolean(row.volunteer_enabled),
+    volunteerInstructions: row.volunteer_instructions || null,
+    volunteerSlots: [] as any[],
+    volunteerSummary: {
+      totalSpots: 0,
+      filledSpots: 0,
+      openSpots: 0,
+      isSignedUpByMe: false,
+      mySignedUpSlotIds: [] as string[],
+    },
     createdBy: row.created_by || null,
     createdAt: row.created_at || null,
     updatedAt: row.updated_at || null,
   };
+}
+
+function getActorVolunteerKey(actor: AuthenticatedActor | null): string | null {
+  if (!actor) return null;
+  return actor.loginId ? `login:${actor.loginId}` : `user:${actor.id}`;
+}
+
+function hydrateCalendarEventsWithVolunteers(
+  db: any,
+  eventRows: any[],
+  actor: AuthenticatedActor | null
+) {
+  const mapped = eventRows.map(mapCalendarEventRow);
+  if (mapped.length === 0) return mapped;
+
+  const isAdminActor = Boolean(actor && actor.adminRoles.length > 0);
+  const currentActorKey = getActorVolunteerKey(actor);
+
+  const eventIds = new Set(mapped.map(e => e.id));
+  const slotRows =
+    mapped.length === 1
+      ? queryAll(
+          db,
+          'SELECT * FROM volunteer_slots WHERE event_id = ? ORDER BY sort_order ASC, created_at ASC',
+          [mapped[0].id]
+        )
+      : queryAll(
+          db,
+          'SELECT * FROM volunteer_slots ORDER BY event_id ASC, sort_order ASC, created_at ASC'
+        );
+
+  const signupRows =
+    mapped.length === 1
+      ? queryAll(
+          db,
+          'SELECT * FROM volunteer_signups WHERE event_id = ? ORDER BY created_at ASC',
+          [mapped[0].id]
+        )
+      : queryAll(db, 'SELECT * FROM volunteer_signups ORDER BY created_at ASC');
+
+  const signupsBySlot: Record<string, any[]> = {};
+  for (const s of signupRows) {
+    const eid = String(s.event_id);
+    if (!eventIds.has(eid)) continue;
+    const sid = String(s.slot_id);
+    if (!signupsBySlot[sid]) signupsBySlot[sid] = [];
+    signupsBySlot[sid].push(s);
+  }
+
+  const slotsByEvent: Record<string, any[]> = {};
+  for (const slot of slotRows) {
+    const eid = String(slot.event_id);
+    if (!eventIds.has(eid)) continue;
+    const sid = String(slot.id);
+    const rawSignups = signupsBySlot[sid] || [];
+    const spotsNeeded = Math.max(1, Number(slot.spots_needed) || 1);
+    const filledCount = rawSignups.length;
+    const mySignup = currentActorKey
+      ? rawSignups.find(r => String(r.actor_key) === currentActorKey) || null
+      : null;
+
+    // Privacy boundary: unauthenticated callers get counts only; authenticated standard users get names + own status; admins get full contact details
+    const visibleVolunteers = actor
+      ? rawSignups.map(r => {
+          const isCurrentUser = Boolean(currentActorKey && String(r.actor_key) === currentActorKey);
+          return {
+            id: String(r.id),
+            slotId: sid,
+            eventId: eid,
+            userId: isAdminActor || isCurrentUser ? String(r.user_id) : undefined,
+            loginId: isAdminActor || isCurrentUser ? (r.login_id ? String(r.login_id) : null) : undefined,
+            loginType: isAdminActor || isCurrentUser ? String(r.login_type || 'primary') : undefined,
+            volunteerName: String(r.volunteer_name || 'Volunteer'),
+            volunteerEmail: isAdminActor || isCurrentUser ? (r.volunteer_email || null) : null,
+            notes: isAdminActor || isCurrentUser ? (r.notes || null) : null,
+            createdAt: String(r.created_at),
+            isCurrentUser,
+          };
+        })
+      : [];
+
+    if (!slotsByEvent[eid]) slotsByEvent[eid] = [];
+    slotsByEvent[eid].push({
+      id: sid,
+      eventId: eid,
+      roleTitle: String(slot.role_title || 'General Volunteer'),
+      shiftTime: slot.shift_time || null,
+      spotsNeeded,
+      filledCount,
+      spotsRemaining: Math.max(0, spotsNeeded - filledCount),
+      isSignedUpByMe: Boolean(mySignup),
+      mySignupId: mySignup ? String(mySignup.id) : null,
+      notes: slot.notes || null,
+      volunteers: visibleVolunteers,
+    });
+  }
+
+  for (const ev of mapped) {
+    const slots = ev.volunteerEnabled ? (slotsByEvent[ev.id] || []) : [];
+    const totalSpots = slots.reduce((sum, s) => sum + s.spotsNeeded, 0);
+    const filledSpots = slots.reduce((sum, s) => sum + s.filledCount, 0);
+    const openSpots = slots.reduce((sum, s) => sum + s.spotsRemaining, 0);
+    const mySignedUpSlotIds = slots.filter(s => s.isSignedUpByMe).map(s => s.id);
+    ev.volunteerSlots = slots;
+    ev.volunteerSummary = {
+      totalSpots,
+      filledSpots,
+      openSpots,
+      isSignedUpByMe: mySignedUpSlotIds.length > 0,
+      mySignedUpSlotIds,
+    };
+  }
+
+  return mapped;
 }
 
 function getCalendarConfig(db: any): { enabled: boolean; calendarName: string } {
@@ -4626,6 +4752,14 @@ function getCalendarConfig(db: any): { enabled: boolean; calendarName: string } 
   const enabled = map['calendarEnabled'] === undefined ? true : map['calendarEnabled'] === '1';
   const calendarName = (map['calendarName'] || '').trim() || (map['title'] ? `${map['title'].trim()} Calendar` : 'Organization Calendar');
   return { enabled, calendarName };
+}
+
+interface NormalizedVolunteerSlotInput {
+  id: string | null;
+  roleTitle: string;
+  shiftTime: string | null;
+  spotsNeeded: number;
+  notes: string | null;
 }
 
 function validateAndNormalizeCalendarPayload(body: any): {
@@ -4644,6 +4778,9 @@ function validateAndNormalizeCalendarPayload(body: any): {
     isAllDay: boolean;
     startDateStr: string | null;
     endDateStr: string | null;
+    volunteerEnabled: boolean;
+    volunteerInstructions: string | null;
+    volunteerSlots: NormalizedVolunteerSlotInput[];
   };
 } | { ok: false; message: string } {
   const title = typeof body?.title === 'string' ? body.title.trim() : '';
@@ -4732,6 +4869,58 @@ function validateAndNormalizeCalendarPayload(body: any): {
     endDate = parsedEnd.toISOString();
   }
 
+  const volunteerEnabled = Boolean(body?.volunteerEnabled);
+  const volunteerInstructions =
+    typeof body?.volunteerInstructions === 'string' && body.volunteerInstructions.trim()
+      ? body.volunteerInstructions.trim().slice(0, 1000)
+      : null;
+
+  const volunteerSlots: NormalizedVolunteerSlotInput[] = [];
+  if (volunteerEnabled) {
+    const rawSlots = Array.isArray(body?.volunteerSlots) ? body.volunteerSlots : [];
+    if (rawSlots.length > 30) {
+      return { ok: false, message: 'A maximum of 30 volunteer roles/shifts per event is allowed.' };
+    }
+    for (const raw of rawSlots) {
+      const roleTitle = typeof raw?.roleTitle === 'string' ? raw.roleTitle.trim().slice(0, 120) : '';
+      if (!roleTitle) {
+        return { ok: false, message: 'Each volunteer role must have a title.' };
+      }
+      const spotsNum = Number(raw?.spotsNeeded);
+      if (!Number.isInteger(spotsNum) || spotsNum < 1 || spotsNum > 500) {
+        return { ok: false, message: `Volunteer spots for "${roleTitle}" must be a whole number between 1 and 500.` };
+      }
+      const shiftTime =
+        typeof raw?.shiftTime === 'string' && raw.shiftTime.trim()
+          ? raw.shiftTime.trim().slice(0, 100)
+          : null;
+      const notes =
+        typeof raw?.notes === 'string' && raw.notes.trim()
+          ? raw.notes.trim().slice(0, 300)
+          : null;
+      const existingId =
+        typeof raw?.id === 'string' && raw.id.trim().startsWith('vslot_')
+          ? raw.id.trim()
+          : null;
+      volunteerSlots.push({
+        id: existingId,
+        roleTitle,
+        shiftTime,
+        spotsNeeded: spotsNum,
+        notes,
+      });
+    }
+    if (volunteerSlots.length === 0) {
+      volunteerSlots.push({
+        id: null,
+        roleTitle: 'General Volunteer',
+        shiftTime: null,
+        spotsNeeded: 4,
+        notes: null,
+      });
+    }
+  }
+
   return {
     ok: true,
     data: {
@@ -4748,14 +4937,64 @@ function validateAndNormalizeCalendarPayload(body: any): {
       isAllDay,
       startDateStr,
       endDateStr,
+      volunteerEnabled,
+      volunteerInstructions,
+      volunteerSlots,
     },
   };
+}
+
+function syncEventVolunteerSlots(
+  db: any,
+  eventId: string,
+  volunteerEnabled: boolean,
+  slots: NormalizedVolunteerSlotInput[],
+  now: string
+) {
+  if (!volunteerEnabled) {
+    db.run('DELETE FROM volunteer_signups WHERE event_id = ?', [eventId]);
+    db.run('DELETE FROM volunteer_slots WHERE event_id = ?', [eventId]);
+    return;
+  }
+
+  const existingSlotRows = queryAll(db, 'SELECT id FROM volunteer_slots WHERE event_id = ?', [eventId]);
+  const existingIds = new Set(existingSlotRows.map(r => String(r.id)));
+  const retainedIds = new Set<string>();
+
+  slots.forEach((slot, idx) => {
+    if (slot.id && existingIds.has(slot.id)) {
+      retainedIds.add(slot.id);
+      db.run(
+        `UPDATE volunteer_slots
+         SET role_title = ?, shift_time = ?, spots_needed = ?, sort_order = ?, notes = ?
+         WHERE id = ? AND event_id = ?`,
+        [slot.roleTitle, slot.shiftTime, slot.spotsNeeded, idx, slot.notes, slot.id, eventId]
+      );
+    } else {
+      const newSlotId = `vslot_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      retainedIds.add(newSlotId);
+      db.run(
+        `INSERT INTO volunteer_slots (id, event_id, role_title, shift_time, spots_needed, sort_order, notes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [newSlotId, eventId, slot.roleTitle, slot.shiftTime, slot.spotsNeeded, idx, slot.notes, now]
+      );
+    }
+  });
+
+  // Remove deleted slots and their signups
+  for (const oldId of existingIds) {
+    if (!retainedIds.has(oldId)) {
+      db.run('DELETE FROM volunteer_signups WHERE slot_id = ? AND event_id = ?', [oldId, eventId]);
+      db.run('DELETE FROM volunteer_slots WHERE id = ? AND event_id = ?', [oldId, eventId]);
+    }
+  }
 }
 
 router.get('/calendar/events', async (_req: Request, res: Response) => {
   try {
     const db = await getDb();
     const { enabled, calendarName } = getCalendarConfig(db);
+    const actor = res.locals.actor as AuthenticatedActor | null;
 
     if (!enabled) {
       return res.json({
@@ -4768,7 +5007,7 @@ router.get('/calendar/events', async (_req: Request, res: Response) => {
     }
 
     const rows = queryAll(db, 'SELECT * FROM calendar_events ORDER BY start_date ASC, title ASC');
-    const events = rows.map(mapCalendarEventRow);
+    const events = hydrateCalendarEventsWithVolunteers(db, rows, actor);
 
     return res.json({
       status: 'success',
@@ -4798,46 +5037,62 @@ router.post('/calendar/events', async (req: Request, res: Response) => {
     const id = `evt_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const d = validated.data;
 
-    db.run(
-      `INSERT INTO calendar_events (
-        id, title, description, category, location, location_address,
-        latitude, longitude, place_id, start_date, end_date, is_all_day,
-        start_date_str, end_date_str, created_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        id,
-        d.title,
-        d.description,
-        d.category,
-        d.location,
-        d.locationAddress,
-        d.latitude,
-        d.longitude,
-        d.placeId,
-        d.startDate,
-        d.endDate,
-        d.isAllDay ? 1 : 0,
-        d.startDateStr,
-        d.endDateStr,
-        actor?.name || 'Admin',
-        now,
-        now,
-      ]
-    );
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(
+        `INSERT INTO calendar_events (
+          id, title, description, category, location, location_address,
+          latitude, longitude, place_id, start_date, end_date, is_all_day,
+          start_date_str, end_date_str, volunteer_enabled, volunteer_instructions,
+          created_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          d.title,
+          d.description,
+          d.category,
+          d.location,
+          d.locationAddress,
+          d.latitude,
+          d.longitude,
+          d.placeId,
+          d.startDate,
+          d.endDate,
+          d.isAllDay ? 1 : 0,
+          d.startDateStr,
+          d.endDateStr,
+          d.volunteerEnabled ? 1 : 0,
+          d.volunteerInstructions,
+          actor?.name || 'Admin',
+          now,
+          now,
+        ]
+      );
 
-    addAuditLog(
-      db,
-      'CALENDAR_EVENT_CREATED',
-      actor?.name || 'Admin',
-      actor?.id || null,
-      `Created calendar event "${d.title}" (${d.category}) starting ${d.isAllDay ? d.startDateStr : d.startDate}`
-    );
-    persistDb();
+      syncEventVolunteerSlots(db, id, d.volunteerEnabled, d.volunteerSlots, now);
+
+      const volSuffix = d.volunteerEnabled
+        ? ` [Volunteer signup enabled: ${d.volunteerSlots.length} role(s)]`
+        : '';
+      addAuditLog(
+        db,
+        'CALENDAR_EVENT_CREATED',
+        actor?.name || 'Admin',
+        actor?.id || null,
+        `Created calendar event "${d.title}" (${d.category}) starting ${d.isAllDay ? d.startDateStr : d.startDate}${volSuffix}`
+      );
+      db.run('COMMIT;');
+      persistDb();
+    } catch (innerErr) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
 
     const createdRow = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [id]);
+    const [hydrated] = hydrateCalendarEventsWithVolunteers(db, [createdRow], actor);
     return res.status(201).json({
       status: 'success',
-      event: mapCalendarEventRow(createdRow),
+      event: hydrated,
     });
   } catch (err: any) {
     return res.status(500).json({
@@ -4869,44 +5124,57 @@ router.put('/calendar/events/:id', async (req: Request, res: Response) => {
     const now = new Date().toISOString();
     const d = validated.data;
 
-    db.run(
-      `UPDATE calendar_events SET
-        title = ?, description = ?, category = ?, location = ?, location_address = ?,
-        latitude = ?, longitude = ?, place_id = ?, start_date = ?, end_date = ?,
-        is_all_day = ?, start_date_str = ?, end_date_str = ?, updated_at = ?
-      WHERE id = ?`,
-      [
-        d.title,
-        d.description,
-        d.category,
-        d.location,
-        d.locationAddress,
-        d.latitude,
-        d.longitude,
-        d.placeId,
-        d.startDate,
-        d.endDate,
-        d.isAllDay ? 1 : 0,
-        d.startDateStr,
-        d.endDateStr,
-        now,
-        eventId,
-      ]
-    );
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(
+        `UPDATE calendar_events SET
+          title = ?, description = ?, category = ?, location = ?, location_address = ?,
+          latitude = ?, longitude = ?, place_id = ?, start_date = ?, end_date = ?,
+          is_all_day = ?, start_date_str = ?, end_date_str = ?,
+          volunteer_enabled = ?, volunteer_instructions = ?, updated_at = ?
+        WHERE id = ?`,
+        [
+          d.title,
+          d.description,
+          d.category,
+          d.location,
+          d.locationAddress,
+          d.latitude,
+          d.longitude,
+          d.placeId,
+          d.startDate,
+          d.endDate,
+          d.isAllDay ? 1 : 0,
+          d.startDateStr,
+          d.endDateStr,
+          d.volunteerEnabled ? 1 : 0,
+          d.volunteerInstructions,
+          now,
+          eventId,
+        ]
+      );
 
-    addAuditLog(
-      db,
-      'CALENDAR_EVENT_UPDATED',
-      actor?.name || 'Admin',
-      actor?.id || null,
-      `Updated calendar event "${d.title}" (${d.category})`
-    );
-    persistDb();
+      syncEventVolunteerSlots(db, eventId, d.volunteerEnabled, d.volunteerSlots, now);
+
+      addAuditLog(
+        db,
+        'CALENDAR_EVENT_UPDATED',
+        actor?.name || 'Admin',
+        actor?.id || null,
+        `Updated calendar event "${d.title}" (${d.category})`
+      );
+      db.run('COMMIT;');
+      persistDb();
+    } catch (innerErr) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
 
     const updatedRow = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [eventId]);
+    const [hydrated] = hydrateCalendarEventsWithVolunteers(db, [updatedRow], actor);
     return res.json({
       status: 'success',
-      event: mapCalendarEventRow(updatedRow),
+      event: hydrated,
     });
   } catch (err: any) {
     return res.status(500).json({
@@ -4930,22 +5198,264 @@ router.delete('/calendar/events/:id', async (req: Request, res: Response) => {
     }
 
     const actor = res.locals.actor as AuthenticatedActor | null;
-    db.run('DELETE FROM calendar_events WHERE id = ?', [eventId]);
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run('DELETE FROM volunteer_signups WHERE event_id = ?', [eventId]);
+      db.run('DELETE FROM volunteer_slots WHERE event_id = ?', [eventId]);
+      db.run('DELETE FROM calendar_events WHERE id = ?', [eventId]);
 
-    addAuditLog(
-      db,
-      'CALENDAR_EVENT_DELETED',
-      actor?.name || 'Admin',
-      actor?.id || null,
-      `Deleted calendar event "${existing.title}"`
-    );
-    persistDb();
+      addAuditLog(
+        db,
+        'CALENDAR_EVENT_DELETED',
+        actor?.name || 'Admin',
+        actor?.id || null,
+        `Deleted calendar event "${existing.title}"`
+      );
+      db.run('COMMIT;');
+      persistDb();
+    } catch (innerErr) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
 
     return res.json({ status: 'success' });
   } catch (err: any) {
     return res.status(500).json({
       status: 'error',
       message: `Failed to delete calendar event: ${err.message}`,
+    });
+  }
+});
+
+// One-click Volunteer Signup (any authenticated user)
+router.post('/calendar/events/:eventId/volunteer/signup', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor) {
+      return res.status(401).json({ status: 'error', message: 'Please sign in to volunteer.' });
+    }
+
+    const eventId = String(req.params.eventId || '').trim();
+    const slotId = typeof req.body?.slotId === 'string' ? req.body.slotId.trim() : '';
+    const notes =
+      typeof req.body?.notes === 'string' && req.body.notes.trim()
+        ? req.body.notes.trim().slice(0, 300)
+        : null;
+
+    if (!eventId || !slotId) {
+      return res.status(400).json({ status: 'error', message: 'Event ID and volunteer role slot are required.' });
+    }
+
+    const db = await getDb();
+    const { enabled } = getCalendarConfig(db);
+    if (!enabled) {
+      return res.status(404).json({ status: 'error', message: 'Calendar feature is currently disabled.' });
+    }
+
+    const eventRow = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [eventId]);
+    if (!eventRow) {
+      return res.status(404).json({ status: 'error', message: 'Calendar event not found.' });
+    }
+    if (!eventRow.volunteer_enabled) {
+      return res.status(400).json({ status: 'error', message: 'Volunteer signup is not enabled for this event.' });
+    }
+
+    const slotRow = queryOne(
+      db,
+      'SELECT * FROM volunteer_slots WHERE id = ? AND event_id = ?',
+      [slotId, eventId]
+    );
+    if (!slotRow) {
+      return res.status(404).json({ status: 'error', message: 'Volunteer role slot not found.' });
+    }
+
+    const actorKey = getActorVolunteerKey(actor)!;
+    const existingSignup = queryOne(
+      db,
+      'SELECT id FROM volunteer_signups WHERE slot_id = ? AND actor_key = ?',
+      [slotId, actorKey]
+    );
+    if (existingSignup) {
+      const [hydrated] = hydrateCalendarEventsWithVolunteers(db, [eventRow], actor);
+      return res.json({ status: 'success', alreadySignedUp: true, event: hydrated });
+    }
+
+    const countRow = queryOne(
+      db,
+      'SELECT COUNT(*) as cnt FROM volunteer_signups WHERE slot_id = ?',
+      [slotId]
+    );
+    const filledCount = Number(countRow?.cnt || 0);
+    const spotsNeeded = Math.max(1, Number(slotRow.spots_needed) || 1);
+    if (filledCount >= spotsNeeded) {
+      return res.status(409).json({
+        status: 'error',
+        message: `All spots for "${slotRow.role_title}" are currently filled.`,
+      });
+    }
+
+    const signupId = `vsup_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const now = new Date().toISOString();
+
+    db.run(
+      `INSERT INTO volunteer_signups (
+        id, event_id, slot_id, user_id, login_id, actor_key, login_type,
+        volunteer_name, volunteer_email, notes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        signupId,
+        eventId,
+        slotId,
+        actor.id,
+        actor.loginId || null,
+        actorKey,
+        actor.loginType || 'primary',
+        actor.name || 'Volunteer',
+        actor.email || null,
+        notes,
+        now,
+      ]
+    );
+
+    addAuditLog(
+      db,
+      'VOLUNTEER_SIGNUP',
+      actor.name || 'User',
+      actor.id,
+      `Signed up for "${slotRow.role_title}" on event "${eventRow.title}"`
+    );
+    persistDb();
+
+    const [hydrated] = hydrateCalendarEventsWithVolunteers(db, [eventRow], actor);
+    return res.status(201).json({
+      status: 'success',
+      signupId,
+      event: hydrated,
+    });
+  } catch (err: any) {
+    console.error('Volunteer signup error:', err);
+    return res.status(500).json({
+      status: 'error',
+      message: 'Failed to sign up as volunteer. Please try again.',
+    });
+  }
+});
+
+// One-click Volunteer Un-signup (self-service for authenticated user)
+router.delete('/calendar/events/:eventId/volunteer/signup', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor) {
+      return res.status(401).json({ status: 'error', message: 'Authentication required.' });
+    }
+
+    const eventId = String(req.params.eventId || '').trim();
+    const slotId =
+      typeof req.query.slotId === 'string' && req.query.slotId.trim()
+        ? req.query.slotId.trim()
+        : typeof req.body?.slotId === 'string'
+        ? req.body.slotId.trim()
+        : '';
+
+    if (!eventId || !slotId) {
+      return res.status(400).json({ status: 'error', message: 'Event ID and volunteer role slot are required.' });
+    }
+
+    const db = await getDb();
+    const eventRow = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [eventId]);
+    if (!eventRow) {
+      return res.status(404).json({ status: 'error', message: 'Calendar event not found.' });
+    }
+
+    const actorKey = getActorVolunteerKey(actor)!;
+    const existing = queryOne(
+      db,
+      'SELECT s.id, sl.role_title FROM volunteer_signups s LEFT JOIN volunteer_slots sl ON sl.id = s.slot_id WHERE s.event_id = ? AND s.slot_id = ? AND s.actor_key = ?',
+      [eventId, slotId, actorKey]
+    );
+    if (!existing) {
+      const [hydrated] = hydrateCalendarEventsWithVolunteers(db, [eventRow], actor);
+      return res.json({ status: 'success', event: hydrated });
+    }
+
+    db.run(
+      'DELETE FROM volunteer_signups WHERE id = ? AND event_id = ? AND actor_key = ?',
+      [existing.id, eventId, actorKey]
+    );
+
+    addAuditLog(
+      db,
+      'VOLUNTEER_UNSIGNUP',
+      actor.name || 'User',
+      actor.id,
+      `Cancelled volunteer signup for "${existing.role_title || 'Volunteer'}" on event "${eventRow.title}"`
+    );
+    persistDb();
+
+    const [hydrated] = hydrateCalendarEventsWithVolunteers(db, [eventRow], actor);
+    return res.json({
+      status: 'success',
+      event: hydrated,
+    });
+  } catch (err: any) {
+    console.error('Volunteer unsignup error:', err);
+    return res.status(500).json({
+      status: 'error',
+      message: 'Failed to cancel volunteer signup. Please try again.',
+    });
+  }
+});
+
+// Admin-only route to remove any volunteer from a shift
+router.delete('/calendar/events/:eventId/volunteer/signups/:signupId', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actorHasAnyRole(actor, ['full', 'financial', 'asset'])) {
+      return res.status(403).json({ status: 'error', message: 'Administrator permissions are required.' });
+    }
+
+    const eventId = String(req.params.eventId || '').trim();
+    const signupId = String(req.params.signupId || '').trim();
+    if (!eventId || !signupId) {
+      return res.status(400).json({ status: 'error', message: 'Event ID and signup ID are required.' });
+    }
+
+    const db = await getDb();
+    const eventRow = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [eventId]);
+    if (!eventRow) {
+      return res.status(404).json({ status: 'error', message: 'Calendar event not found.' });
+    }
+
+    const existing = queryOne(
+      db,
+      'SELECT s.*, sl.role_title FROM volunteer_signups s LEFT JOIN volunteer_slots sl ON sl.id = s.slot_id WHERE s.id = ? AND s.event_id = ?',
+      [signupId, eventId]
+    );
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Volunteer signup not found.' });
+    }
+
+    db.run('DELETE FROM volunteer_signups WHERE id = ? AND event_id = ?', [signupId, eventId]);
+
+    addAuditLog(
+      db,
+      'VOLUNTEER_SIGNUP_REMOVED',
+      actor?.name || 'Admin',
+      actor?.id || null,
+      `Removed volunteer ${existing.volunteer_name} from "${existing.role_title || 'Volunteer'}" on event "${eventRow.title}"`
+    );
+    persistDb();
+
+    const [hydrated] = hydrateCalendarEventsWithVolunteers(db, [eventRow], actor);
+    return res.json({
+      status: 'success',
+      event: hydrated,
+    });
+  } catch (err: any) {
+    console.error('Admin remove volunteer error:', err);
+    return res.status(500).json({
+      status: 'error',
+      message: 'Failed to remove volunteer. Please try again.',
     });
   }
 });

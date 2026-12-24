@@ -19,12 +19,19 @@ import {
   Rss,
   Tag,
   AlignLeft,
+  Users,
+  UserCheck,
+  UserPlus,
+  UserMinus,
 } from 'lucide-react';
-import { CalendarEvent, SiteSettings, User } from '../types/ledger';
+import { CalendarEvent, SiteSettings, User, VolunteerSlot, VolunteerSlotInput } from '../types/ledger';
 import {
   apiCreateCalendarEvent,
   apiUpdateCalendarEvent,
   apiDeleteCalendarEvent,
+  apiVolunteerSignup,
+  apiVolunteerUnsignup,
+  apiAdminRemoveVolunteerSignup,
   getCalendarFeedUrl,
   getCalendarExportUrl,
   getSingleEventIcsUrl,
@@ -51,6 +58,7 @@ interface CalendarViewProps {
   initialEventId?: string | null;
   onClearInitialEventId?: () => void;
   onEventsChanged: () => Promise<void>;
+  onEventUpdated?: (updatedEvent: CalendarEvent) => void;
   onShowToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -80,6 +88,16 @@ function toTimeInputValue(d: Date): string {
   return `${h}:${m}`;
 }
 
+interface VolunteerSlotFormRow {
+  localKey: string;
+  id?: string | null;
+  roleTitle: string;
+  shiftTime: string;
+  spotsNeeded: number;
+  notes: string;
+  existingSignupCount?: number;
+}
+
 interface EventFormState {
   title: string;
   category: string;
@@ -91,10 +109,46 @@ interface EventFormState {
   location: string;
   locationAddress: string;
   description: string;
+  volunteerEnabled: boolean;
+  volunteerInstructions: string;
+  volunteerSlots: VolunteerSlotFormRow[];
+}
+
+function makeDefaultVolunteerSlot(roleTitle = 'General Volunteer', spotsNeeded = 4): VolunteerSlotFormRow {
+  return {
+    localKey: `new_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    id: null,
+    roleTitle,
+    shiftTime: '',
+    spotsNeeded,
+    notes: '',
+    existingSignupCount: 0,
+  };
 }
 
 function buildInitialFormState(editingEvent?: CalendarEvent | null, presetDateStr?: string): EventFormState {
   if (editingEvent) {
+    const mappedSlots: VolunteerSlotFormRow[] = (editingEvent.volunteerSlots || []).map((slot, idx) => ({
+      localKey: slot.id || `slot_${idx}`,
+      id: slot.id,
+      roleTitle: slot.roleTitle || 'General Volunteer',
+      shiftTime: slot.shiftTime || '',
+      spotsNeeded: slot.spotsNeeded || 1,
+      notes: slot.notes || '',
+      existingSignupCount: slot.filledCount || 0,
+    }));
+
+    const volunteerFields = {
+      volunteerEnabled: Boolean(editingEvent.volunteerEnabled),
+      volunteerInstructions: editingEvent.volunteerInstructions || '',
+      volunteerSlots:
+        mappedSlots.length > 0
+          ? mappedSlots
+          : editingEvent.volunteerEnabled
+          ? [makeDefaultVolunteerSlot()]
+          : [],
+    };
+
     if (editingEvent.isAllDay) {
       const startKey = editingEvent.startDateStr || editingEvent.start.slice(0, 10);
       const endKey = editingEvent.endDateStr || startKey;
@@ -109,6 +163,7 @@ function buildInitialFormState(editingEvent?: CalendarEvent | null, presetDateSt
         location: editingEvent.location || '',
         locationAddress: editingEvent.locationAddress || '',
         description: editingEvent.description || '',
+        ...volunteerFields,
       };
     }
     const startD = new Date(editingEvent.start);
@@ -124,6 +179,7 @@ function buildInitialFormState(editingEvent?: CalendarEvent | null, presetDateSt
       location: editingEvent.location || '',
       locationAddress: editingEvent.locationAddress || '',
       description: editingEvent.description || '',
+      ...volunteerFields,
     };
   }
 
@@ -139,6 +195,9 @@ function buildInitialFormState(editingEvent?: CalendarEvent | null, presetDateSt
     location: '',
     locationAddress: '',
     description: '',
+    volunteerEnabled: false,
+    volunteerInstructions: '',
+    volunteerSlots: [],
   };
 }
 
@@ -150,6 +209,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   initialEventId,
   onClearInitialEventId,
   onEventsChanged,
+  onEventUpdated,
   onShowToast,
 }) => {
   const canManageEvents = hasAnyAdminRole(activeUser);
@@ -162,11 +222,17 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [currentDate, setCurrentDate] = useState<Date>(() => new Date());
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [volunteerFilter, setVolunteerFilter] = useState<'all' | 'open' | 'mine'>('all');
 
   // Modals
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingEvent, setDeletingEvent] = useState(false);
+
+  // Volunteer actions state
+  const [volunteerBusySlotId, setVolunteerBusySlotId] = useState<string | null>(null);
+  const [removingSignupId, setRemovingSignupId] = useState<string | null>(null);
+  const [copiedVolEmails, setCopiedVolEmails] = useState(false);
 
   const [selectedDayModal, setSelectedDayModal] = useState<{
     date: Date;
@@ -241,16 +307,44 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       if (selectedCategory !== 'All' && cat.toLowerCase() !== selectedCategory.toLowerCase()) {
         return false;
       }
+      if (volunteerFilter === 'open') {
+        if (!ev.volunteerEnabled || !ev.volunteerSummary || ev.volunteerSummary.openSpots <= 0) {
+          return false;
+        }
+      } else if (volunteerFilter === 'mine') {
+        if (!ev.volunteerEnabled || !ev.volunteerSummary?.isSignedUpByMe) {
+          return false;
+        }
+      }
       if (!q) return true;
+      const roleMatch = (ev.volunteerSlots || []).some(
+        slot =>
+          slot.roleTitle.toLowerCase().includes(q) ||
+          (slot.shiftTime || '').toLowerCase().includes(q)
+      );
       return (
         ev.title.toLowerCase().includes(q) ||
         (ev.description || '').toLowerCase().includes(q) ||
         (ev.location || '').toLowerCase().includes(q) ||
         (ev.locationAddress || '').toLowerCase().includes(q) ||
-        cat.toLowerCase().includes(q)
+        cat.toLowerCase().includes(q) ||
+        roleMatch
       );
     });
-  }, [events, searchQuery, selectedCategory]);
+  }, [events, searchQuery, selectedCategory, volunteerFilter]);
+
+  const volunteerStats = useMemo(() => {
+    const nowMs = Date.now();
+    let openEvents = 0;
+    let myEvents = 0;
+    for (const ev of events) {
+      if (!ev.volunteerEnabled || !ev.volunteerSummary) continue;
+      const isUpcoming = getEventLocalBounds(ev).endMs >= nowMs;
+      if (ev.volunteerSummary.isSignedUpByMe && isUpcoming) myEvents++;
+      if (ev.volunteerSummary.openSpots > 0 && isUpcoming) openEvents++;
+    }
+    return { openEvents, myEvents };
+  }, [events]);
 
   // Month Grid Days (42 cells: 6 weeks)
   const monthDays = useMemo(() => {
@@ -423,6 +517,25 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         endIso = en.toISOString();
       }
 
+      const normalizedVolunteerSlots: VolunteerSlotInput[] = formState.volunteerEnabled
+        ? formState.volunteerSlots
+            .filter(s => s.roleTitle.trim().length > 0)
+            .map((s, idx) => ({
+              id: s.id || null,
+              roleTitle: s.roleTitle.trim(),
+              shiftTime: s.shiftTime.trim() || null,
+              spotsNeeded: Math.max(1, Math.min(200, Math.round(Number(s.spotsNeeded) || 1))),
+              notes: s.notes.trim() || null,
+              sortOrder: idx,
+            }))
+        : [];
+
+      if (formState.volunteerEnabled && normalizedVolunteerSlots.length === 0) {
+        onShowToast('Add at least one volunteer role with a title, or disable volunteer signup.', 'error');
+        setSavingEvent(false);
+        return;
+      }
+
       const payload = {
         title: formState.title.trim(),
         category: formState.category.trim() || 'General',
@@ -437,6 +550,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         end: endIso,
         startDateStr,
         endDateStr,
+        volunteerEnabled: formState.volunteerEnabled,
+        volunteerInstructions: formState.volunteerEnabled
+          ? formState.volunteerInstructions.trim() || null
+          : null,
+        volunteerSlots: normalizedVolunteerSlots,
       };
 
       if (editingEvent) {
@@ -454,6 +572,79 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       onShowToast(err.message || 'Failed to save event.', 'error');
     } finally {
       setSavingEvent(false);
+    }
+  };
+
+  const handleToggleVolunteerSignup = async (ev: CalendarEvent, slot: VolunteerSlot) => {
+    if (volunteerBusySlotId) return;
+    setVolunteerBusySlotId(slot.id);
+    try {
+      const updated = slot.isSignedUpByMe
+        ? await apiVolunteerUnsignup(ev.id, slot.id)
+        : await apiVolunteerSignup(ev.id, slot.id);
+      if (onEventUpdated) {
+        onEventUpdated(updated);
+      } else {
+        await onEventsChanged();
+      }
+      setSelectedEvent(prev => (prev && prev.id === updated.id ? updated : prev));
+      onShowToast(
+        slot.isSignedUpByMe
+          ? `Cancelled volunteer signup for ${slot.roleTitle}.`
+          : `Signed up as ${slot.roleTitle} for ${ev.title}.`,
+        slot.isSignedUpByMe ? 'info' : 'success'
+      );
+    } catch (err: any) {
+      onShowToast(err.message || 'Could not update volunteer signup.', 'error');
+    } finally {
+      setVolunteerBusySlotId(null);
+    }
+  };
+
+  const handleAdminRemoveVolunteer = async (
+    ev: CalendarEvent,
+    signupId: string,
+    volunteerName: string
+  ) => {
+    if (!canManageEvents || removingSignupId) return;
+    setRemovingSignupId(signupId);
+    try {
+      const updated = await apiAdminRemoveVolunteerSignup(ev.id, signupId);
+      if (onEventUpdated) {
+        onEventUpdated(updated);
+      } else {
+        await onEventsChanged();
+      }
+      setSelectedEvent(prev => (prev && prev.id === updated.id ? updated : prev));
+      onShowToast(`Removed ${volunteerName} from volunteer roster.`, 'info');
+    } catch (err: any) {
+      onShowToast(err.message || 'Failed to remove volunteer.', 'error');
+    } finally {
+      setRemovingSignupId(null);
+    }
+  };
+
+  const handleCopyVolunteerEmails = async (ev: CalendarEvent) => {
+    const emailSet = new Set<string>();
+    for (const slot of ev.volunteerSlots || []) {
+      for (const vol of slot.volunteers || []) {
+        if (vol.volunteerEmail && vol.volunteerEmail.trim()) {
+          emailSet.add(vol.volunteerEmail.trim());
+        }
+      }
+    }
+    const list = Array.from(emailSet);
+    if (list.length === 0) {
+      onShowToast('No volunteer email addresses available for this event.', 'info');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(list.join(', '));
+      setCopiedVolEmails(true);
+      onShowToast(`Copied ${list.length} volunteer email${list.length === 1 ? '' : 's'}.`, 'success');
+      setTimeout(() => setCopiedVolEmails(false), 2000);
+    } catch {
+      onShowToast('Unable to copy emails automatically.', 'info');
     }
   };
 
@@ -564,54 +755,101 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       </div>
 
       {/* Filter & Search Bar */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 flex flex-col md:flex-row md:items-center gap-3">
-        <div className="relative md:w-72 shrink-0">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-            placeholder="Search events, venues, notes..."
-            className="w-full pl-8 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:bg-white focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-colors"
-          />
-          {searchQuery && (
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 space-y-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+          <div className="relative lg:w-72 shrink-0">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              placeholder="Search events, venues, volunteer roles..."
+              className="w-full pl-8 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:bg-white focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-colors"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 lg:pb-0 flex-1">
+            {availableCategories.map(cat => {
+              const isSelected = selectedCategory === cat;
+              const style = cat === 'All' ? null : getCategoryStyle(cat);
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap flex items-center gap-1.5 border transition-colors cursor-pointer shrink-0 ${
+                    isSelected
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
+                >
+                  {style && (
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        isSelected ? 'bg-white' : style.dot
+                      }`}
+                    />
+                  )}
+                  <span>{cat}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Volunteer Quick Filter */}
+          <div className="inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200/80 shrink-0 self-start lg:self-auto">
             <button
               type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Clear search"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              onClick={() => setVolunteerFilter('all')}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                volunteerFilter === 'all'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              <X className="w-3.5 h-3.5" />
+              All
             </button>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:pb-0 flex-1">
-          {availableCategories.map(cat => {
-            const isSelected = selectedCategory === cat;
-            const style = cat === 'All' ? null : getCategoryStyle(cat);
-            return (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setSelectedCategory(cat)}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap flex items-center gap-1.5 border transition-colors cursor-pointer shrink-0 ${
-                  isSelected
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                {style && (
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      isSelected ? 'bg-white' : style.dot
-                    }`}
-                  />
-                )}
-                <span>{cat}</span>
-              </button>
-            );
-          })}
+            <button
+              type="button"
+              onClick={() => setVolunteerFilter('open')}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                volunteerFilter === 'open'
+                  ? 'bg-white text-blue-700 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Users className="w-3 h-3" />
+              <span>Needs Volunteers</span>
+              {volunteerStats.openEvents > 0 && (
+                <span className="tabular-nums opacity-75">({volunteerStats.openEvents})</span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setVolunteerFilter('mine')}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                volunteerFilter === 'mine'
+                  ? 'bg-white text-emerald-700 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <UserCheck className="w-3 h-3" />
+              <span>My Signups</span>
+              {volunteerStats.myEvents > 0 && (
+                <span className="tabular-nums opacity-75">({volunteerStats.myEvents})</span>
+              )}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -725,6 +963,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             hour: 'numeric',
                             minute: '2-digit',
                           });
+                      const volSummary = ev.volunteerEnabled ? ev.volunteerSummary : null;
+                      const isVolMine = Boolean(volSummary?.isSignedUpByMe);
+                      const hasVolOpen = Boolean(volSummary && volSummary.openSpots > 0);
+                      const tooltipSuffix = isVolMine
+                        ? ' · Signed up to volunteer'
+                        : hasVolOpen
+                        ? ` · ${volSummary?.openSpots} volunteer spot${volSummary?.openSpots === 1 ? '' : 's'} open`
+                        : '';
                       return (
                         <button
                           key={ev.id}
@@ -733,15 +979,22 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             setConfirmDeleteId(null);
                             setSelectedEvent(ev);
                           }}
-                          title={`${ev.title}${timePrefix ? ` (${timePrefix})` : ''}`}
-                          className={`w-full text-left px-1.5 py-1 rounded-md border border-l-[3px] ${catStyle.bar} ${catStyle.softBg} ${catStyle.softBorder} hover:brightness-95 transition-all truncate text-[11px] leading-tight cursor-pointer`}
+                          title={`${ev.title}${timePrefix ? ` (${timePrefix})` : ''}${tooltipSuffix}`}
+                          className={`w-full text-left px-1.5 py-1 rounded-md border border-l-[3px] ${catStyle.bar} ${catStyle.softBg} ${catStyle.softBorder} hover:brightness-95 transition-all flex items-center justify-between gap-1 text-[11px] leading-tight cursor-pointer`}
                         >
-                          {timePrefix && (
-                            <span className="font-semibold text-slate-600 mr-1 tabular-nums hidden sm:inline">
-                              {timePrefix}
-                            </span>
-                          )}
-                          <span className="font-medium text-slate-800">{ev.title}</span>
+                          <span className="truncate min-w-0">
+                            {timePrefix && (
+                              <span className="font-semibold text-slate-600 mr-1 tabular-nums hidden sm:inline">
+                                {timePrefix}
+                              </span>
+                            )}
+                            <span className="font-medium text-slate-800">{ev.title}</span>
+                          </span>
+                          {isVolMine ? (
+                            <UserCheck className="w-3 h-3 text-emerald-600 shrink-0" />
+                          ) : hasVolOpen ? (
+                            <Users className="w-3 h-3 text-blue-600 shrink-0" />
+                          ) : null}
                         </button>
                       );
                     })}
@@ -852,6 +1105,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       {group.items.map(ev => {
                         const catStyle = getCategoryStyle(ev.category);
                         const loc = getDisplayLocation(ev);
+                        const slots = ev.volunteerEnabled ? ev.volunteerSlots || [] : [];
+                        const volSummary = ev.volunteerEnabled ? ev.volunteerSummary : null;
+                        const singleSlot = slots.length === 1 ? slots[0] : null;
+                        const isPast = getEventLocalBounds(ev).endMs < Date.now();
+                        const isSingleBusy = Boolean(singleSlot && volunteerBusySlotId === singleSlot.id);
+
                         return (
                           <div
                             key={ev.id}
@@ -872,7 +1131,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                                 </span>
                               </div>
 
-                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
                                 <span className="inline-flex items-center gap-1.5 tabular-nums">
                                   <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                                   <span>{formatEventTimeRange(ev)}</span>
@@ -883,6 +1142,19 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                                     <span className="truncate">{loc.primary}</span>
                                   </span>
                                 )}
+                                {volSummary && volSummary.totalSpots > 0 && (
+                                  <span className="inline-flex items-center gap-1.5 tabular-nums">
+                                    <Users className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                                    <span>
+                                      Volunteers: {volSummary.filledSpots}/{volSummary.totalSpots}
+                                    </span>
+                                    {volSummary.isSignedUpByMe && (
+                                      <span className="text-emerald-700 font-semibold">
+                                        · You&apos;re signed up
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
                               </div>
                             </div>
 
@@ -890,11 +1162,67 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                               className="flex items-center gap-1.5 shrink-0"
                               onClick={e => e.stopPropagation()}
                             >
+                              {!isPast && singleSlot && (
+                                singleSlot.isSignedUpByMe ? (
+                                  <button
+                                    type="button"
+                                    disabled={isSingleBusy}
+                                    onClick={() => void handleToggleVolunteerSignup(ev, singleSlot)}
+                                    className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-emerald-700 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                  >
+                                    <UserMinus className="w-3.5 h-3.5" />
+                                    <span>{isSingleBusy ? 'Updating...' : 'Cancel Signup'}</span>
+                                  </button>
+                                ) : singleSlot.spotsRemaining > 0 ? (
+                                  <button
+                                    type="button"
+                                    disabled={isSingleBusy}
+                                    onClick={() => void handleToggleVolunteerSignup(ev, singleSlot)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                  >
+                                    <UserPlus className="w-3.5 h-3.5" />
+                                    <span>{isSingleBusy ? 'Signing up...' : 'Volunteer'}</span>
+                                  </button>
+                                ) : (
+                                  <span className="px-2 text-xs font-medium text-slate-400 whitespace-nowrap shrink-0">
+                                    Vol. Full
+                                  </span>
+                                )
+                              )}
+                              {!isPast && !singleSlot && volSummary && volSummary.totalSpots > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDeleteId(null);
+                                    setSelectedEvent(ev);
+                                  }}
+                                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                    volSummary.isSignedUpByMe
+                                      ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                      : volSummary.openSpots > 0
+                                      ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                                      : 'border border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  {volSummary.isSignedUpByMe ? (
+                                    <UserCheck className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <UserPlus className="w-3.5 h-3.5" />
+                                  )}
+                                  <span className="tabular-nums">
+                                    {volSummary.isSignedUpByMe
+                                      ? 'Volunteering'
+                                      : volSummary.openSpots > 0
+                                      ? `Volunteer (${volSummary.openSpots})`
+                                      : 'Volunteers Full'}
+                                  </span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => handleDownloadSingleEventIcs(ev)}
                                 title="Download .ics file"
-                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>.ics</span>
@@ -905,7 +1233,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                                   setConfirmDeleteId(null);
                                   setSelectedEvent(ev);
                                 }}
-                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                               >
                                 Details
                               </button>
@@ -1052,6 +1380,231 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                           {loc.secondary}
                         </div>
                       )}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Volunteer Signup Section */}
+              {selectedEvent.volunteerEnabled && (selectedEvent.volunteerSlots?.length || 0) > 0 && (() => {
+                const slots = selectedEvent.volunteerSlots || [];
+                const summary = selectedEvent.volunteerSummary;
+                const isPastEvent = getEventLocalBounds(selectedEvent).endMs < Date.now();
+                const hasAnyVolunteerEmails =
+                  canManageEvents &&
+                  slots.some(s => (s.volunteers || []).some(v => Boolean(v.volunteerEmail)));
+
+                return (
+                  <div className="pt-4 border-t border-slate-100 space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                          <Users className="w-4 h-4 text-blue-600 shrink-0" />
+                          <span>Volunteer Signup</span>
+                        </div>
+                        {summary && (
+                          <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-1.5">
+                            <span>
+                              {summary.filledSpots} of {summary.totalSpots} spots filled
+                            </span>
+                            <span>·</span>
+                            <span
+                              className={
+                                summary.openSpots > 0
+                                  ? 'text-blue-700 font-medium'
+                                  : 'text-slate-500'
+                              }
+                            >
+                              {summary.openSpots > 0 ? `${summary.openSpots} open` : 'All filled'}
+                            </span>
+                            {summary.isSignedUpByMe && (
+                              <>
+                                <span>·</span>
+                                <span className="text-emerald-700 font-semibold">
+                                  You&apos;re signed up
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {hasAnyVolunteerEmails && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyVolunteerEmails(selectedEvent)}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          {copiedVolEmails ? (
+                            <Check className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3 h-3 text-slate-400" />
+                          )}
+                          <span>{copiedVolEmails ? 'Copied' : 'Copy Emails'}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {selectedEvent.volunteerInstructions && (
+                      <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-wrap break-words">
+                        {selectedEvent.volunteerInstructions}
+                      </p>
+                    )}
+
+                    <div className="divide-y divide-slate-100 border-t border-b border-slate-100">
+                      {slots.map(slot => {
+                        const isBusy = volunteerBusySlotId === slot.id;
+                        const volunteers = slot.volunteers || [];
+
+                        return (
+                          <div
+                            key={slot.id}
+                            className="py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-3"
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                <span className="text-xs font-bold text-slate-900">
+                                  {slot.roleTitle}
+                                </span>
+                                {slot.shiftTime && (
+                                  <span className="text-[11px] text-slate-500 tabular-nums">
+                                    · {slot.shiftTime}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="text-[11px] text-slate-500 tabular-nums flex flex-wrap items-center gap-x-1.5">
+                                <span>
+                                  {slot.filledCount} / {slot.spotsNeeded} filled
+                                </span>
+                                {slot.isSignedUpByMe && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="text-emerald-700 font-semibold inline-flex items-center gap-0.5">
+                                      <Check className="w-3 h-3" />
+                                      <span>Signed up</span>
+                                    </span>
+                                  </>
+                                )}
+                                {!slot.isSignedUpByMe && slot.spotsRemaining === 0 && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="text-slate-400">Full</span>
+                                  </>
+                                )}
+                              </div>
+
+                              {slot.notes && (
+                                <p className="text-[11px] text-slate-500 leading-snug break-words">
+                                  {slot.notes}
+                                </p>
+                              )}
+
+                              {volunteers.length > 0 && (
+                                <div className="pt-1">
+                                  {canManageEvents ? (
+                                    <div className="space-y-1">
+                                      {volunteers.map(vol => (
+                                        <div
+                                          key={vol.id}
+                                          className="flex items-center justify-between gap-2 text-[11px] text-slate-600"
+                                        >
+                                          <span className="truncate">
+                                            <span className="font-medium text-slate-800">
+                                              {vol.volunteerName}
+                                            </span>
+                                            {vol.isCurrentUser && (
+                                              <span className="text-emerald-700 font-semibold ml-1">
+                                                (You)
+                                              </span>
+                                            )}
+                                            {vol.volunteerEmail && (
+                                              <span className="text-slate-400 ml-1.5">
+                                                {vol.volunteerEmail}
+                                              </span>
+                                            )}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            disabled={removingSignupId === vol.id}
+                                            onClick={() =>
+                                              void handleAdminRemoveVolunteer(
+                                                selectedEvent,
+                                                vol.id,
+                                                vol.volunteerName
+                                              )
+                                            }
+                                            title={`Remove ${vol.volunteerName}`}
+                                            aria-label={`Remove ${vol.volunteerName} from ${slot.roleTitle}`}
+                                            className="p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
+                                          >
+                                            <X className="w-3.5 h-3.5" />
+                                          </button>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <div className="text-[11px] text-slate-500">
+                                      <span className="text-slate-400">Volunteers: </span>
+                                      {volunteers.map((vol, idx) => (
+                                        <span key={vol.id}>
+                                          {idx > 0 ? ', ' : ''}
+                                          <span
+                                            className={
+                                              vol.isCurrentUser
+                                                ? 'font-semibold text-emerald-700'
+                                                : 'text-slate-700'
+                                            }
+                                          >
+                                            {vol.volunteerName}
+                                            {vol.isCurrentUser ? ' (You)' : ''}
+                                          </span>
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="shrink-0 flex items-center sm:pt-0.5">
+                              {isPastEvent ? (
+                                <span className="text-[11px] text-slate-400 font-medium whitespace-nowrap">
+                                  Event ended
+                                </span>
+                              ) : slot.isSignedUpByMe ? (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleToggleVolunteerSignup(selectedEvent, slot)
+                                  }
+                                  className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  <UserMinus className="w-3.5 h-3.5" />
+                                  <span>{isBusy ? 'Cancelling...' : 'Cancel Signup'}</span>
+                                </button>
+                              ) : slot.spotsRemaining > 0 ? (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleToggleVolunteerSignup(selectedEvent, slot)
+                                  }
+                                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  <UserPlus className="w-3.5 h-3.5" />
+                                  <span>{isBusy ? 'Signing up...' : 'Sign Up'}</span>
+                                </button>
+                              ) : (
+                                <span className="text-xs font-medium text-slate-400 whitespace-nowrap shrink-0">
+                                  Full
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 );
@@ -1336,9 +1889,188 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     rows={3}
                     value={formState.description}
                     onChange={e => setFormState({ ...formState, description: e.target.value })}
-                    placeholder="Call times, attire, parking instructions, or volunteer sign-up notes..."
+                    placeholder="Call times, attire, parking instructions, or event details..."
                     className="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
                   />
+                </div>
+
+                {/* Volunteer Signup Configuration */}
+                <div className="pt-4 border-t border-slate-200/80 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={formState.volunteerEnabled}
+                        onChange={e => {
+                          const enabled = e.target.checked;
+                          setFormState(prev => ({
+                            ...prev,
+                            volunteerEnabled: enabled,
+                            volunteerSlots:
+                              enabled && prev.volunteerSlots.length === 0
+                                ? [makeDefaultVolunteerSlot()]
+                                : prev.volunteerSlots,
+                          }));
+                        }}
+                        className="w-4 h-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                      />
+                      <Users className="w-4 h-4 text-blue-600" />
+                      <span>Enable Volunteer Signup for this event</span>
+                    </label>
+                  </div>
+
+                  {formState.volunteerEnabled && (
+                    <div className="space-y-3 pl-0.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Volunteer Instructions (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={500}
+                          value={formState.volunteerInstructions}
+                          onChange={e =>
+                            setFormState({ ...formState, volunteerInstructions: e.target.value })
+                          }
+                          placeholder="e.g. Please arrive 15 minutes early and check in at the main entrance."
+                          className="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <label className="block text-xs font-semibold text-slate-700">
+                            Volunteer Roles &amp; Shifts
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFormState(prev => ({
+                                ...prev,
+                                volunteerSlots: [
+                                  ...prev.volunteerSlots,
+                                  makeDefaultVolunteerSlot('', 2),
+                                ],
+                              }))
+                            }
+                            className="text-xs font-semibold text-blue-600 hover:text-blue-700 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add Role / Shift</span>
+                          </button>
+                        </div>
+
+                        <div className="space-y-2">
+                          {formState.volunteerSlots.map((slot, index) => (
+                            <div
+                              key={slot.localKey}
+                              className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2"
+                            >
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                                <div className="sm:col-span-5">
+                                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                    Role Title *
+                                  </label>
+                                  <input
+                                    type="text"
+                                    required
+                                    maxLength={120}
+                                    value={slot.roleTitle}
+                                    onChange={e =>
+                                      setFormState(prev => ({
+                                        ...prev,
+                                        volunteerSlots: prev.volunteerSlots.map((item, i) =>
+                                          i === index ? { ...item, roleTitle: e.target.value } : item
+                                        ),
+                                      }))
+                                    }
+                                    placeholder="e.g. Concessions, Chaperone"
+                                    className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
+                                  />
+                                </div>
+                                <div className="sm:col-span-4">
+                                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                    Shift Time (Optional)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    maxLength={80}
+                                    value={slot.shiftTime}
+                                    onChange={e =>
+                                      setFormState(prev => ({
+                                        ...prev,
+                                        volunteerSlots: prev.volunteerSlots.map((item, i) =>
+                                          i === index ? { ...item, shiftTime: e.target.value } : item
+                                        ),
+                                      }))
+                                    }
+                                    placeholder="e.g. 5:30 PM – 7:00 PM"
+                                    className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
+                                  />
+                                </div>
+                                <div className="sm:col-span-2">
+                                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                    Spots *
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={200}
+                                    required
+                                    value={slot.spotsNeeded}
+                                    onChange={e =>
+                                      setFormState(prev => ({
+                                        ...prev,
+                                        volunteerSlots: prev.volunteerSlots.map((item, i) =>
+                                          i === index
+                                            ? {
+                                                ...item,
+                                                spotsNeeded: Math.max(
+                                                  1,
+                                                  parseInt(e.target.value, 10) || 1
+                                                ),
+                                              }
+                                            : item
+                                        ),
+                                      }))
+                                    }
+                                    className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 tabular-nums outline-none focus:ring-2 focus:ring-blue-500"
+                                  />
+                                </div>
+                                <div className="sm:col-span-1 flex justify-end">
+                                  {formState.volunteerSlots.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setFormState(prev => ({
+                                          ...prev,
+                                          volunteerSlots: prev.volunteerSlots.filter(
+                                            (_, i) => i !== index
+                                          ),
+                                        }))
+                                      }
+                                      title="Remove role"
+                                      aria-label="Remove volunteer role"
+                                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              {(slot.existingSignupCount || 0) > 0 && (
+                                <p className="text-[11px] text-amber-700 tabular-nums">
+                                  {slot.existingSignupCount} volunteer
+                                  {slot.existingSignupCount === 1 ? '' : 's'} currently signed up for
+                                  this role.
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 

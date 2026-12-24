@@ -1111,6 +1111,15 @@ export interface CalendarEventMutationPayload {
   isAllDay: boolean;
   startDateStr?: string | null;
   endDateStr?: string | null;
+  volunteerEnabled?: boolean;
+  volunteerInstructions?: string | null;
+  volunteerSlots?: Array<{
+    id?: string | null;
+    roleTitle: string;
+    shiftTime?: string | null;
+    spotsNeeded: number;
+    notes?: string | null;
+  }>;
 }
 
 export async function apiFetchCalendarEvents(): Promise<{
@@ -1167,6 +1176,60 @@ export async function apiDeleteCalendarEvent(eventId: string): Promise<void> {
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to delete calendar event');
   }
+}
+
+export async function apiVolunteerSignup(
+  eventId: string,
+  slotId: string,
+  notes?: string
+): Promise<CalendarEvent> {
+  const res = await authFetch(
+    `${API_BASE}/calendar/events/${encodeURIComponent(eventId)}/volunteer/signup`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slotId, notes }),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to sign up as volunteer');
+  }
+  return data.event;
+}
+
+export async function apiVolunteerUnsignup(
+  eventId: string,
+  slotId: string
+): Promise<CalendarEvent> {
+  const res = await authFetch(
+    `${API_BASE}/calendar/events/${encodeURIComponent(eventId)}/volunteer/signup?slotId=${encodeURIComponent(slotId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to cancel volunteer signup');
+  }
+  return data.event;
+}
+
+export async function apiAdminRemoveVolunteerSignup(
+  eventId: string,
+  signupId: string
+): Promise<CalendarEvent> {
+  const res = await authFetch(
+    `${API_BASE}/calendar/events/${encodeURIComponent(eventId)}/volunteer/signups/${encodeURIComponent(signupId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to remove volunteer');
+  }
+  return data.event;
 }
 
 export function getCalendarFeedUrl(): string {

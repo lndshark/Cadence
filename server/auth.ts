@@ -395,12 +395,18 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
     return { mode: 'roles', roles: ['full', 'financial', 'asset'], label: 'Admin' };
   }
 
-  // 3b. Native Calendar Event mutations (any Admin role: Full, Financial, or Asset)
+  // 3b. Native Calendar Event mutations & Admin volunteer roster management (any Admin role: Full, Financial, or Asset)
   if (
     (m === 'POST' && p === '/calendar/events') ||
-    ((m === 'PUT' || m === 'DELETE') && /^\/calendar\/events\/[^/]+$/.test(p))
+    ((m === 'PUT' || m === 'DELETE') && /^\/calendar\/events\/[^/]+$/.test(p)) ||
+    (m === 'DELETE' && /^\/calendar\/events\/[^/]+\/volunteer\/signups\/[^/]+$/.test(p))
   ) {
     return { mode: 'roles', roles: ['full', 'financial', 'asset'], label: 'Admin' };
+  }
+
+  // 3c. Volunteer self-service one-click signup / un-signup (any authenticated user)
+  if ((m === 'POST' || m === 'DELETE') && /^\/calendar\/events\/[^/]+\/volunteer\/signup$/.test(p)) {
+    return { mode: 'auth' };
   }
 
   // 4. Asset Management mutation & custody history routes (Asset Admin or Full Admin)

@@ -183,6 +183,50 @@ export interface AssetHistoryEntry {
   timestamp: string;
 }
 
+export interface VolunteerSignupEntry {
+  id: string;
+  slotId: string;
+  eventId: string;
+  userId?: string;
+  loginId?: string | null;
+  loginType?: 'primary' | 'parent' | 'student' | string;
+  volunteerName: string;
+  volunteerEmail?: string | null;
+  notes?: string | null;
+  createdAt: string;
+  isCurrentUser: boolean;
+}
+
+export interface VolunteerSlot {
+  id: string;
+  eventId: string;
+  roleTitle: string;
+  shiftTime?: string | null;
+  spotsNeeded: number;
+  filledCount: number;
+  spotsRemaining: number;
+  isSignedUpByMe: boolean;
+  mySignupId?: string | null;
+  notes?: string | null;
+  volunteers: VolunteerSignupEntry[];
+}
+
+export interface VolunteerSummary {
+  totalSpots: number;
+  filledSpots: number;
+  openSpots: number;
+  isSignedUpByMe: boolean;
+  mySignedUpSlotIds: string[];
+}
+
+export interface VolunteerSlotInput {
+  id?: string | null;
+  roleTitle: string;
+  shiftTime?: string | null;
+  spotsNeeded: number;
+  notes?: string | null;
+}
+
 export interface CalendarEvent {
   id: string;
   uid: string;
@@ -200,6 +244,10 @@ export interface CalendarEvent {
   status: string;
   startDateStr?: string | null; // Literal YYYY-MM-DD (inclusive)
   endDateStr?: string | null;   // Literal YYYY-MM-DD (inclusive)
+  volunteerEnabled?: boolean;
+  volunteerInstructions?: string | null;
+  volunteerSlots?: VolunteerSlot[];
+  volunteerSummary?: VolunteerSummary;
   createdBy?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;

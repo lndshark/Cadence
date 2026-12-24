@@ -18,6 +18,7 @@ import { DashboardWidget } from './DashboardWidget';
 import { TransactionGlobalSearch } from './TransactionGlobalSearch';
 import { GenericPaymentQrCard } from './GenericPaymentQrCard';
 import { UpcomingEventsCard } from './UpcomingEventsCard';
+import { MyVolunteerSignupsCard } from './MyVolunteerSignupsCard';
 
 export { DashboardWidget, TransactionGlobalSearch };
 
@@ -36,6 +37,12 @@ interface AdminDashboardProps {
   onOpenPublicPayment?: () => void;
   calendarEvents?: CalendarEvent[];
   onOpenCalendarEvent?: (eventId: string) => void;
+  onCancelVolunteerSignup?: (
+    eventId: string,
+    slotId: string,
+    roleTitle: string,
+    eventTitle: string
+  ) => Promise<void>;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -53,6 +60,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onOpenPublicPayment,
   calendarEvents = [],
   onOpenCalendarEvent,
+  onCancelVolunteerSignup,
 }) => {
   const masterUser = users.find(u => u.id === 'system_master_account');
   const masterTxs = useMemo(() => {
@@ -243,14 +251,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </button>
       </div>
 
-      {/* Upcoming Events (Next 7 Days, max 3) */}
+      {/* Upcoming Events (Next 7 Days, max 3) & Signed-Up Volunteer Shifts */}
       {siteSettings.calendarEnabled !== false && onOpenCalendarEvent && (
-        <UpcomingEventsCard
-          events={calendarEvents}
-          siteSettings={siteSettings}
-          onOpenCalendar={() => onNavigateToView('calendar')}
-          onSelectEvent={onOpenCalendarEvent}
-        />
+        <>
+          <UpcomingEventsCard
+            events={calendarEvents}
+            siteSettings={siteSettings}
+            onOpenCalendar={() => onNavigateToView('calendar')}
+            onSelectEvent={onOpenCalendarEvent}
+          />
+          {onCancelVolunteerSignup && (
+            <MyVolunteerSignupsCard
+              events={calendarEvents}
+              siteSettings={siteSettings}
+              onOpenCalendar={() => onNavigateToView('calendar')}
+              onSelectEvent={onOpenCalendarEvent}
+              onCancelSignup={onCancelVolunteerSignup}
+            />
+          )}
+        </>
       )}
 
       {/* Generic Public Payment QR Code & Shareable URL */}
