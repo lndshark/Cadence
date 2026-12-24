@@ -17,8 +17,6 @@ import {
   Edit2,
   Trash2,
   Rss,
-  Tag,
-  AlignLeft,
   Users,
   UserCheck,
   UserPlus,
@@ -38,7 +36,13 @@ import {
   getCalendarExportUrl,
   getSingleEventIcsUrl,
 } from '../services/api';
-import { hasAnyAdminRole } from '../utils/permissions';
+import {
+  canManageEvents as canManageEventsRole,
+  canManageVolunteers as canManageVolunteersRole,
+  canManageEventAttachments as canManageEventAttachmentsRole,
+  canManageDocuments as canManageDocumentsRole,
+} from '../utils/permissions';
+import { VolunteerShiftsModal } from './VolunteerShiftsModal';
 import {
   CALENDAR_CATEGORIES,
   getCategoryStyle,
@@ -222,7 +226,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onDocumentsChanged,
   onShowToast,
 }) => {
-  const canManageEvents = hasAnyAdminRole(activeUser);
+  const canManageEvents = canManageEventsRole(activeUser);
+  const canCoordVolunteers = canManageVolunteersRole(activeUser);
+  const canAttachDocs = canManageEventAttachmentsRole(activeUser);
+  const canUploadDocs = canManageDocumentsRole(activeUser);
   const volunteerSignupsEnabled =
     siteSettings.calendarEnabled !== false && siteSettings.volunteerSignupsEnabled !== false;
   const calendarName =
@@ -240,6 +247,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingEvent, setDeletingEvent] = useState(false);
+  const [volunteerEditorEvent, setVolunteerEditorEvent] = useState<CalendarEvent | null>(null);
 
   // Volunteer actions state
   const [volunteerBusySlotId, setVolunteerBusySlotId] = useState<string | null>(null);
@@ -635,7 +643,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     signupId: string,
     volunteerName: string
   ) => {
-    if (!canManageEvents || removingSignupId) return;
+    if (!canCoordVolunteers || removingSignupId) return;
     setRemovingSignupId(signupId);
     try {
       const updated = await apiAdminRemoveVolunteerSignup(ev.id, signupId);
@@ -1296,36 +1304,38 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       {/* Day Overflow Modal */}
       {selectedDayModal && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-[2px] flex items-center justify-center p-4"
           onClick={() => setSelectedDayModal(null)}
+          role="dialog"
+          aria-modal="true"
         >
           <div
-            className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md overflow-hidden"
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200/80 w-full max-w-md overflow-hidden"
             onClick={e => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+            <div className="px-6 pt-5 pb-4 border-b border-slate-100 flex items-start justify-between gap-4">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">
+                <h3 className="text-base font-semibold tracking-tight text-slate-900">
                   {selectedDayModal.date.toLocaleDateString('en-US', {
                     weekday: 'long',
                     month: 'long',
                     day: 'numeric',
                   })}
                 </h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  {selectedDayModal.events.length} scheduled events
+                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  {selectedDayModal.events.length} scheduled {selectedDayModal.events.length === 1 ? 'event' : 'events'}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedDayModal(null)}
                 aria-label="Close day events"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                className="p-2 -mr-1.5 -mt-1 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-4 space-y-2 max-h-[65vh] overflow-y-auto">
+            <div className="px-3 py-2.5 max-h-[65vh] overflow-y-auto divide-y divide-slate-100">
               {selectedDayModal.events.map(ev => {
                 const catStyle = getCategoryStyle(ev.category);
                 return (
@@ -1337,13 +1347,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       setConfirmDeleteId(null);
                       setSelectedEvent(ev);
                     }}
-                    className={`w-full text-left p-3 rounded-xl border border-slate-200 border-l-[3px] ${catStyle.bar} hover:bg-slate-50 transition-colors cursor-pointer`}
+                    className="w-full text-left px-3 py-3 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer flex items-start gap-3"
                   >
-                    <div className="text-xs font-bold text-slate-900">{ev.title}</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-2 tabular-nums">
-                      <span>{formatEventTimeRange(ev)}</span>
-                      <span>•</span>
-                      <span>{ev.category || 'General'}</span>
+                    <span className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${catStyle.dot}`} />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-medium text-slate-900 truncate">{ev.title}</div>
+                      <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5 tabular-nums">
+                        <span>{formatEventTimeRange(ev)}</span>
+                        <span className="text-slate-300">&middot;</span>
+                        <span className={catStyle.text}>{ev.category || 'General'}</span>
+                      </div>
                     </div>
                   </button>
                 );
@@ -1354,828 +1367,964 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       )}
 
       {/* Event Detail Modal (All Users View + Admin Edit/Delete) */}
-      {selectedEvent && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
-          onClick={() => {
-            setSelectedEvent(null);
-            setConfirmDeleteId(null);
-          }}
-        >
+      {selectedEvent && (() => {
+        const catStyle = getCategoryStyle(selectedEvent.category);
+        const startDateObj =
+          selectedEvent.isAllDay && selectedEvent.startDateStr
+            ? parseLocalDateStr(selectedEvent.startDateStr)
+            : new Date(selectedEvent.start);
+        const leafMonth = Number.isNaN(startDateObj.getTime())
+          ? ''
+          : startDateObj.toLocaleDateString('en-US', { month: 'short' });
+        const leafDay = Number.isNaN(startDateObj.getTime())
+          ? ''
+          : String(startDateObj.getDate());
+        const loc = getDisplayLocation(selectedEvent);
+        const isPastEvent = getEventLocalBounds(selectedEvent).endMs < Date.now();
+
+        return (
           <div
-            className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden"
-            onClick={e => e.stopPropagation()}
+            className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+            onClick={() => {
+              setSelectedEvent(null);
+              setConfirmDeleteId(null);
+            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={selectedEvent.title}
           >
-            {/* Header */}
-            <div className="px-6 py-4 border-b border-slate-100 flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 mb-1">
-                  <span
-                    className={`w-2 h-2 rounded-full ${getCategoryStyle(selectedEvent.category).dot}`}
-                  />
-                  <span>{selectedEvent.category || 'General'}</span>
-                </div>
-                <h3 className="text-lg font-bold text-slate-900 leading-snug break-words">
-                  {selectedEvent.title}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedEvent(null);
-                  setConfirmDeleteId(null);
-                }}
-                aria-label="Close event details"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+            <div
+              className="bg-white rounded-2xl shadow-2xl border border-slate-200/80 w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Subtle top category hairline */}
+              <div className={`h-1 w-full shrink-0 ${catStyle.dot}`} aria-hidden="true" />
 
-            {/* Body */}
-            <div className="p-6 space-y-5 overflow-y-auto flex-1">
-              {/* Date & Time */}
-              <div className="flex items-start gap-2.5">
-                <Clock className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
-                <div>
-                  <div className="text-xs font-semibold text-slate-800">
-                    {formatEventDateRange(selectedEvent)}
-                  </div>
-                  <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                    {formatEventTimeRange(selectedEvent)}
-                  </div>
-                </div>
-              </div>
-
-              {/* Location */}
-              {(() => {
-                const loc = getDisplayLocation(selectedEvent);
-                if (!loc.primary) return null;
-                return (
-                  <div className="flex items-start gap-2.5">
-                    <MapPin className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-800 break-words">
-                        {loc.primary}
+              {/* Editorial Header with Date Leaf */}
+              <div className="px-7 pt-6 pb-5 border-b border-slate-100 flex items-start justify-between gap-4">
+                <div className="flex items-start gap-4 min-w-0">
+                  {leafMonth && leafDay && (
+                    <div
+                      className="w-13 shrink-0 rounded-xl border border-slate-200/90 bg-slate-50/70 py-1.5 text-center select-none"
+                      aria-hidden="true"
+                    >
+                      <div className={`text-[11px] font-semibold leading-tight ${catStyle.text}`}>
+                        {leafMonth}
                       </div>
-                      {loc.secondary && (
-                        <div className="text-[11px] text-slate-500 mt-0.5 break-words">
-                          {loc.secondary}
-                        </div>
+                      <div className="text-xl font-bold text-slate-900 leading-tight tabular-nums mt-0.5">
+                        {leafDay}
+                      </div>
+                    </div>
+                  )}
+                  <div className="min-w-0 pt-0.5">
+                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                      <span className={`font-medium ${catStyle.text}`}>
+                        {selectedEvent.category || 'General'}
+                      </span>
+                      {isPastEvent && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Past event</span>
+                        </>
                       )}
                     </div>
+                    <h3 className="text-xl font-semibold tracking-tight text-slate-900 leading-snug text-balance break-words mt-1">
+                      {selectedEvent.title}
+                    </h3>
                   </div>
-                );
-              })()}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedEvent(null);
+                    setConfirmDeleteId(null);
+                  }}
+                  aria-label="Close event details"
+                  className="p-2 -mr-1.5 -mt-1 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors shrink-0 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
 
-              {/* Volunteer Signup Section */}
-              {volunteerSignupsEnabled &&
-                selectedEvent.volunteerEnabled &&
-                (selectedEvent.volunteerSlots?.length || 0) > 0 && (() => {
-                const slots = selectedEvent.volunteerSlots || [];
-                const summary = selectedEvent.volunteerSummary;
-                const isPastEvent = getEventLocalBounds(selectedEvent).endMs < Date.now();
-                const hasAnyVolunteerEmails =
-                  canManageEvents &&
-                  slots.some(s => (s.volunteers || []).some(v => Boolean(v.volunteerEmail)));
+              {/* Body */}
+              <div className="px-7 py-6 space-y-6 overflow-y-auto flex-1">
+                {/* Key Event Details (When & Where) */}
+                <div className="space-y-3.5">
+                  <div className="flex items-start gap-3.5">
+                    <div className="w-9 h-9 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-center text-slate-500 shrink-0">
+                      <Clock className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 pt-0.5">
+                      <div className="text-sm font-medium text-slate-900">
+                        {formatEventDateRange(selectedEvent)}
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                        {formatEventTimeRange(selectedEvent)}
+                      </div>
+                    </div>
+                  </div>
 
-                return (
-                  <div className="pt-4 border-t border-slate-100 space-y-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                          <Users className="w-4 h-4 text-blue-600 shrink-0" />
-                          <span>Volunteer Signup</span>
+                  {loc.primary && (
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-9 h-9 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-center text-slate-500 shrink-0">
+                        <MapPin className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 pt-0.5">
+                        <div className="text-sm font-medium text-slate-900 break-words">
+                          {loc.primary}
                         </div>
-                        {summary && (
-                          <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-1.5">
-                            <span>
-                              {summary.filledSpots} of {summary.totalSpots} spots filled
-                            </span>
-                            <span>·</span>
-                            <span
-                              className={
-                                summary.openSpots > 0
-                                  ? 'text-blue-700 font-medium'
-                                  : 'text-slate-500'
-                              }
-                            >
-                              {summary.openSpots > 0 ? `${summary.openSpots} open` : 'All filled'}
-                            </span>
-                            {summary.isSignedUpByMe && (
-                              <>
-                                <span>·</span>
-                                <span className="text-emerald-700 font-semibold">
-                                  You&apos;re signed up
-                                </span>
-                              </>
+                        {loc.secondary && (
+                          <div className="text-xs text-slate-500 mt-0.5 break-words">
+                            {loc.secondary}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Event Description / Notes */}
+                {selectedEvent.description && (
+                  <div className="pt-5 border-t border-slate-100">
+                    <p className="text-sm text-slate-600 whitespace-pre-wrap leading-relaxed break-words">
+                      {selectedEvent.description}
+                    </p>
+                  </div>
+                )}
+
+                {/* Volunteer Signup Section */}
+                {volunteerSignupsEnabled &&
+                  selectedEvent.volunteerEnabled &&
+                  (selectedEvent.volunteerSlots?.length || 0) > 0 && (() => {
+                    const slots = selectedEvent.volunteerSlots || [];
+                    const summary = selectedEvent.volunteerSummary;
+                    const fillPct =
+                      summary && summary.totalSpots > 0
+                        ? Math.min(100, Math.round((summary.filledSpots / summary.totalSpots) * 100))
+                        : 0;
+                    const hasAnyVolunteerEmails =
+                      canCoordVolunteers &&
+                      slots.some(s => (s.volunteers || []).some(v => Boolean(v.volunteerEmail)));
+
+                    return (
+                      <div className="pt-5 border-t border-slate-100 space-y-3.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-900">
+                              <Users className="w-4 h-4 text-blue-600 shrink-0" />
+                              <span>Volunteer Signup</span>
+                            </div>
+                            {summary && (
+                              <div className="mt-1.5 space-y-1.5">
+                                <div className="text-xs text-slate-500 tabular-nums flex flex-wrap items-center gap-x-2">
+                                  <span>
+                                    {summary.filledSpots} of {summary.totalSpots} spots filled
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span
+                                    className={
+                                      summary.openSpots > 0
+                                        ? 'text-blue-600 font-medium'
+                                        : 'text-emerald-700 font-medium'
+                                    }
+                                  >
+                                    {summary.openSpots > 0 ? `${summary.openSpots} open` : 'All filled'}
+                                  </span>
+                                  {summary.isSignedUpByMe && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="text-emerald-700 font-medium">
+                                        You&apos;re signed up
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                                <div className="h-1.5 w-full max-w-[220px] rounded-full bg-slate-100 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all duration-300 ${
+                                      fillPct >= 100 ? 'bg-emerald-500' : 'bg-blue-600'
+                                    }`}
+                                    style={{ width: `${fillPct}%` }}
+                                  />
+                                </div>
+                              </div>
                             )}
+                          </div>
+
+                          {hasAnyVolunteerEmails && (
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyVolunteerEmails(selectedEvent)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              {copiedVolEmails ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5 text-slate-400" />
+                              )}
+                              <span>{copiedVolEmails ? 'Copied' : 'Copy emails'}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {selectedEvent.volunteerInstructions && (
+                          <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-wrap break-words">
+                            {selectedEvent.volunteerInstructions}
+                          </p>
+                        )}
+
+                        <div className="divide-y divide-slate-100 border-t border-slate-100">
+                          {slots.map(slot => {
+                            const isBusy = volunteerBusySlotId === slot.id;
+                            const volunteers = slot.volunteers || [];
+
+                            return (
+                              <div
+                                key={slot.id}
+                                className="py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3"
+                              >
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                    <span className="text-sm font-medium text-slate-900">
+                                      {slot.roleTitle}
+                                    </span>
+                                    {slot.shiftTime && (
+                                      <span className="text-xs text-slate-500 tabular-nums">
+                                        · {slot.shiftTime}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="text-xs text-slate-500 tabular-nums flex flex-wrap items-center gap-x-1.5">
+                                    <span>
+                                      {slot.filledCount} / {slot.spotsNeeded} filled
+                                    </span>
+                                    {slot.isSignedUpByMe && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="text-emerald-700 font-medium inline-flex items-center gap-0.5">
+                                          <Check className="w-3 h-3" />
+                                          <span>Signed up</span>
+                                        </span>
+                                      </>
+                                    )}
+                                    {!slot.isSignedUpByMe && slot.spotsRemaining === 0 && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="text-slate-400">Full</span>
+                                      </>
+                                    )}
+                                  </div>
+
+                                  {slot.notes && (
+                                    <p className="text-xs text-slate-500 leading-snug break-words">
+                                      {slot.notes}
+                                    </p>
+                                  )}
+
+                                  {volunteers.length > 0 && (
+                                    <div className="pt-1">
+                                      {canCoordVolunteers ? (
+                                        <div className="space-y-1">
+                                          {volunteers.map(vol => (
+                                            <div
+                                              key={vol.id}
+                                              className="flex items-center justify-between gap-2 text-xs text-slate-600"
+                                            >
+                                              <span className="truncate">
+                                                <span className="font-medium text-slate-800">
+                                                  {vol.volunteerName}
+                                                </span>
+                                                {vol.isCurrentUser && (
+                                                  <span className="text-emerald-700 font-medium ml-1">
+                                                    (You)
+                                                  </span>
+                                                )}
+                                                {vol.volunteerEmail && (
+                                                  <span className="text-slate-400 ml-1.5">
+                                                    {vol.volunteerEmail}
+                                                  </span>
+                                                )}
+                                              </span>
+                                              <button
+                                                type="button"
+                                                disabled={removingSignupId === vol.id}
+                                                onClick={() =>
+                                                  void handleAdminRemoveVolunteer(
+                                                    selectedEvent,
+                                                    vol.id,
+                                                    vol.volunteerName
+                                                  )
+                                                }
+                                                title={`Remove ${vol.volunteerName}`}
+                                                aria-label={`Remove ${vol.volunteerName} from ${slot.roleTitle}`}
+                                                className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
+                                              >
+                                                <X className="w-3.5 h-3.5" />
+                                              </button>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      ) : (
+                                        <div className="text-xs text-slate-500">
+                                          <span className="text-slate-400">Volunteers: </span>
+                                          {volunteers.map((vol, idx) => (
+                                            <span key={vol.id}>
+                                              {idx > 0 ? ', ' : ''}
+                                              <span
+                                                className={
+                                                  vol.isCurrentUser
+                                                    ? 'font-medium text-emerald-700'
+                                                    : 'text-slate-700'
+                                                }
+                                              >
+                                                {vol.volunteerName}
+                                                {vol.isCurrentUser ? ' (You)' : ''}
+                                              </span>
+                                            </span>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+
+                                <div className="shrink-0 flex items-center sm:pt-0.5">
+                                  {isPastEvent ? (
+                                    <span className="text-xs text-slate-400 whitespace-nowrap">
+                                      Ended
+                                    </span>
+                                  ) : slot.isSignedUpByMe ? (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        void handleToggleVolunteerSignup(selectedEvent, slot)
+                                      }
+                                      className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                    >
+                                      <UserMinus className="w-3.5 h-3.5" />
+                                      <span>{isBusy ? 'Cancelling...' : 'Cancel'}</span>
+                                    </button>
+                                  ) : slot.spotsRemaining > 0 ? (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        void handleToggleVolunteerSignup(selectedEvent, slot)
+                                      }
+                                      className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                    >
+                                      <UserPlus className="w-3.5 h-3.5" />
+                                      <span>{isBusy ? 'Signing up...' : 'Sign up'}</span>
+                                    </button>
+                                  ) : (
+                                    <span className="text-xs text-slate-400 whitespace-nowrap shrink-0">
+                                      Full
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                {/* Attached Documents & Images */}
+                <DocumentAttachmentsList
+                  entityType="event"
+                  entityId={selectedEvent.id}
+                  attachments={selectedEvent.attachments || []}
+                  libraryDocuments={documents}
+                  canManage={canAttachDocs}
+                  canUpload={canUploadDocs}
+                  onAttachmentsUpdated={nextAttachments => {
+                    const updatedEvent: CalendarEvent = {
+                      ...selectedEvent,
+                      attachments: nextAttachments,
+                    };
+                    setSelectedEvent(updatedEvent);
+                    onEventUpdated?.(updatedEvent);
+                  }}
+                  onLibraryChanged={onDocumentsChanged}
+                />
+
+                {/* Minimal Add-to-Calendar Row */}
+                <div className="pt-5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs font-medium text-slate-500">Add to calendar</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadSingleEventIcs(selectedEvent)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Download className="w-3.5 h-3.5 text-slate-400" />
+                      <span>.ics file</span>
+                    </button>
+                    <a
+                      href={getGoogleCalendarQuickAddUrl(selectedEvent)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <span>Google</span>
+                      <ExternalLink className="w-3 h-3 text-slate-400" />
+                    </a>
+                    <a
+                      href={getOutlookQuickAddUrl(selectedEvent)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <span>Outlook</span>
+                      <ExternalLink className="w-3 h-3 text-slate-400" />
+                    </a>
+                  </div>
+                </div>
+              </div>
+
+              {/* Admin / Coordinator Footer */}
+              {(canManageEvents || (canCoordVolunteers && volunteerSignupsEnabled)) && (
+                <div className="px-7 py-4 border-t border-slate-100 bg-slate-50/40 flex items-center justify-between gap-3">
+                  {canManageEvents ? (
+                    confirmDeleteId === selectedEvent.id ? (
+                      <div className="w-full flex items-center justify-between gap-3">
+                        <span className="text-xs font-medium text-rose-700">
+                          Delete this event permanently?
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            disabled={deletingEvent}
+                            className="px-3 py-1.5 rounded-lg text-slate-600 hover:bg-slate-100 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteEvent(selectedEvent.id)}
+                            disabled={deletingEvent}
+                            className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            {deletingEvent ? 'Deleting...' : 'Delete event'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(selectedEvent.id)}
+                          className="px-2.5 py-1.5 -ml-2 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50/70 text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditEventModal(selectedEvent)}
+                          className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                          <span>Edit event</span>
+                        </button>
+                      </>
+                    )
+                  ) : (
+                    <div className="w-full flex items-center justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setVolunteerEditorEvent(selectedEvent)}
+                        className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Users className="w-3.5 h-3.5" />
+                        <span>
+                          {selectedEvent.volunteerEnabled
+                            ? 'Manage volunteer shifts'
+                            : 'Enable volunteer signups'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Admin Create / Edit Event Modal */}
+      {editorModalOpen && canManageEvents && (() => {
+        const activeCatStyle = getCategoryStyle(formState.category);
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+            onClick={() => setEditorModalOpen(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingEvent ? 'Edit Event' : 'New Event'}
+          >
+            <div
+              className="bg-white rounded-2xl shadow-2xl border border-slate-200/80 w-full max-w-[620px] max-h-[92vh] flex flex-col overflow-hidden"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Live category accent hairline */}
+              <div
+                className={`h-1 w-full shrink-0 transition-colors duration-200 ${activeCatStyle.dot}`}
+                aria-hidden="true"
+              />
+
+              {/* Clean Minimal Header */}
+              <div className="px-7 pt-6 pb-4 border-b border-slate-100 flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <h3 className="text-lg font-semibold tracking-tight text-slate-900">
+                    {editingEvent ? 'Edit Event' : 'New Event'}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Set the schedule, location, and any volunteer roles or attachments.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditorModalOpen(false)}
+                  aria-label="Close event editor"
+                  className="p-2 -mr-1.5 -mt-1 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveEvent} className="flex flex-col flex-1 overflow-hidden">
+                <div className="px-7 py-6 space-y-6 overflow-y-auto flex-1">
+                  {/* Core Identity: Title & Category */}
+                  <div className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                        Event title
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={200}
+                        value={formState.title}
+                        onChange={e => setFormState({ ...formState, title: e.target.value })}
+                        placeholder="e.g. Spring Concert Dress Rehearsal"
+                        className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 placeholder:text-slate-400 placeholder:font-normal outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                          Category
+                        </label>
+                        <select
+                          value={formState.category}
+                          onChange={e => setFormState({ ...formState, category: e.target.value })}
+                          className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all cursor-pointer"
+                        >
+                          {CALENDAR_CATEGORIES.map(c => (
+                            <option key={c.name} value={c.name}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="flex items-end pb-1">
+                        <div className="w-full flex items-center justify-between px-3.5 py-2 rounded-xl border border-slate-200/80 bg-slate-50/60">
+                          <span className="text-xs font-medium text-slate-700">All-day event</span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={formState.isAllDay}
+                            aria-label="Toggle all-day event"
+                            onClick={() =>
+                              setFormState(prev => ({ ...prev, isAllDay: !prev.isAllDay }))
+                            }
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
+                              formState.isAllDay ? 'bg-blue-600' : 'bg-slate-300'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-200 ${
+                                formState.isAllDay ? 'translate-x-4.5' : 'translate-x-1'
+                              }`}
+                            />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Schedule Section */}
+                  <div className="pt-5 border-t border-slate-100 space-y-3.5">
+                    <div className="text-[13px] font-semibold text-slate-900">Date &amp; time</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className={formState.isAllDay ? 'col-span-2' : ''}>
+                          <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                            Starts
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            value={formState.startDate}
+                            onChange={e => {
+                              const nextStart = e.target.value;
+                              setFormState(prev => ({
+                                ...prev,
+                                startDate: nextStart,
+                                endDate: prev.endDate < nextStart ? nextStart : prev.endDate,
+                              }));
+                            }}
+                            className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm text-slate-800 tabular-nums outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all"
+                          />
+                        </div>
+                        {!formState.isAllDay && (
+                          <div>
+                            <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                              Start time
+                            </label>
+                            <input
+                              type="time"
+                              required
+                              value={formState.startTime}
+                              onChange={e =>
+                                setFormState({ ...formState, startTime: e.target.value })
+                              }
+                              className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm text-slate-800 tabular-nums outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all"
+                            />
                           </div>
                         )}
                       </div>
 
-                      {hasAnyVolunteerEmails && (
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyVolunteerEmails(selectedEvent)}
-                          className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                        >
-                          {copiedVolEmails ? (
-                            <Check className="w-3 h-3 text-emerald-600" />
-                          ) : (
-                            <Copy className="w-3 h-3 text-slate-400" />
-                          )}
-                          <span>{copiedVolEmails ? 'Copied' : 'Copy Emails'}</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {selectedEvent.volunteerInstructions && (
-                      <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-wrap break-words">
-                        {selectedEvent.volunteerInstructions}
-                      </p>
-                    )}
-
-                    <div className="divide-y divide-slate-100 border-t border-b border-slate-100">
-                      {slots.map(slot => {
-                        const isBusy = volunteerBusySlotId === slot.id;
-                        const volunteers = slot.volunteers || [];
-
-                        return (
-                          <div
-                            key={slot.id}
-                            className="py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-3"
-                          >
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                                <span className="text-xs font-bold text-slate-900">
-                                  {slot.roleTitle}
-                                </span>
-                                {slot.shiftTime && (
-                                  <span className="text-[11px] text-slate-500 tabular-nums">
-                                    · {slot.shiftTime}
-                                  </span>
-                                )}
-                              </div>
-
-                              <div className="text-[11px] text-slate-500 tabular-nums flex flex-wrap items-center gap-x-1.5">
-                                <span>
-                                  {slot.filledCount} / {slot.spotsNeeded} filled
-                                </span>
-                                {slot.isSignedUpByMe && (
-                                  <>
-                                    <span>·</span>
-                                    <span className="text-emerald-700 font-semibold inline-flex items-center gap-0.5">
-                                      <Check className="w-3 h-3" />
-                                      <span>Signed up</span>
-                                    </span>
-                                  </>
-                                )}
-                                {!slot.isSignedUpByMe && slot.spotsRemaining === 0 && (
-                                  <>
-                                    <span>·</span>
-                                    <span className="text-slate-400">Full</span>
-                                  </>
-                                )}
-                              </div>
-
-                              {slot.notes && (
-                                <p className="text-[11px] text-slate-500 leading-snug break-words">
-                                  {slot.notes}
-                                </p>
-                              )}
-
-                              {volunteers.length > 0 && (
-                                <div className="pt-1">
-                                  {canManageEvents ? (
-                                    <div className="space-y-1">
-                                      {volunteers.map(vol => (
-                                        <div
-                                          key={vol.id}
-                                          className="flex items-center justify-between gap-2 text-[11px] text-slate-600"
-                                        >
-                                          <span className="truncate">
-                                            <span className="font-medium text-slate-800">
-                                              {vol.volunteerName}
-                                            </span>
-                                            {vol.isCurrentUser && (
-                                              <span className="text-emerald-700 font-semibold ml-1">
-                                                (You)
-                                              </span>
-                                            )}
-                                            {vol.volunteerEmail && (
-                                              <span className="text-slate-400 ml-1.5">
-                                                {vol.volunteerEmail}
-                                              </span>
-                                            )}
-                                          </span>
-                                          <button
-                                            type="button"
-                                            disabled={removingSignupId === vol.id}
-                                            onClick={() =>
-                                              void handleAdminRemoveVolunteer(
-                                                selectedEvent,
-                                                vol.id,
-                                                vol.volunteerName
-                                              )
-                                            }
-                                            title={`Remove ${vol.volunteerName}`}
-                                            aria-label={`Remove ${vol.volunteerName} from ${slot.roleTitle}`}
-                                            className="p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
-                                          >
-                                            <X className="w-3.5 h-3.5" />
-                                          </button>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  ) : (
-                                    <div className="text-[11px] text-slate-500">
-                                      <span className="text-slate-400">Volunteers: </span>
-                                      {volunteers.map((vol, idx) => (
-                                        <span key={vol.id}>
-                                          {idx > 0 ? ', ' : ''}
-                                          <span
-                                            className={
-                                              vol.isCurrentUser
-                                                ? 'font-semibold text-emerald-700'
-                                                : 'text-slate-700'
-                                            }
-                                          >
-                                            {vol.volunteerName}
-                                            {vol.isCurrentUser ? ' (You)' : ''}
-                                          </span>
-                                        </span>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="shrink-0 flex items-center sm:pt-0.5">
-                              {isPastEvent ? (
-                                <span className="text-[11px] text-slate-400 font-medium whitespace-nowrap">
-                                  Event ended
-                                </span>
-                              ) : slot.isSignedUpByMe ? (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() =>
-                                    void handleToggleVolunteerSignup(selectedEvent, slot)
-                                  }
-                                  className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                                >
-                                  <UserMinus className="w-3.5 h-3.5" />
-                                  <span>{isBusy ? 'Cancelling...' : 'Cancel Signup'}</span>
-                                </button>
-                              ) : slot.spotsRemaining > 0 ? (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() =>
-                                    void handleToggleVolunteerSignup(selectedEvent, slot)
-                                  }
-                                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                                >
-                                  <UserPlus className="w-3.5 h-3.5" />
-                                  <span>{isBusy ? 'Signing up...' : 'Sign Up'}</span>
-                                </button>
-                              ) : (
-                                <span className="text-xs font-medium text-slate-400 whitespace-nowrap shrink-0">
-                                  Full
-                                </span>
-                              )}
-                            </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className={formState.isAllDay ? 'col-span-2' : ''}>
+                          <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                            Ends
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            min={formState.startDate}
+                            value={formState.endDate}
+                            onChange={e => setFormState({ ...formState, endDate: e.target.value })}
+                            className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm text-slate-800 tabular-nums outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all"
+                          />
+                        </div>
+                        {!formState.isAllDay && (
+                          <div>
+                            <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                              End time
+                            </label>
+                            <input
+                              type="time"
+                              required
+                              value={formState.endTime}
+                              onChange={e => setFormState({ ...formState, endTime: e.target.value })}
+                              className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm text-slate-800 tabular-nums outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all"
+                            />
                           </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* Description */}
-              {selectedEvent.description && (
-                <div className="flex items-start gap-2.5 pt-1 border-t border-slate-100">
-                  <AlignLeft className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-                  <p className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed break-words">
-                    {selectedEvent.description}
-                  </p>
-                </div>
-              )}
-
-              {/* Attached Documents & Images */}
-              <DocumentAttachmentsList
-                entityType="event"
-                entityId={selectedEvent.id}
-                attachments={selectedEvent.attachments || []}
-                libraryDocuments={documents}
-                canManage={canManageEvents}
-                onAttachmentsUpdated={nextAttachments => {
-                  const updatedEvent: CalendarEvent = {
-                    ...selectedEvent,
-                    attachments: nextAttachments,
-                  };
-                  setSelectedEvent(updatedEvent);
-                  onEventUpdated?.(updatedEvent);
-                }}
-                onLibraryChanged={onDocumentsChanged}
-              />
-
-              {/* Add to Personal Calendar Actions (All Users) */}
-              <div className="pt-3 border-t border-slate-100 space-y-2">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Add to Your Calendar
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleDownloadSingleEventIcs(selectedEvent)}
-                    className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download .ics</span>
-                  </button>
-                  <a
-                    href={getGoogleCalendarQuickAddUrl(selectedEvent)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-                  >
-                    <span>Google Calendar</span>
-                    <ExternalLink className="w-3 h-3 text-slate-400" />
-                  </a>
-                  <a
-                    href={getOutlookQuickAddUrl(selectedEvent)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-                  >
-                    <span>Outlook</span>
-                    <ExternalLink className="w-3 h-3 text-slate-400" />
-                  </a>
-                </div>
-              </div>
-            </div>
-
-            {/* Admin Footer */}
-            {canManageEvents && (
-              <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200/80 flex items-center justify-between gap-2">
-                {confirmDeleteId === selectedEvent.id ? (
-                  <div className="w-full flex items-center justify-between gap-3">
-                    <span className="text-xs font-semibold text-rose-700">
-                      Permanently delete this event?
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        disabled={deletingEvent}
-                        className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteEvent(selectedEvent.id)}
-                        disabled={deletingEvent}
-                        className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        {deletingEvent ? 'Deleting...' : 'Confirm Delete'}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(selectedEvent.id)}
-                      className="px-3 py-1.5 rounded-lg text-rose-600 hover:bg-rose-50 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditEventModal(selectedEvent)}
-                      className="px-3.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-800 border border-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                      <span>Edit Event</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Admin Create / Edit Event Modal */}
-      {editorModalOpen && canManageEvents && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
-          onClick={() => setEditorModalOpen(false)}
-        >
-          <div
-            className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden"
-            onClick={e => e.stopPropagation()}
-          >
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">
-                {editingEvent ? 'Edit Event' : 'Create Calendar Event'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEditorModalOpen(false)}
-                aria-label="Close event editor"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveEvent} className="flex flex-col flex-1 overflow-hidden">
-              <div className="p-6 space-y-4 overflow-y-auto flex-1">
-                {/* Title & Category */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Event Title *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={200}
-                      value={formState.title}
-                      onChange={e => setFormState({ ...formState, title: e.target.value })}
-                      placeholder="e.g. Spring Concert Dress Rehearsal"
-                      className="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1">
-                      <Tag className="w-3 h-3 text-slate-400" />
-                      <span>Category</span>
-                    </label>
-                    <select
-                      value={formState.category}
-                      onChange={e => setFormState({ ...formState, category: e.target.value })}
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
-                    >
-                      {CALENDAR_CATEGORIES.map(c => (
-                        <option key={c.name} value={c.name}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {/* All-Day Toggle */}
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={formState.isAllDay}
-                    onChange={e => setFormState({ ...formState, isAllDay: e.target.checked })}
-                    className="w-4 h-4 rounded border-slate-300 text-blue-600 cursor-pointer"
-                  />
-                  <span>All-day event</span>
-                </label>
-
-                {/* Date & Time Inputs */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className={formState.isAllDay ? 'col-span-2' : ''}>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Start Date *
-                      </label>
-                      <input
-                        type="date"
-                        required
-                        value={formState.startDate}
-                        onChange={e => {
-                          const nextStart = e.target.value;
-                          setFormState(prev => ({
-                            ...prev,
-                            startDate: nextStart,
-                            endDate: prev.endDate < nextStart ? nextStart : prev.endDate,
-                          }));
-                        }}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                    </div>
-                    {!formState.isAllDay && (
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Start Time *
-                        </label>
-                        <input
-                          type="time"
-                          required
-                          value={formState.startTime}
-                          onChange={e => setFormState({ ...formState, startTime: e.target.value })}
-                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
-                        />
+                        )}
                       </div>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className={formState.isAllDay ? 'col-span-2' : ''}>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        End Date *
-                      </label>
-                      <input
-                        type="date"
-                        required
-                        min={formState.startDate}
-                        value={formState.endDate}
-                        onChange={e => setFormState({ ...formState, endDate: e.target.value })}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
-                      />
                     </div>
-                    {!formState.isAllDay && (
+                  </div>
+
+                  {/* Location & Details Section */}
+                  <div className="pt-5 border-t border-slate-100 space-y-4">
+                    <div className="text-[13px] font-semibold text-slate-900">
+                      Location &amp; details
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          End Time *
-                        </label>
-                        <input
-                          type="time"
-                          required
-                          value={formState.endTime}
-                          onChange={e => setFormState({ ...formState, endTime: e.target.value })}
-                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
-                        />
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Location Fields */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Venue / Location Name
-                    </label>
-                    <input
-                      type="text"
-                      value={formState.location}
-                      onChange={e => setFormState({ ...formState, location: e.target.value })}
-                      placeholder="e.g. Main Auditorium, Band Room"
-                      className="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Street Address (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={formState.locationAddress}
-                      onChange={e =>
-                        setFormState({ ...formState, locationAddress: e.target.value })
-                      }
-                      placeholder="e.g. 100 School Dr, City, ST"
-                      className="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                </div>
-
-                {/* Description */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Description / Notes
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={formState.description}
-                    onChange={e => setFormState({ ...formState, description: e.target.value })}
-                    placeholder="Call times, attire, parking instructions, or event details..."
-                    className="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                {/* Volunteer Signup Configuration */}
-                {volunteerSignupsEnabled && (
-                  <div className="pt-4 border-t border-slate-200/80 space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={formState.volunteerEnabled}
-                        onChange={e => {
-                          const enabled = e.target.checked;
-                          setFormState(prev => ({
-                            ...prev,
-                            volunteerEnabled: enabled,
-                            volunteerSlots:
-                              enabled && prev.volunteerSlots.length === 0
-                                ? [makeDefaultVolunteerSlot()]
-                                : prev.volunteerSlots,
-                          }));
-                        }}
-                        className="w-4 h-4 rounded border-slate-300 text-blue-600 cursor-pointer"
-                      />
-                      <Users className="w-4 h-4 text-blue-600" />
-                      <span>Enable Volunteer Signup for this event</span>
-                    </label>
-                  </div>
-
-                  {formState.volunteerEnabled && (
-                    <div className="space-y-3 pl-0.5">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Volunteer Instructions (Optional)
+                        <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                          Venue or room
                         </label>
                         <input
                           type="text"
-                          maxLength={500}
-                          value={formState.volunteerInstructions}
-                          onChange={e =>
-                            setFormState({ ...formState, volunteerInstructions: e.target.value })
-                          }
-                          placeholder="e.g. Please arrive 15 minutes early and check in at the main entrance."
-                          className="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
+                          value={formState.location}
+                          onChange={e => setFormState({ ...formState, location: e.target.value })}
+                          placeholder="Main Auditorium, Band Room"
+                          className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all"
                         />
                       </div>
-
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between">
-                          <label className="block text-xs font-semibold text-slate-700">
-                            Volunteer Roles &amp; Shifts
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setFormState(prev => ({
-                                ...prev,
-                                volunteerSlots: [
-                                  ...prev.volunteerSlots,
-                                  makeDefaultVolunteerSlot('', 2),
-                                ],
-                              }))
-                            }
-                            className="text-xs font-semibold text-blue-600 hover:text-blue-700 inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Add Role / Shift</span>
-                          </button>
-                        </div>
-
-                        <div className="space-y-2">
-                          {formState.volunteerSlots.map((slot, index) => (
-                            <div
-                              key={slot.localKey}
-                              className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2"
-                            >
-                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-                                <div className="sm:col-span-5">
-                                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                                    Role Title *
-                                  </label>
-                                  <input
-                                    type="text"
-                                    required
-                                    maxLength={120}
-                                    value={slot.roleTitle}
-                                    onChange={e =>
-                                      setFormState(prev => ({
-                                        ...prev,
-                                        volunteerSlots: prev.volunteerSlots.map((item, i) =>
-                                          i === index ? { ...item, roleTitle: e.target.value } : item
-                                        ),
-                                      }))
-                                    }
-                                    placeholder="e.g. Concessions, Chaperone"
-                                    className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
-                                  />
-                                </div>
-                                <div className="sm:col-span-4">
-                                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                                    Shift Time (Optional)
-                                  </label>
-                                  <input
-                                    type="text"
-                                    maxLength={80}
-                                    value={slot.shiftTime}
-                                    onChange={e =>
-                                      setFormState(prev => ({
-                                        ...prev,
-                                        volunteerSlots: prev.volunteerSlots.map((item, i) =>
-                                          i === index ? { ...item, shiftTime: e.target.value } : item
-                                        ),
-                                      }))
-                                    }
-                                    placeholder="e.g. 5:30 PM – 7:00 PM"
-                                    className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
-                                  />
-                                </div>
-                                <div className="sm:col-span-2">
-                                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                                    Spots *
-                                  </label>
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    max={200}
-                                    required
-                                    value={slot.spotsNeeded}
-                                    onChange={e =>
-                                      setFormState(prev => ({
-                                        ...prev,
-                                        volunteerSlots: prev.volunteerSlots.map((item, i) =>
-                                          i === index
-                                            ? {
-                                                ...item,
-                                                spotsNeeded: Math.max(
-                                                  1,
-                                                  parseInt(e.target.value, 10) || 1
-                                                ),
-                                              }
-                                            : item
-                                        ),
-                                      }))
-                                    }
-                                    className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 tabular-nums outline-none focus:ring-2 focus:ring-blue-500"
-                                  />
-                                </div>
-                                <div className="sm:col-span-1 flex justify-end">
-                                  {formState.volunteerSlots.length > 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setFormState(prev => ({
-                                          ...prev,
-                                          volunteerSlots: prev.volunteerSlots.filter(
-                                            (_, i) => i !== index
-                                          ),
-                                        }))
-                                      }
-                                      title="Remove role"
-                                      aria-label="Remove volunteer role"
-                                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                                    >
-                                      <Trash2 className="w-4 h-4" />
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                              {(slot.existingSignupCount || 0) > 0 && (
-                                <p className="text-[11px] text-amber-700 tabular-nums">
-                                  {slot.existingSignupCount} volunteer
-                                  {slot.existingSignupCount === 1 ? '' : 's'} currently signed up for
-                                  this role.
-                                </p>
-                              )}
-                            </div>
-                          ))}
-                        </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                          Address <span className="text-slate-400 font-normal">(optional)</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={formState.locationAddress}
+                          onChange={e =>
+                            setFormState({ ...formState, locationAddress: e.target.value })
+                          }
+                          placeholder="100 School Dr, City, ST"
+                          className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all"
+                        />
                       </div>
                     </div>
-                  )}
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                        Notes <span className="text-slate-400 font-normal">(optional)</span>
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={formState.description}
+                        onChange={e => setFormState({ ...formState, description: e.target.value })}
+                        placeholder="Call times, attire, parking instructions, or event details..."
+                        className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder:text-slate-400 leading-relaxed outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all resize-y"
+                      />
+                    </div>
                   </div>
-                )}
 
-                {/* Document & Image Attachments */}
-                <DocumentAttachmentPicker
-                  selectedIds={formState.attachmentIds}
-                  onChange={nextIds =>
-                    setFormState(prev => ({ ...prev, attachmentIds: nextIds }))
-                  }
-                  libraryDocuments={documents}
-                  onDocumentUploaded={() => {
-                    void onDocumentsChanged?.();
-                  }}
-                />
-              </div>
+                  {/* Volunteer Signup Configuration */}
+                  {volunteerSignupsEnabled && (
+                    <div className="pt-5 border-t border-slate-100 space-y-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-semibold text-slate-900">
+                            Volunteer signups
+                          </div>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            Allow families to claim roles and shifts for this event.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={formState.volunteerEnabled}
+                          aria-label="Enable volunteer signups for this event"
+                          onClick={() => {
+                            const enabled = !formState.volunteerEnabled;
+                            setFormState(prev => ({
+                              ...prev,
+                              volunteerEnabled: enabled,
+                              volunteerSlots:
+                                enabled && prev.volunteerSlots.length === 0
+                                  ? [makeDefaultVolunteerSlot()]
+                                  : prev.volunteerSlots,
+                            }));
+                          }}
+                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
+                            formState.volunteerEnabled ? 'bg-blue-600' : 'bg-slate-300'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-200 ${
+                              formState.volunteerEnabled ? 'translate-x-4.5' : 'translate-x-1'
+                            }`}
+                          />
+                        </button>
+                      </div>
 
-              <div className="px-6 py-4 bg-slate-50 border-t border-slate-200/80 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditorModalOpen(false)}
-                  disabled={savingEvent}
-                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingEvent}
-                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-semibold shadow-xs cursor-pointer"
-                >
-                  {savingEvent
-                    ? 'Saving...'
-                    : editingEvent
-                    ? 'Save Changes'
-                    : 'Create Event'}
-                </button>
-              </div>
-            </form>
+                      {formState.volunteerEnabled && (
+                        <div className="space-y-4">
+                          <div>
+                            <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                              Volunteer instructions{' '}
+                              <span className="text-slate-400 font-normal">(optional)</span>
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={500}
+                              value={formState.volunteerInstructions}
+                              onChange={e =>
+                                setFormState({
+                                  ...formState,
+                                  volunteerInstructions: e.target.value,
+                                })
+                              }
+                              placeholder="e.g. Arrive 15 minutes early and check in at the main entrance."
+                              className="w-full px-3.5 py-2 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all"
+                            />
+                          </div>
+
+                          <div className="space-y-2.5">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-medium text-slate-600">
+                                Roles &amp; shifts
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setFormState(prev => ({
+                                    ...prev,
+                                    volunteerSlots: [
+                                      ...prev.volunteerSlots,
+                                      makeDefaultVolunteerSlot('', 2),
+                                    ],
+                                  }))
+                                }
+                                className="text-xs font-medium text-blue-600 hover:text-blue-700 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Add role</span>
+                              </button>
+                            </div>
+
+                            <div className="divide-y divide-slate-100 border-t border-b border-slate-100">
+                              {formState.volunteerSlots.map((slot, index) => (
+                                <div key={slot.localKey} className="py-3 space-y-2">
+                                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                                    <div className="sm:col-span-5">
+                                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                                        Role title
+                                      </label>
+                                      <input
+                                        type="text"
+                                        required
+                                        maxLength={120}
+                                        value={slot.roleTitle}
+                                        onChange={e =>
+                                          setFormState(prev => ({
+                                            ...prev,
+                                            volunteerSlots: prev.volunteerSlots.map((item, i) =>
+                                              i === index
+                                                ? { ...item, roleTitle: e.target.value }
+                                                : item
+                                            ),
+                                          }))
+                                        }
+                                        placeholder="Concessions, Chaperone"
+                                        className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all"
+                                      />
+                                    </div>
+                                    <div className="sm:col-span-4">
+                                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                                        Shift time
+                                      </label>
+                                      <input
+                                        type="text"
+                                        maxLength={80}
+                                        value={slot.shiftTime}
+                                        onChange={e =>
+                                          setFormState(prev => ({
+                                            ...prev,
+                                            volunteerSlots: prev.volunteerSlots.map((item, i) =>
+                                              i === index
+                                                ? { ...item, shiftTime: e.target.value }
+                                                : item
+                                            ),
+                                          }))
+                                        }
+                                        placeholder="5:30 PM – 7:00 PM"
+                                        className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all"
+                                      />
+                                    </div>
+                                    <div className="sm:col-span-2">
+                                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                                        Spots
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={200}
+                                        required
+                                        value={slot.spotsNeeded}
+                                        onChange={e =>
+                                          setFormState(prev => ({
+                                            ...prev,
+                                            volunteerSlots: prev.volunteerSlots.map((item, i) =>
+                                              i === index
+                                                ? {
+                                                    ...item,
+                                                    spotsNeeded: Math.max(
+                                                      1,
+                                                      parseInt(e.target.value, 10) || 1
+                                                    ),
+                                                  }
+                                                : item
+                                            ),
+                                          }))
+                                        }
+                                        className="w-full px-2.5 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 tabular-nums outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all"
+                                      />
+                                    </div>
+                                    <div className="sm:col-span-1 flex justify-end">
+                                      {formState.volunteerSlots.length > 1 && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setFormState(prev => ({
+                                              ...prev,
+                                              volunteerSlots: prev.volunteerSlots.filter(
+                                                (_, i) => i !== index
+                                              ),
+                                            }))
+                                          }
+                                          title="Remove role"
+                                          aria-label="Remove volunteer role"
+                                          className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                        >
+                                          <Trash2 className="w-4 h-4" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                  {(slot.existingSignupCount || 0) > 0 && (
+                                    <p className="text-[11px] text-amber-700 tabular-nums">
+                                      {slot.existingSignupCount} volunteer
+                                      {slot.existingSignupCount === 1 ? '' : 's'} currently signed up
+                                      for this role.
+                                    </p>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Document & Image Attachments */}
+                  <DocumentAttachmentPicker
+                    variant="minimal"
+                    selectedIds={formState.attachmentIds}
+                    onChange={nextIds =>
+                      setFormState(prev => ({ ...prev, attachmentIds: nextIds }))
+                    }
+                    libraryDocuments={documents}
+                    canUpload={canUploadDocs}
+                    onDocumentUploaded={() => {
+                      void onDocumentsChanged?.();
+                    }}
+                  />
+                </div>
+
+                {/* Clean Footer */}
+                <div className="px-7 py-4 bg-slate-50/40 border-t border-slate-100 flex items-center justify-end gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setEditorModalOpen(false)}
+                    disabled={savingEvent}
+                    className="px-4 py-2 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEvent}
+                    className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {savingEvent
+                      ? 'Saving...'
+                      : editingEvent
+                      ? 'Save changes'
+                      : 'Create event'}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Subscribe to Calendar Feed Modal (All Users) */}
       {subscribeModalOpen && (
@@ -2274,6 +2423,23 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Volunteer Manager Shifts Modal */}
+      {canCoordVolunteers && volunteerSignupsEnabled && (
+        <VolunteerShiftsModal
+          event={volunteerEditorEvent}
+          onClose={() => setVolunteerEditorEvent(null)}
+          onSaved={updated => {
+            setSelectedEvent(prev => (prev && prev.id === updated.id ? updated : prev));
+            if (onEventUpdated) {
+              onEventUpdated(updated);
+            } else {
+              void onEventsChanged();
+            }
+          }}
+          onShowToast={onShowToast}
+        />
       )}
     </div>
   );

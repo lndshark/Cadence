@@ -730,10 +730,56 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     [allManageableUsers]
   );
 
+  const eventAdminCount = useMemo(
+    () =>
+      allManageableUsers.filter(
+        e => e.adminRoles.includes('full') || e.adminRoles.includes('event')
+      ).length,
+    [allManageableUsers]
+  );
+
+  const volunteerAdminCount = useMemo(
+    () =>
+      allManageableUsers.filter(
+        e =>
+          e.adminRoles.includes('full') ||
+          e.adminRoles.includes('event') ||
+          e.adminRoles.includes('volunteer')
+      ).length,
+    [allManageableUsers]
+  );
+
+  const fundraisingAdminCount = useMemo(
+    () =>
+      allManageableUsers.filter(
+        e => e.adminRoles.includes('full') || e.adminRoles.includes('fundraising')
+      ).length,
+    [allManageableUsers]
+  );
+
+  const documentAdminCount = useMemo(
+    () =>
+      allManageableUsers.filter(
+        e => e.adminRoles.includes('full') || e.adminRoles.includes('document')
+      ).length,
+    [allManageableUsers]
+  );
+
   // Admin Accounts UI State
   const [adminScopeFilter, setAdminScopeFilter] = useState<'allAdmins' | 'noStudents' | 'allUsers'>('allAdmins');
   const [adminSearchQuery, setAdminSearchQuery] = useState('');
-  const [adminRoleFilter, setAdminRoleFilter] = useState<'all' | 'anyAdmin' | 'full' | 'financial' | 'asset' | 'standard'>('all');
+  const [adminRoleFilter, setAdminRoleFilter] = useState<
+    | 'all'
+    | 'anyAdmin'
+    | 'full'
+    | 'financial'
+    | 'asset'
+    | 'event'
+    | 'volunteer'
+    | 'fundraising'
+    | 'document'
+    | 'standard'
+  >('all');
   const [createAdminModalOpen, setCreateAdminModalOpen] = useState(false);
   const [editAdminModal, setEditAdminModal] = useState<AdminAccountEntry | null>(null);
   const [roleAssignModal, setRoleAssignModal] = useState<AdminAccountEntry | null>(null);
@@ -783,6 +829,10 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       if (adminRoleFilter === 'full' && !roles.includes('full')) return false;
       if (adminRoleFilter === 'financial' && !roles.includes('financial') && !roles.includes('full')) return false;
       if (adminRoleFilter === 'asset' && !roles.includes('asset') && !roles.includes('full')) return false;
+      if (adminRoleFilter === 'event' && !roles.includes('event') && !roles.includes('full')) return false;
+      if (adminRoleFilter === 'volunteer' && !roles.includes('volunteer') && !roles.includes('full')) return false;
+      if (adminRoleFilter === 'fundraising' && !roles.includes('fundraising') && !roles.includes('full')) return false;
+      if (adminRoleFilter === 'document' && !roles.includes('document') && !roles.includes('full')) return false;
       if (adminRoleFilter === 'standard' && roles.length > 0) return false;
       // Search query
       if (adminSearchQuery.trim()) {
@@ -2442,34 +2492,55 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
             </div>
 
             {/* Metric Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 pt-3 border-t border-slate-100">
               <div className="bg-amber-50/70 p-3 rounded-xl border border-amber-100">
                 <span className="text-2xs font-bold uppercase tracking-wider text-amber-600 block mb-0.5">
                   Full Admins
                 </span>
-                <span className="text-xl font-extrabold text-amber-800">{fullAdminCount}</span>
-                <span className="text-2xs text-amber-700 block">All Access + Roles</span>
+                <span className="text-xl font-extrabold text-amber-800 tabular-nums">{fullAdminCount}</span>
+                <span className="text-2xs text-amber-700 block">All Access</span>
               </div>
               <div className="bg-emerald-50/70 p-3 rounded-xl border border-emerald-100">
                 <span className="text-2xs font-bold uppercase tracking-wider text-emerald-600 block mb-0.5">
-                  Financial Access
+                  Financial
                 </span>
-                <span className="text-xl font-extrabold text-emerald-800">{financialAdminCount}</span>
+                <span className="text-xl font-extrabold text-emerald-800 tabular-nums">{financialAdminCount}</span>
                 <span className="text-2xs text-emerald-700 block">Ledgers & Reports</span>
               </div>
               <div className="bg-indigo-50/70 p-3 rounded-xl border border-indigo-100">
                 <span className="text-2xs font-bold uppercase tracking-wider text-indigo-600 block mb-0.5">
-                  Asset Access
+                  Assets
                 </span>
-                <span className="text-xl font-extrabold text-indigo-800">{assetAdminCount}</span>
-                <span className="text-2xs text-indigo-700 block">Inventory & Custody</span>
+                <span className="text-xl font-extrabold text-indigo-800 tabular-nums">{assetAdminCount}</span>
+                <span className="text-2xs text-indigo-700 block">Inventory</span>
               </div>
-              <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
-                <span className="text-2xs font-bold uppercase tracking-wider text-slate-400 block mb-0.5">
-                  Staff Accounts
+              <div className="bg-violet-50/70 p-3 rounded-xl border border-violet-100">
+                <span className="text-2xs font-bold uppercase tracking-wider text-violet-600 block mb-0.5">
+                  Events
                 </span>
-                <span className="text-xl font-extrabold text-slate-800">{noStudentAccounts.length}</span>
-                <span className="text-2xs text-slate-500 block">No Linked Students</span>
+                <span className="text-xl font-extrabold text-violet-800 tabular-nums">{eventAdminCount}</span>
+                <span className="text-2xs text-violet-700 block">Calendar</span>
+              </div>
+              <div className="bg-teal-50/70 p-3 rounded-xl border border-teal-100">
+                <span className="text-2xs font-bold uppercase tracking-wider text-teal-600 block mb-0.5">
+                  Volunteers
+                </span>
+                <span className="text-xl font-extrabold text-teal-800 tabular-nums">{volunteerAdminCount}</span>
+                <span className="text-2xs text-teal-700 block">Shifts & Rosters</span>
+              </div>
+              <div className="bg-rose-50/70 p-3 rounded-xl border border-rose-100">
+                <span className="text-2xs font-bold uppercase tracking-wider text-rose-600 block mb-0.5">
+                  Fundraising
+                </span>
+                <span className="text-xl font-extrabold text-rose-800 tabular-nums">{fundraisingAdminCount}</span>
+                <span className="text-2xs text-rose-700 block">Campaigns</span>
+              </div>
+              <div className="bg-sky-50/70 p-3 rounded-xl border border-sky-100">
+                <span className="text-2xs font-bold uppercase tracking-wider text-sky-600 block mb-0.5">
+                  Documents
+                </span>
+                <span className="text-xl font-extrabold text-sky-800 tabular-nums">{documentAdminCount}</span>
+                <span className="text-2xs text-sky-700 block">Files & Links</span>
               </div>
             </div>
           </div>
@@ -2525,6 +2596,10 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                 <option value="full">Full Admin</option>
                 <option value="financial">Financial Admin</option>
                 <option value="asset">Asset Admin</option>
+                <option value="event">Event Manager</option>
+                <option value="volunteer">Volunteer Manager</option>
+                <option value="fundraising">Fundraising Manager</option>
+                <option value="document">Document Manager</option>
                 <option value="standard">Standard User</option>
               </select>
             </div>

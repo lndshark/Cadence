@@ -12,6 +12,7 @@ import {
   Copy,
   Calendar as CalendarIcon,
   ExternalLink,
+  Edit2,
 } from 'lucide-react';
 import { CalendarEvent, SiteSettings, User, VolunteerSlot } from '../types/ledger';
 import {
@@ -19,7 +20,8 @@ import {
   apiVolunteerUnsignup,
   apiAdminRemoveVolunteerSignup,
 } from '../services/api';
-import { hasAnyAdminRole } from '../utils/permissions';
+import { canManageVolunteers } from '../utils/permissions';
+import { VolunteerShiftsModal } from './VolunteerShiftsModal';
 import {
   getCategoryStyle,
   formatLocalDateKey,
@@ -56,7 +58,7 @@ export const VolunteerView: React.FC<VolunteerViewProps> = ({
   onEventUpdated,
   onShowToast,
 }) => {
-  const canManageEvents = hasAnyAdminRole(activeUser);
+  const canManageEvents = canManageVolunteers(activeUser);
   const calendarLabel = siteSettings.calendarName?.trim() || 'Calendar';
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -66,6 +68,7 @@ export const VolunteerView: React.FC<VolunteerViewProps> = ({
   const [busySlotId, setBusySlotId] = useState<string | null>(null);
   const [removingSignupId, setRemovingSignupId] = useState<string | null>(null);
   const [copiedEventId, setCopiedEventId] = useState<string | null>(null);
+  const [editingShiftsEvent, setEditingShiftsEvent] = useState<CalendarEvent | null>(null);
 
   useEffect(() => {
     if (!initialFilterScope) return;
@@ -502,7 +505,17 @@ export const VolunteerView: React.FC<VolunteerViewProps> = ({
                             )}
                           </div>
 
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                            {canManageEvents && (
+                              <button
+                                type="button"
+                                onClick={() => setEditingShiftsEvent(ev)}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                              >
+                                <Edit2 className="w-3.5 h-3.5 text-slate-400" />
+                                <span>Manage Shifts</span>
+                              </button>
+                            )}
                             {hasAnyVolunteerEmails && (
                               <button
                                 type="button"
@@ -675,6 +688,22 @@ export const VolunteerView: React.FC<VolunteerViewProps> = ({
             );
           })}
         </div>
+      )}
+
+      {/* Volunteer Shifts Manager Modal */}
+      {canManageEvents && (
+        <VolunteerShiftsModal
+          event={editingShiftsEvent}
+          onClose={() => setEditingShiftsEvent(null)}
+          onSaved={updated => {
+            if (onEventUpdated) {
+              onEventUpdated(updated);
+            } else {
+              void onEventsChanged();
+            }
+          }}
+          onShowToast={onShowToast}
+        />
       )}
     </div>
   );

@@ -74,13 +74,13 @@ export const GenericPaymentQrCard: React.FC<GenericPaymentQrCardProps> = ({
 
   const handleDownloadQr = () => {
     if (!qrDataUrl) return;
-    const prefix = (siteSettings.title || 'LedgerSystem').replace(/[^a-zA-Z0-9]+/g, '_');
+    const prefix = (siteSettings.title || 'Cadence').replace(/[^a-zA-Z0-9]+/g, '_');
     downloadQrCode(qrDataUrl, `${prefix}_Public_Payment_QR.png`);
   };
 
   const handleDownloadPoster = async () => {
     if (!qrDataUrl) return;
-    const prefix = (siteSettings.title || 'LedgerSystem').replace(/[^a-zA-Z0-9]+/g, '_');
+    const prefix = (siteSettings.title || 'Cadence').replace(/[^a-zA-Z0-9]+/g, '_');
     await downloadBrandedQrPoster({
       qrCodeDataUrl: qrDataUrl,
       paymentUrl: publicUrl,

@@ -1,7 +1,7 @@
 import path from 'path';
 import fs from 'fs';
 
-export const EMAIL_LOGO_CID = 'org-logo@ledgersystem.local';
+export const EMAIL_LOGO_CID = 'org-logo@cadence.local';
 
 const LOGOS_DIR = path.resolve(process.cwd(), 'uploads/logos');
 const PUBLIC_DIR = path.resolve(process.cwd(), 'public');
@@ -124,7 +124,7 @@ export function resolveOrganizationLogoAttachment(rawLogo?: string | null): Emai
  */
 export function getEmailBranding(db: any): EmailBranding {
   const map = querySettingsMap(db, ['title', 'logo', 'treasurerName', 'treasurerEmail']);
-  const orgTitle = stripEmailHeaderBreaks(map.title || 'LedgerSystem') || 'LedgerSystem';
+  const orgTitle = stripEmailHeaderBreaks(map.title || 'Cadence') || 'Cadence';
   const treasurerName = stripEmailHeaderBreaks(map.treasurerName || 'Treasurer') || 'Treasurer';
   const treasurerEmail = stripEmailHeaderBreaks(map.treasurerEmail || '');
   const logoAttachment = resolveOrganizationLogoAttachment(map.logo);
@@ -155,7 +155,7 @@ export function buildStandardEmailHeaderRowHtml(
     subtitle?: string;
   }
 ): string {
-  const rawOrgTitle = stripEmailHeaderBreaks(branding.orgTitle || 'LedgerSystem') || 'LedgerSystem';
+  const rawOrgTitle = stripEmailHeaderBreaks(branding.orgTitle || 'Cadence') || 'Cadence';
   const safeOrgTitle = escapeEmailHtml(rawOrgTitle);
   const safeTreasurerName = escapeEmailHtml(stripEmailHeaderBreaks(branding.treasurerName || 'Treasurer'));
   const rawEmail = stripEmailHeaderBreaks(branding.treasurerEmail || '');
@@ -170,7 +170,7 @@ export function buildStandardEmailHeaderRowHtml(
       .filter(Boolean)
       .slice(0, 2)
       .map(w => w[0]?.toUpperCase() || '')
-      .join('') || 'LS';
+      .join('') || 'CD';
   const initials = escapeEmailHtml(rawInitials);
 
   const logoCellHtml = branding.hasLogo
@@ -223,7 +223,7 @@ export function buildStandardEmailHeaderText(
     subtitle?: string;
   }
 ): string {
-  const orgTitle = stripEmailHeaderBreaks(branding.orgTitle || 'LedgerSystem');
+  const orgTitle = stripEmailHeaderBreaks(branding.orgTitle || 'Cadence');
   const treasurerName = stripEmailHeaderBreaks(branding.treasurerName || 'Treasurer');
   const treasurerEmail = stripEmailHeaderBreaks(branding.treasurerEmail || '');
   const subtitle = options?.subtitle ? stripEmailHeaderBreaks(options.subtitle) : '';

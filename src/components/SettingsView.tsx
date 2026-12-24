@@ -997,7 +997,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         className="w-4 h-4 rounded object-cover shrink-0"
                       />
                       <span className="text-xs font-medium text-slate-700 truncate">
-                        {formData.title || 'LedgerSystem'}
+                        {formData.title || 'Cadence'}
                       </span>
                     </div>
                     <div className="flex-1"></div>
@@ -1553,7 +1553,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="text-base font-bold text-white leading-tight truncate">
-                      {formData.title?.trim() || 'LedgerSystem'}
+                      {formData.title?.trim() || 'Cadence'}
                     </div>
                     <div className="text-xs text-slate-300 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                       <span>

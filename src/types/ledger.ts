@@ -22,7 +22,14 @@ export interface UserNote {
   updatedAt?: string;
 }
 
-export type AdminRole = 'full' | 'financial' | 'asset';
+export type AdminRole =
+  | 'full'
+  | 'financial'
+  | 'asset'
+  | 'event'
+  | 'volunteer'
+  | 'fundraising'
+  | 'document';
 export type AccountLoginType = 'parent' | 'student';
 export type SessionLoginType = 'primary' | 'parent' | 'student';
 

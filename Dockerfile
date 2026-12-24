@@ -1,5 +1,5 @@
 # ==========================================
-# Multi-Stage Dockerfile for LedgerSystem
+# Multi-Stage Dockerfile for Cadence
 # ==========================================
 
 # ------------------------------------------

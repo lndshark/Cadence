@@ -79,7 +79,7 @@ export async function restoreDbFromBuffer(buffer: Buffer): Promise<void> {
   const tableNames = (tablesRes[0]?.values || []).map(row => String(row[0]));
 
   if (!tableNames.includes('users') || !tableNames.includes('transactions')) {
-    throw new Error('Database is missing required LedgerSystem tables (users, transactions).');
+    throw new Error('Database is missing required Cadence tables (users, transactions).');
   }
 
   // Ensure schema migrations/defaults
@@ -673,7 +673,7 @@ function initSchema(db: Database) {
 
   // Seed default settings if empty
   const defaultSettings: Record<string, string> = {
-    title: 'LedgerSystem',
+    title: 'Cadence',
     treasurerName: 'System Admin',
     treasurerEmail: 'admin@example.com',
     reminderTemplate: 'Dear {name},\n\nThis is a friendly reminder that your student account currently has an outstanding balance of {balance}. Please review your dashboard statement at your earliest convenience.\n\nThank you,\n{treasurerName}',
@@ -712,6 +712,9 @@ function initSchema(db: Database) {
       db.run('INSERT INTO settings (key, value) VALUES (?, ?)', [k, v]);
     }
   }
+
+  // Migrate untouched legacy default brand title to Cadence (leaves any custom org title intact)
+  db.run("UPDATE settings SET value = 'Cadence' WHERE key = 'title' AND value = 'LedgerSystem'");
 
   // Only sync mirrored master transactions on startup if mirroring is enabled
   const mirrorSettingCheck = db.exec("SELECT value FROM settings WHERE key = 'masterAccountMirroring'");

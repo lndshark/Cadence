@@ -757,7 +757,7 @@ export const SquarePaymentModal: React.FC<SquarePaymentModalProps> = ({
                   )}
                 </button>
                 <p className="text-[11px] text-center text-slate-400 mt-2">
-                  Transaction is processed via Square and instantly reflected in {siteSettings.title || 'LedgerSystem'}.
+                  Transaction is processed via Square and instantly reflected in {siteSettings.title || 'Cadence'}.
                 </p>
               </div>
             </form>

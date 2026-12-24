@@ -266,7 +266,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             className="text-2xl font-bold text-slate-800"
             style={{ fontFamily: siteSettings.titleFont || 'Inter' }}
           >
-            {siteSettings.title || 'LedgerSystem'}
+            {siteSettings.title || 'Cadence'}
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             {viewMode === 'login' && 'Sign in to your account'}
@@ -296,7 +296,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         {viewMode === 'forgot' && (
           <form onSubmit={handleForgotPasswordSubmit} className="space-y-4 animate-in fade-in duration-200">
             <div className="p-3.5 bg-blue-50/70 border border-blue-100 rounded-xl text-xs text-blue-900 leading-relaxed">
-              Enter the email address registered with your student or staff ledger account. We will dispatch a 6-digit verification code to reset your password.
+              Enter the email address registered with your student or staff account. We will dispatch a 6-digit verification code to reset your password.
             </div>
 
             <div>

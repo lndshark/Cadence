@@ -1,10 +1,10 @@
 services:
-  ledger:
+  cadence:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ledger-app:latest
-    container_name: ledger-app
+    image: cadence-app:latest
+    container_name: cadence-app
     restart: unless-stopped
     ports:
       - "${HOST_PORT:-3000}:3000"
@@ -12,9 +12,9 @@ services:
       - NODE_ENV=production
       - PORT=3000
     volumes:
-      # Persistent database storage (keeps all accounts, students, transactions)
+      # Persistent database storage (keeps all accounts, events, volunteers, fundraisers, etc.)
       - ./data:/app/data
-      # Persistent uploads (logos, receipts)
+      # Persistent uploads (logos, receipts, attached documents & images)
       - ./uploads:/app/uploads
       # Persistent backups (automated & manual SQLite backups)
       - ./backups:/app/backups

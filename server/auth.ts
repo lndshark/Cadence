@@ -4,10 +4,25 @@ import path from 'path';
 import type { Request, Response } from 'express';
 import type { Database } from 'sql.js';
 
-export type AdminRole = 'full' | 'financial' | 'asset';
+export type AdminRole =
+  | 'full'
+  | 'financial'
+  | 'asset'
+  | 'event'
+  | 'volunteer'
+  | 'fundraising'
+  | 'document';
 export type LoginType = 'primary' | 'parent' | 'student';
 
-export const VALID_ADMIN_ROLES: readonly AdminRole[] = ['full', 'financial', 'asset'] as const;
+export const VALID_ADMIN_ROLES: readonly AdminRole[] = [
+  'full',
+  'financial',
+  'asset',
+  'event',
+  'volunteer',
+  'fundraising',
+  'document',
+] as const;
 
 export interface AuthenticatedActor {
   id: string;
@@ -80,8 +95,8 @@ export function normalizeAdminRoles(
   if (parsed !== null) {
     const validSet = new Set<AdminRole>();
     for (const item of parsed) {
-      if (item === 'full' || item === 'financial' || item === 'asset') {
-        validSet.add(item);
+      if (typeof item === 'string' && (VALID_ADMIN_ROLES as readonly string[]).includes(item)) {
+        validSet.add(item as AdminRole);
       }
     }
     if (validSet.has('full')) {
@@ -103,14 +118,14 @@ export function validateIncomingRoles(rawRoles: unknown): {
   }
   const seen = new Set<AdminRole>();
   for (const item of rawRoles) {
-    if (item !== 'full' && item !== 'financial' && item !== 'asset') {
+    if (typeof item !== 'string' || !(VALID_ADMIN_ROLES as readonly string[]).includes(item)) {
       return {
         valid: false,
         roles: [],
-        error: `Invalid admin role "${String(item)}". Allowed roles: full, financial, asset.`,
+        error: `Invalid admin role "${String(item)}". Allowed roles: ${VALID_ADMIN_ROLES.join(', ')}.`,
       };
     }
-    seen.add(item);
+    seen.add(item as AdminRole);
   }
   if (seen.has('full')) {
     return { valid: true, roles: ['full'] };
@@ -395,13 +410,24 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
     return { mode: 'roles', roles: ['full', 'financial', 'asset'], label: 'Admin' };
   }
 
-  // 3b. Native Calendar Event mutations & Admin volunteer roster management (any Admin role: Full, Financial, or Asset)
+  // 3b. Native Calendar Event mutations (Event Manager or Full Admin)
   if (
     (m === 'POST' && p === '/calendar/events') ||
-    ((m === 'PUT' || m === 'DELETE') && /^\/calendar\/events\/[^/]+$/.test(p)) ||
+    ((m === 'PUT' || m === 'DELETE') && /^\/calendar\/events\/[^/]+$/.test(p))
+  ) {
+    return { mode: 'roles', roles: ['event'], label: 'Event Manager or Full Admin' };
+  }
+
+  // 3b-vol. Volunteer shift configuration & roster coordination (Volunteer Manager, Event Manager, or Full Admin)
+  if (
+    (m === 'PUT' && /^\/calendar\/events\/[^/]+\/volunteer$/.test(p)) ||
     (m === 'DELETE' && /^\/calendar\/events\/[^/]+\/volunteer\/signups\/[^/]+$/.test(p))
   ) {
-    return { mode: 'roles', roles: ['full', 'financial', 'asset'], label: 'Admin' };
+    return {
+      mode: 'roles',
+      roles: ['event', 'volunteer'],
+      label: 'Volunteer Manager, Event Manager, or Full Admin',
+    };
   }
 
   // 3c. Volunteer self-service one-click signup / un-signup (any authenticated user)
@@ -409,7 +435,7 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
     return { mode: 'auth' };
   }
 
-  // 3d. Fundraising Dashboard (all authenticated users have read access; Admins manage campaigns & progress)
+  // 3d. Fundraising Dashboard (all authenticated users have read access; Fundraising Manager or Full Admin manage campaigns & progress)
   if (m === 'GET' && p === '/fundraisers') {
     return { mode: 'auth' };
   }
@@ -418,10 +444,10 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
     ((m === 'PUT' || m === 'DELETE') && /^\/fundraisers\/[^/]+$/.test(p)) ||
     (m === 'PATCH' && /^\/fundraisers\/[^/]+\/progress$/.test(p))
   ) {
-    return { mode: 'roles', roles: ['full', 'financial', 'asset'], label: 'Admin' };
+    return { mode: 'roles', roles: ['fundraising'], label: 'Fundraising Manager or Full Admin' };
   }
 
-  // 3e. Document Management (all authenticated users have read/download access; Admins upload, edit, delete & attach)
+  // 3e. Document Management (all authenticated users have read/download access; Document Manager manages library; entity-scoped attachments checked in handler)
   if (
     m === 'GET' &&
     (p === '/documents' || /^\/documents\/[^/]+\/file$/.test(p))
@@ -429,11 +455,17 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
     return { mode: 'auth' };
   }
   if (
-    (m === 'POST' && (p === '/documents' || p === '/documents/attachments')) ||
-    ((m === 'PUT' || m === 'DELETE') && /^\/documents\/[^/]+$/.test(p)) ||
-    (m === 'DELETE' && p === '/documents/attachments')
+    (m === 'POST' && p === '/documents') ||
+    ((m === 'PUT' || m === 'DELETE') && /^\/documents\/[^/]+$/.test(p))
   ) {
-    return { mode: 'roles', roles: ['full', 'financial', 'asset'], label: 'Admin' };
+    return { mode: 'roles', roles: ['document'], label: 'Document Manager or Full Admin' };
+  }
+  if ((m === 'POST' || m === 'DELETE') && p === '/documents/attachments') {
+    return {
+      mode: 'roles',
+      roles: ['document', 'event', 'fundraising'],
+      label: 'Document Manager, Event Manager, Fundraising Manager, or Full Admin',
+    };
   }
 
   // 4. Asset Management mutation & custody history routes (Asset Admin or Full Admin)

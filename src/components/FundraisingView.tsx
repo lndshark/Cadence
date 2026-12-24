@@ -31,7 +31,11 @@ import {
   apiDeleteFundraiser,
   FundraiserMutationPayload,
 } from '../services/api';
-import { hasAnyAdminRole } from '../utils/permissions';
+import {
+  canManageFundraising,
+  canManageDocuments,
+  canManageFundraiserAttachments,
+} from '../utils/permissions';
 import { formatLocalDateKey, parseLocalDateStr } from '../utils/calendarCategories';
 
 interface FundraisingViewProps {
@@ -244,7 +248,9 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
   onDocumentsChanged,
   onShowToast,
 }) => {
-  const isAdmin = hasAnyAdminRole(activeUser);
+  const isAdmin = canManageFundraising(activeUser);
+  const canAttachDocuments = canManageFundraiserAttachments(activeUser);
+  const canUploadDocuments = canManageDocuments(activeUser);
   const calendarEnabled = siteSettings.calendarEnabled !== false;
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -1051,7 +1057,8 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
                     entityId={fundraiser.id}
                     attachments={fundraiser.attachments || []}
                     libraryDocuments={documents}
-                    canManage={isAdmin}
+                    canManage={canAttachDocuments}
+                    canUpload={canUploadDocuments}
                     compact
                     onAttachmentsUpdated={() => {
                       void onFundraisersChanged();
@@ -1422,6 +1429,7 @@ export const FundraisingView: React.FC<FundraisingViewProps> = ({
                   setFormState(prev => ({ ...prev, attachmentIds: nextIds }))
                 }
                 libraryDocuments={documents}
+                canUpload={canUploadDocuments}
                 onDocumentUploaded={() => {
                   void onDocumentsChanged?.();
                 }}

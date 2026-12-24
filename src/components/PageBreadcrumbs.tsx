@@ -1,7 +1,15 @@
 import React from 'react';
 import { ArrowLeft, ChevronRight, Home } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
-import { canManageFinances, canManageAssets, hasAnyAdminRole } from '../utils/permissions';
+import {
+  canManageFinances,
+  canManageAssets,
+  canManageEvents,
+  canManageVolunteers,
+  canManageFundraising,
+  canManageDocuments,
+  hasAnyAdminRole,
+} from '../utils/permissions';
 
 export interface NavEntry {
   view: string;
@@ -63,12 +71,35 @@ export function getViewLabel(
   }
 }
 
-export function getHomeEntry(activeUser: User, assetManagementEnabled = true): NavEntry {
+export function getHomeEntry(
+  activeUser: User,
+  assetManagementEnabled = true,
+  options?: {
+    calendarEnabled?: boolean;
+    volunteerSignupsEnabled?: boolean;
+    fundraisingEnabled?: boolean;
+  }
+): NavEntry {
+  const calendarEnabled = options?.calendarEnabled !== false;
+  const volunteerEnabled = calendarEnabled && options?.volunteerSignupsEnabled !== false;
+  const fundraisingEnabled = options?.fundraisingEnabled !== false;
   if (canManageFinances(activeUser)) {
     return { view: 'admin', userId: null };
   }
   if (canManageAssets(activeUser) && assetManagementEnabled) {
     return { view: 'assets', userId: null };
+  }
+  if (canManageEvents(activeUser) && calendarEnabled) {
+    return { view: 'calendar', userId: null };
+  }
+  if (canManageVolunteers(activeUser) && volunteerEnabled) {
+    return { view: 'volunteer', userId: null };
+  }
+  if (canManageFundraising(activeUser) && fundraisingEnabled) {
+    return { view: 'fundraising', userId: null };
+  }
+  if (canManageDocuments(activeUser)) {
+    return { view: 'documents', userId: null };
   }
   return { view: 'user', userId: activeUser.id };
 }
@@ -95,7 +126,11 @@ export function buildBreadcrumbs(params: {
 }): BreadcrumbItem[] {
   const { currentEntry, previousEntry, activeUser, users, siteSettings } = params;
   const assetManagementEnabled = siteSettings.assetManagementEnabled !== false;
-  const homeEntry = getHomeEntry(activeUser, assetManagementEnabled);
+  const homeEntry = getHomeEntry(activeUser, assetManagementEnabled, {
+    calendarEnabled: siteSettings.calendarEnabled !== false,
+    volunteerSignupsEnabled: siteSettings.volunteerSignupsEnabled !== false,
+    fundraisingEnabled: siteSettings.fundraisingEnabled !== false,
+  });
   const homeLabel = getViewLabel(homeEntry, activeUser, users, siteSettings);
 
   // At home root
@@ -161,7 +196,11 @@ export const PageBreadcrumbs: React.FC<PageBreadcrumbsProps> = ({
   onNavigateCrumb,
 }) => {
   const assetManagementEnabled = siteSettings.assetManagementEnabled !== false;
-  const homeEntry = getHomeEntry(activeUser, assetManagementEnabled);
+  const homeEntry = getHomeEntry(activeUser, assetManagementEnabled, {
+    calendarEnabled: siteSettings.calendarEnabled !== false,
+    volunteerSignupsEnabled: siteSettings.volunteerSignupsEnabled !== false,
+    fundraisingEnabled: siteSettings.fundraisingEnabled !== false,
+  });
   const isAtHome = isSameNavEntry(currentEntry, homeEntry, activeUser.id);
   const canGoBack = Boolean(previousEntry) || !isAtHome;
 

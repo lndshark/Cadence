@@ -1,8 +1,8 @@
-# LedgerSystem
+# Cadence
 
-A self-hosted financial ledger, fee assessment, and online payment portal built for school booster clubs, band/activity programs, and student organizations.
+A self-hosted operations, finance, and community platform built for band boosters, school activity programs, and community organizations.
 
-LedgerSystem manages individual student balances, multi-student family accounts, an optional organizational Master Account with automatic payment mirroring, CSV balance reconciliation, rate-limited email statements, and a public no-login payment & donation portal with scannable QR codes.
+Cadence brings together student accounts and financial ledgers, multi-student family accounts, an optional organizational Master Account with automatic payment mirroring, asset and music library management, events calendar, volunteer coordination, fundraising campaigns, document management, and a public no-login payment & donation portal with scannable QR codes.
 
 ---
 
@@ -82,7 +82,7 @@ See [`DOCKER_GUIDE.md`](./DOCKER_GUIDE.md) for persistent volumes, custom ports,
 
 ## Initial Administrator Sign-In
 
-On a fresh database, LedgerSystem seeds an initial administrator account:
+On a fresh database, Cadence seeds an initial administrator account:
 
 - **Email:** `admin@example.com`
 - **Password:** `123admin!`

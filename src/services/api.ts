@@ -1,4 +1,4 @@
-import { User, AdminRole, AccountLogin, AccountLoginType, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus, Fundraiser, FundraiserStatus, DocumentItem, DocumentEntityType } from '../types/ledger';
+import { User, AdminRole, AccountLogin, AccountLoginType, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, VolunteerSlotInput, Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus, Fundraiser, FundraiserStatus, DocumentItem, DocumentEntityType } from '../types/ledger';
 
 const API_BASE = '/api';
 const AUTH_TOKEN_STORAGE_KEY = 'ledger_auth_token_v1';
@@ -1283,6 +1283,29 @@ export async function apiAdminRemoveVolunteerSignup(
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to remove volunteer');
+  }
+  return data.event;
+}
+
+export async function apiUpdateEventVolunteerConfig(
+  eventId: string,
+  payload: {
+    volunteerEnabled: boolean;
+    volunteerInstructions?: string | null;
+    volunteerSlots?: VolunteerSlotInput[];
+  }
+): Promise<CalendarEvent> {
+  const res = await authFetch(
+    `${API_BASE}/calendar/events/${encodeURIComponent(eventId)}/volunteer`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update volunteer configuration');
   }
   return data.event;
 }

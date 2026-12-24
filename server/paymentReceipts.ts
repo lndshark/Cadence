@@ -108,7 +108,7 @@ export function buildPublicPaymentReceiptEmail(
   params: PublicReceiptEmailParams
 ): GeneratedReceiptEmail {
   const isDonation = params.paymentType === 'donation';
-  const orgTitle = stripHeaderBreaks(params.orgTitle || 'LedgerSystem') || 'LedgerSystem';
+  const orgTitle = stripHeaderBreaks(params.orgTitle || 'Cadence') || 'Cadence';
   const treasurerName = stripHeaderBreaks(params.treasurerName || 'Treasurer') || 'Treasurer';
   const treasurerEmail = stripHeaderBreaks(params.treasurerEmail || '');
   const currency = (params.currency || 'USD').toUpperCase().trim() || 'USD';

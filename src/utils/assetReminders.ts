@@ -50,7 +50,7 @@ export function renderAssetReminderEmail(params: {
     '{location}': asset.location?.trim() || 'the storage room',
     '{condition}': asset.condition || 'Good',
     '{treasurerName}': siteSettings.treasurerName || 'System Admin',
-    '{organization}': siteSettings.title || 'LedgerSystem',
+    '{organization}': siteSettings.title || 'Cadence',
   };
 
   const applyTokens = (input: string) => {

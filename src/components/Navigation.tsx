@@ -31,6 +31,7 @@ import {
   canManageFinances,
   canManageAssets,
   canManageSettings,
+  getAdminRoles,
   isFullAdmin,
   hasAnyAdminRole,
   getPrimaryRoleLabel,
@@ -157,6 +158,7 @@ export const Navigation: React.FC<NavigationProps> = ({
     siteSettings.musicLibraryEnabled !== false;
   const showSettings = canManageSettings(activeUser);
   const isAnyAdmin = hasAnyAdminRole(activeUser);
+  const activeRoles = getAdminRoles(activeUser);
   const roleLabel = getPrimaryRoleLabel(activeUser);
   const showManagementHeader = showFinancial || showAssets || showSettings;
   const mobilePageTitle = getMobileViewTitle(currentView, siteSettings);
@@ -313,7 +315,7 @@ export const Navigation: React.FC<NavigationProps> = ({
             className="font-bold text-sm truncate"
             style={{ fontFamily: siteSettings.titleFont || 'Inter' }}
           >
-            {siteSettings.title || 'LedgerSystem'}
+            {siteSettings.title || 'Cadence'}
           </span>
         </div>
 
@@ -384,7 +386,7 @@ export const Navigation: React.FC<NavigationProps> = ({
                 src={siteSettings.logo || DEFAULT_LOGO_URL}
                 alt="Logo"
                 onError={handleLogoImageError}
-                title={isDesktopCollapsed ? siteSettings.title || 'LedgerSystem' : undefined}
+                title={isDesktopCollapsed ? siteSettings.title || 'Cadence' : undefined}
                 className="w-9 h-9 rounded-xl object-cover bg-white shrink-0 shadow-md"
               />
               <div className={`truncate min-w-0 ${isDesktopCollapsed ? 'md:hidden' : ''}`}>
@@ -392,7 +394,7 @@ export const Navigation: React.FC<NavigationProps> = ({
                   className="truncate text-base"
                   style={{ fontFamily: siteSettings.titleFont || 'Inter' }}
                 >
-                  {siteSettings.title || 'LedgerSystem'}
+                  {siteSettings.title || 'Cadence'}
                 </div>
                 <div className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
                   {isAnyAdmin ? (
@@ -400,19 +402,35 @@ export const Navigation: React.FC<NavigationProps> = ({
                       className={`flex items-center gap-1 truncate ${
                         isFullAdmin(activeUser)
                           ? 'text-amber-400'
-                          : showFinancial && showAssets
+                          : activeRoles.length > 1
                           ? 'text-teal-400'
-                          : showFinancial
+                          : activeRoles.includes('financial')
                           ? 'text-emerald-400'
-                          : 'text-indigo-400'
+                          : activeRoles.includes('asset')
+                          ? 'text-indigo-400'
+                          : activeRoles.includes('event')
+                          ? 'text-violet-400'
+                          : activeRoles.includes('volunteer')
+                          ? 'text-teal-400'
+                          : activeRoles.includes('fundraising')
+                          ? 'text-rose-400'
+                          : 'text-sky-400'
                       }`}
                     >
                       {isFullAdmin(activeUser) ? (
                         <Shield className="w-3 h-3 shrink-0" />
-                      ) : showFinancial ? (
+                      ) : activeRoles.includes('financial') ? (
                         <DollarSign className="w-3 h-3 shrink-0" />
-                      ) : (
+                      ) : activeRoles.includes('asset') ? (
                         <Package className="w-3 h-3 shrink-0" />
+                      ) : activeRoles.includes('event') ? (
+                        <CalendarIcon className="w-3 h-3 shrink-0" />
+                      ) : activeRoles.includes('volunteer') ? (
+                        <UserCheck className="w-3 h-3 shrink-0" />
+                      ) : activeRoles.includes('fundraising') ? (
+                        <TrendingUp className="w-3 h-3 shrink-0" />
+                      ) : (
+                        <FolderOpen className="w-3 h-3 shrink-0" />
                       )}
                       <span className="truncate">{roleLabel}</span>
                     </span>

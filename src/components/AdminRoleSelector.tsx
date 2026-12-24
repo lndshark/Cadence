@@ -1,7 +1,16 @@
 import React from 'react';
-import { Shield, DollarSign, Package, Check } from 'lucide-react';
+import {
+  Shield,
+  DollarSign,
+  Package,
+  Calendar,
+  UserCheck,
+  TrendingUp,
+  FolderOpen,
+  Check,
+} from 'lucide-react';
 import type { AdminRole } from '../types/ledger';
-import { ADMIN_ROLE_DEFINITIONS } from '../utils/permissions';
+import { ADMIN_ROLE_DEFINITIONS, SCOPED_ADMIN_ROLES } from '../utils/permissions';
 
 interface AdminRoleSelectorProps {
   roles: AdminRole[];
@@ -9,6 +18,88 @@ interface AdminRoleSelectorProps {
   disabled?: boolean;
   disableFullUncheck?: boolean;
   compact?: boolean;
+}
+
+type ScopedRole = Exclude<AdminRole, 'full'>;
+
+const SCOPED_ROLE_STYLES: Record<
+  ScopedRole,
+  {
+    activeCard: string;
+    fullIncludedCard: string;
+    activeCheck: string;
+    fullIncludedCheck: string;
+    iconClass: string;
+    includedText: string;
+  }
+> = {
+  financial: {
+    activeCard: 'bg-emerald-50/80 border-emerald-300 ring-1 ring-emerald-300/60',
+    fullIncludedCard: 'bg-emerald-50/40 border-emerald-200/80',
+    activeCheck: 'bg-emerald-600 border-emerald-600 text-white',
+    fullIncludedCheck: 'bg-emerald-500/70 border-emerald-500/70 text-white',
+    iconClass: 'text-emerald-600',
+    includedText: 'text-emerald-700',
+  },
+  asset: {
+    activeCard: 'bg-indigo-50/80 border-indigo-300 ring-1 ring-indigo-300/60',
+    fullIncludedCard: 'bg-indigo-50/40 border-indigo-200/80',
+    activeCheck: 'bg-indigo-600 border-indigo-600 text-white',
+    fullIncludedCheck: 'bg-indigo-500/70 border-indigo-500/70 text-white',
+    iconClass: 'text-indigo-600',
+    includedText: 'text-indigo-700',
+  },
+  event: {
+    activeCard: 'bg-violet-50/80 border-violet-300 ring-1 ring-violet-300/60',
+    fullIncludedCard: 'bg-violet-50/40 border-violet-200/80',
+    activeCheck: 'bg-violet-600 border-violet-600 text-white',
+    fullIncludedCheck: 'bg-violet-500/70 border-violet-500/70 text-white',
+    iconClass: 'text-violet-600',
+    includedText: 'text-violet-700',
+  },
+  volunteer: {
+    activeCard: 'bg-teal-50/80 border-teal-300 ring-1 ring-teal-300/60',
+    fullIncludedCard: 'bg-teal-50/40 border-teal-200/80',
+    activeCheck: 'bg-teal-600 border-teal-600 text-white',
+    fullIncludedCheck: 'bg-teal-500/70 border-teal-500/70 text-white',
+    iconClass: 'text-teal-600',
+    includedText: 'text-teal-700',
+  },
+  fundraising: {
+    activeCard: 'bg-rose-50/80 border-rose-300 ring-1 ring-rose-300/60',
+    fullIncludedCard: 'bg-rose-50/40 border-rose-200/80',
+    activeCheck: 'bg-rose-600 border-rose-600 text-white',
+    fullIncludedCheck: 'bg-rose-500/70 border-rose-500/70 text-white',
+    iconClass: 'text-rose-600',
+    includedText: 'text-rose-700',
+  },
+  document: {
+    activeCard: 'bg-sky-50/80 border-sky-300 ring-1 ring-sky-300/60',
+    fullIncludedCard: 'bg-sky-50/40 border-sky-200/80',
+    activeCheck: 'bg-sky-600 border-sky-600 text-white',
+    fullIncludedCheck: 'bg-sky-500/70 border-sky-500/70 text-white',
+    iconClass: 'text-sky-600',
+    includedText: 'text-sky-700',
+  },
+};
+
+function renderRoleIcon(role: AdminRole, className: string) {
+  switch (role) {
+    case 'full':
+      return <Shield className={className} />;
+    case 'financial':
+      return <DollarSign className={className} />;
+    case 'asset':
+      return <Package className={className} />;
+    case 'event':
+      return <Calendar className={className} />;
+    case 'volunteer':
+      return <UserCheck className={className} />;
+    case 'fundraising':
+      return <TrendingUp className={className} />;
+    case 'document':
+      return <FolderOpen className={className} />;
+  }
 }
 
 export const AdminRoleSelector: React.FC<AdminRoleSelectorProps> = ({
@@ -19,8 +110,6 @@ export const AdminRoleSelector: React.FC<AdminRoleSelectorProps> = ({
   compact = false,
 }) => {
   const hasFull = roles.includes('full');
-  const hasFinancial = hasFull || roles.includes('financial');
-  const hasAsset = hasFull || roles.includes('asset');
 
   const toggleFull = () => {
     if (disabled) return;
@@ -32,14 +121,12 @@ export const AdminRoleSelector: React.FC<AdminRoleSelectorProps> = ({
     }
   };
 
-  const toggleScoped = (role: 'financial' | 'asset') => {
+  const toggleScoped = (role: ScopedRole) => {
     if (disabled) return;
     if (hasFull) {
-      // Switching from Full Admin down to scoped roles
+      // Switching from Full Admin down to scoped roles: keep all other scoped roles active
       if (disableFullUncheck) return;
-      // Keep the other scoped role so unchecking one leaves the other active
-      const other: 'financial' | 'asset' = role === 'financial' ? 'asset' : 'financial';
-      onChange([other]);
+      onChange(SCOPED_ADMIN_ROLES.filter(r => r !== role));
       return;
     }
 
@@ -49,10 +136,7 @@ export const AdminRoleSelector: React.FC<AdminRoleSelectorProps> = ({
     } else {
       next.add(role);
     }
-    const ordered: AdminRole[] = [];
-    if (next.has('financial')) ordered.push('financial');
-    if (next.has('asset')) ordered.push('asset');
-    onChange(ordered);
+    onChange(SCOPED_ADMIN_ROLES.filter(r => next.has(r)));
   };
 
   return (
@@ -106,101 +190,56 @@ export const AdminRoleSelector: React.FC<AdminRoleSelectorProps> = ({
 
       {/* Scoped Roles */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        {/* Financial Admin */}
-        <button
-          type="button"
-          disabled={disabled || (hasFull && disableFullUncheck)}
-          onClick={() => toggleScoped('financial')}
-          className={`text-left rounded-xl border transition-all flex items-start gap-2.5 ${
-            compact ? 'p-2.5' : 'p-3'
-          } ${
-            hasFinancial
-              ? hasFull
-                ? 'bg-emerald-50/40 border-emerald-200/80'
-                : 'bg-emerald-50/80 border-emerald-300 ring-1 ring-emerald-300/60'
-              : 'bg-white border-slate-200 hover:bg-slate-50'
-          } ${
-            disabled || (hasFull && disableFullUncheck)
-              ? 'opacity-65 cursor-not-allowed'
-              : 'cursor-pointer'
-          }`}
-        >
-          <div
-            className={`mt-0.5 w-4 h-4 rounded flex items-center justify-center shrink-0 border transition-colors ${
-              hasFinancial
-                ? hasFull
-                  ? 'bg-emerald-500/70 border-emerald-500/70 text-white'
-                  : 'bg-emerald-600 border-emerald-600 text-white'
-                : 'bg-white border-slate-300'
-            }`}
-          >
-            {hasFinancial && <Check className="w-3 h-3 stroke-[3]" />}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              <DollarSign className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span className="text-xs font-bold text-slate-800">
-                {ADMIN_ROLE_DEFINITIONS.financial.label}
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-              Ledgers, transactions, fees, reports, student directory & balance reminders.
-            </p>
-            {hasFull && (
-              <span className="inline-block text-[10px] font-medium text-emerald-700 mt-1">
-                Included with Full Admin
-              </span>
-            )}
-          </div>
-        </button>
+        {SCOPED_ADMIN_ROLES.map(role => {
+          const def = ADMIN_ROLE_DEFINITIONS[role];
+          const styles = SCOPED_ROLE_STYLES[role];
+          const isChecked = hasFull || roles.includes(role);
+          const isLocked = disabled || (hasFull && disableFullUncheck);
 
-        {/* Asset Admin */}
-        <button
-          type="button"
-          disabled={disabled || (hasFull && disableFullUncheck)}
-          onClick={() => toggleScoped('asset')}
-          className={`text-left rounded-xl border transition-all flex items-start gap-2.5 ${
-            compact ? 'p-2.5' : 'p-3'
-          } ${
-            hasAsset
-              ? hasFull
-                ? 'bg-indigo-50/40 border-indigo-200/80'
-                : 'bg-indigo-50/80 border-indigo-300 ring-1 ring-indigo-300/60'
-              : 'bg-white border-slate-200 hover:bg-slate-50'
-          } ${
-            disabled || (hasFull && disableFullUncheck)
-              ? 'opacity-65 cursor-not-allowed'
-              : 'cursor-pointer'
-          }`}
-        >
-          <div
-            className={`mt-0.5 w-4 h-4 rounded flex items-center justify-center shrink-0 border transition-colors ${
-              hasAsset
-                ? hasFull
-                  ? 'bg-indigo-500/70 border-indigo-500/70 text-white'
-                  : 'bg-indigo-600 border-indigo-600 text-white'
-                : 'bg-white border-slate-300'
-            }`}
-          >
-            {hasAsset && <Check className="w-3 h-3 stroke-[3]" />}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              <Package className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-              <span className="text-xs font-bold text-slate-800">
-                {ADMIN_ROLE_DEFINITIONS.asset.label}
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-              Instruments, equipment, check-in/out custody, history & return reminders.
-            </p>
-            {hasFull && (
-              <span className="inline-block text-[10px] font-medium text-indigo-700 mt-1">
-                Included with Full Admin
-              </span>
-            )}
-          </div>
-        </button>
+          return (
+            <button
+              key={role}
+              type="button"
+              disabled={isLocked}
+              onClick={() => toggleScoped(role)}
+              className={`text-left rounded-xl border transition-all flex items-start gap-2.5 ${
+                compact ? 'p-2.5' : 'p-3'
+              } ${
+                isChecked
+                  ? hasFull
+                    ? styles.fullIncludedCard
+                    : styles.activeCard
+                  : 'bg-white border-slate-200 hover:bg-slate-50'
+              } ${isLocked ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'}`}
+            >
+              <div
+                className={`mt-0.5 w-4 h-4 rounded flex items-center justify-center shrink-0 border transition-colors ${
+                  isChecked
+                    ? hasFull
+                      ? styles.fullIncludedCheck
+                      : styles.activeCheck
+                    : 'bg-white border-slate-300'
+                }`}
+              >
+                {isChecked && <Check className="w-3 h-3 stroke-[3]" />}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  {renderRoleIcon(role, `w-3.5 h-3.5 shrink-0 ${styles.iconClass}`)}
+                  <span className="text-xs font-bold text-slate-800">{def.label}</span>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                  {def.compactSummary}
+                </p>
+                {hasFull && (
+                  <span className={`inline-block text-[10px] font-medium mt-1 ${styles.includedText}`}>
+                    Included with Full Admin
+                  </span>
+                )}
+              </div>
+            </button>
+          );
+        })}
       </div>
 
       {roles.length === 0 && (
@@ -234,14 +273,13 @@ export const AdminRoleBadges: React.FC<AdminRoleBadgesProps> = ({ roles, size = 
     <div className="inline-flex items-center flex-wrap gap-1">
       {roles.map(role => {
         const def = ADMIN_ROLE_DEFINITIONS[role];
+        if (!def) return null;
         return (
           <span
             key={role}
             className={`inline-flex items-center gap-1 rounded-lg font-bold border ${def.badgeClass} ${paddingClass}`}
           >
-            {role === 'full' && <Shield className="w-3 h-3 shrink-0" />}
-            {role === 'financial' && <DollarSign className="w-3 h-3 shrink-0" />}
-            {role === 'asset' && <Package className="w-3 h-3 shrink-0" />}
+            {renderRoleIcon(role, 'w-3 h-3 shrink-0')}
             <span>{def.label}</span>
           </span>
         );

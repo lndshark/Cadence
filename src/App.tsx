@@ -79,7 +79,7 @@ export default function App() {
   const [creditCategories, setCreditCategories] = useState<string[]>(['Fees', 'Fundraiser', 'Donation']);
   const [debitCategories, setDebitCategories] = useState<string[]>(['Uniform & Gear', 'Travel', 'Equipment']);
   const [siteSettings, setSiteSettings] = useState<SiteSettings>({
-    title: 'LedgerSystem',
+    title: 'Cadence',
     treasurerName: 'System Admin',
     treasurerEmail: 'admin@example.com',
     reminderTemplate: 'Dear {name},\n\nThis is a friendly reminder that your student account currently has an outstanding balance of {balance}. Please review your dashboard statement at your earliest convenience.\n\nThank you,\n{treasurerName}',
@@ -235,14 +235,24 @@ export default function App() {
         return prev.slice(0, -1);
       }
       if (!effectiveUser) return prev;
-      const home = getHomeEntry(effectiveUser, siteSettings.assetManagementEnabled !== false);
+      const home = getHomeEntry(effectiveUser, siteSettings.assetManagementEnabled !== false, {
+        calendarEnabled: siteSettings.calendarEnabled !== false,
+        volunteerSignupsEnabled: siteSettings.volunteerSignupsEnabled !== false,
+        fundraisingEnabled: siteSettings.fundraisingEnabled !== false,
+      });
       const top = prev[0];
       if (!top || !isSameNavEntry(top, home, effectiveUser.id)) {
         return [home];
       }
       return prev;
     });
-  }, [effectiveUser, siteSettings.assetManagementEnabled]);
+  }, [
+    effectiveUser,
+    siteSettings.assetManagementEnabled,
+    siteSettings.calendarEnabled,
+    siteSettings.volunteerSignupsEnabled,
+    siteSettings.fundraisingEnabled,
+  ]);
 
   const navigateToBreadcrumb = useCallback(
     (target: NavEntry) => {
@@ -284,7 +294,11 @@ export default function App() {
           navigateTo('user', { userId: activeUser.id, resetHistory: true });
         }
       } else {
-        const adminHome = getHomeEntry(activeUser, siteSettings.assetManagementEnabled !== false);
+        const adminHome = getHomeEntry(activeUser, siteSettings.assetManagementEnabled !== false, {
+          calendarEnabled: siteSettings.calendarEnabled !== false,
+          volunteerSignupsEnabled: siteSettings.volunteerSignupsEnabled !== false,
+          fundraisingEnabled: siteSettings.fundraisingEnabled !== false,
+        });
         if (keepCurrentSharedView) {
           setNavHistory([adminHome, { view: currentView, userId: null }]);
         } else {
@@ -542,7 +556,11 @@ export default function App() {
         canManageFinances(effectiveUser));
 
     if (!canViewCurrent) {
-      const home = getHomeEntry(effectiveUser, assetEnabled);
+      const home = getHomeEntry(effectiveUser, assetEnabled, {
+        calendarEnabled,
+        volunteerSignupsEnabled: siteSettings.volunteerSignupsEnabled !== false,
+        fundraisingEnabled,
+      });
       navigateTo(home.view, {
         userId: home.userId ?? null,
         resetHistory: true,
@@ -563,7 +581,7 @@ export default function App() {
 
   // Synchronize document title and browser favicon with uploaded site logo or default logo
   useEffect(() => {
-    document.title = siteSettings.title || 'LedgerSystem';
+    document.title = siteSettings.title || 'Cadence';
 
     const setFavicon = (url: string) => {
       let favicon = document.querySelector<HTMLLinkElement>("link[rel*='icon']");
@@ -671,7 +689,13 @@ export default function App() {
     } else {
       setIsParentView(false);
       setActiveUser(user);
-      setNavHistory([getHomeEntry(user, siteSettings.assetManagementEnabled !== false)]);
+      setNavHistory([
+        getHomeEntry(user, siteSettings.assetManagementEnabled !== false, {
+          calendarEnabled: siteSettings.calendarEnabled !== false,
+          volunteerSignupsEnabled: siteSettings.volunteerSignupsEnabled !== false,
+          fundraisingEnabled: siteSettings.fundraisingEnabled !== false,
+        }),
+      ]);
       await loadData();
       showToast(`Welcome back, ${user.activeLoginName || user.name}!`);
     }
@@ -707,7 +731,13 @@ export default function App() {
       };
       setIsParentView(false);
       setActiveUser(mergedUser);
-      setNavHistory([getHomeEntry(mergedUser, siteSettings.assetManagementEnabled !== false)]);
+      setNavHistory([
+        getHomeEntry(mergedUser, siteSettings.assetManagementEnabled !== false, {
+          calendarEnabled: siteSettings.calendarEnabled !== false,
+          volunteerSignupsEnabled: siteSettings.volunteerSignupsEnabled !== false,
+          fundraisingEnabled: siteSettings.fundraisingEnabled !== false,
+        }),
+      ]);
     }
     showToast('Password updated successfully. Account unlocked.');
   };

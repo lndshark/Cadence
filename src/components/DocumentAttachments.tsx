@@ -223,6 +223,7 @@ interface DocumentAttachmentsListProps {
   attachments: DocumentItem[];
   libraryDocuments: DocumentItem[];
   canManage: boolean;
+  canUpload?: boolean;
   onAttachmentsUpdated: (nextAttachments: DocumentItem[]) => void;
   onLibraryChanged?: () => void;
   compact?: boolean;
@@ -234,13 +235,15 @@ export const DocumentAttachmentsList: React.FC<DocumentAttachmentsListProps> = (
   attachments,
   libraryDocuments,
   canManage,
+  canUpload,
   onAttachmentsUpdated,
   onLibraryChanged,
   compact = false,
 }) => {
+  const allowUpload = canUpload ?? canManage;
   const [previewDoc, setPreviewDoc] = useState<DocumentItem | null>(null);
   const [showAttachModal, setShowAttachModal] = useState(false);
-  const [attachTab, setAttachTab] = useState<'upload' | 'library'>('upload');
+  const [attachTab, setAttachTab] = useState<'upload' | 'library'>(allowUpload ? 'upload' : 'library');
   const [librarySearch, setLibrarySearch] = useState('');
   const [busyDocId, setBusyDocId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -281,7 +284,7 @@ export const DocumentAttachmentsList: React.FC<DocumentAttachmentsListProps> = (
 
   const openModal = (initialTab: 'upload' | 'library' = 'upload') => {
     resetUploadForm();
-    setAttachTab(initialTab);
+    setAttachTab(allowUpload ? initialTab : 'library');
     setLibrarySearch('');
     setShowAttachModal(true);
   };
@@ -359,13 +362,13 @@ export const DocumentAttachmentsList: React.FC<DocumentAttachmentsListProps> = (
   }
 
   return (
-    <div className={compact ? 'pt-3 border-t border-slate-100' : 'pt-4 border-t border-slate-200'}>
-      <div className="flex items-center justify-between gap-2 mb-2.5">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 uppercase tracking-wide">
-          <Paperclip className="w-3.5 h-3.5 text-slate-400" />
+    <div className={compact ? 'pt-3.5 border-t border-slate-100' : 'pt-5 border-t border-slate-100'}>
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-900">
+          <Paperclip className="w-4 h-4 text-slate-400" />
           <span>Documents &amp; Images</span>
           {attachments.length > 0 && (
-            <span className="text-slate-400 font-medium normal-case tabular-nums">
+            <span className="text-slate-400 font-normal tabular-nums">
               ({attachments.length})
             </span>
           )}
@@ -374,10 +377,10 @@ export const DocumentAttachmentsList: React.FC<DocumentAttachmentsListProps> = (
           <button
             type="button"
             onClick={() => openModal('upload')}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Attach File</span>
+            <span>Attach file</span>
           </button>
         )}
       </div>
@@ -431,7 +434,7 @@ export const DocumentAttachmentsList: React.FC<DocumentAttachmentsListProps> = (
           )}
 
           {docs.length > 0 && (
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg bg-white">
+            <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-xl overflow-hidden">
               {docs.map(doc => {
                 const ext = getFileExtensionLabel(doc.originalFilename);
                 const canPreview = isPdfDocument(doc);
@@ -524,7 +527,9 @@ export const DocumentAttachmentsList: React.FC<DocumentAttachmentsListProps> = (
               <div>
                 <h3 className="text-base font-bold text-slate-900">Attach Documents &amp; Images</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Upload a new file or link an existing file from the Document Library.
+                  {allowUpload
+                    ? 'Upload a new file or link an existing file from the Document Library.'
+                    : 'Link an existing file from the Document Library.'}
                 </p>
               </div>
               <button
@@ -537,36 +542,38 @@ export const DocumentAttachmentsList: React.FC<DocumentAttachmentsListProps> = (
               </button>
             </div>
 
-            <div className="px-5 pt-3 border-b border-slate-200 flex gap-4">
-              <button
-                type="button"
-                onClick={() => {
-                  setAttachTab('upload');
-                  setModalError(null);
-                }}
-                className={`pb-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
-                  attachTab === 'upload'
-                    ? 'border-blue-600 text-blue-600'
-                    : 'border-transparent text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Upload New File
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAttachTab('library');
-                  setModalError(null);
-                }}
-                className={`pb-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
-                  attachTab === 'library'
-                    ? 'border-blue-600 text-blue-600'
-                    : 'border-transparent text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Choose from Library ({libraryDocuments.length})
-              </button>
-            </div>
+            {allowUpload && (
+              <div className="px-5 pt-3 border-b border-slate-200 flex gap-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttachTab('upload');
+                    setModalError(null);
+                  }}
+                  className={`pb-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+                    attachTab === 'upload'
+                      ? 'border-blue-600 text-blue-600'
+                      : 'border-transparent text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  Upload New File
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttachTab('library');
+                    setModalError(null);
+                  }}
+                  className={`pb-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+                    attachTab === 'library'
+                      ? 'border-blue-600 text-blue-600'
+                      : 'border-transparent text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  Choose from Library ({libraryDocuments.length})
+                </button>
+              </div>
+            )}
 
             {modalError && (
               <div className="mx-5 mt-3 px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-2">
@@ -755,6 +762,8 @@ interface DocumentAttachmentPickerProps {
   onChange: (nextIds: string[]) => void;
   libraryDocuments: DocumentItem[];
   onDocumentUploaded: (doc: DocumentItem) => void;
+  variant?: 'default' | 'minimal';
+  canUpload?: boolean;
 }
 
 export const DocumentAttachmentPicker: React.FC<DocumentAttachmentPickerProps> = ({
@@ -762,6 +771,8 @@ export const DocumentAttachmentPicker: React.FC<DocumentAttachmentPickerProps> =
   onChange,
   libraryDocuments,
   onDocumentUploaded,
+  variant = 'default',
+  canUpload = true,
 }) => {
   const [showLibraryPicker, setShowLibraryPicker] = useState(false);
   const [search, setSearch] = useState('');
@@ -831,62 +842,72 @@ export const DocumentAttachmentPicker: React.FC<DocumentAttachmentPickerProps> =
   };
 
   return (
-    <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50/60 space-y-2.5">
+    <div
+      className={
+        variant === 'minimal'
+          ? 'pt-5 border-t border-slate-100 space-y-3'
+          : 'border border-slate-200 rounded-xl p-3.5 bg-slate-50/60 space-y-2.5'
+      }
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-          <Paperclip className="w-3.5 h-3.5 text-slate-500" />
-          <span>Attached Documents &amp; Images</span>
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-900">
+          <Paperclip className="w-4 h-4 text-slate-400" />
+          <span>Documents &amp; Images</span>
           {selectedDocs.length > 0 && (
-            <span className="text-slate-400 font-medium tabular-nums">({selectedDocs.length})</span>
+            <span className="text-slate-400 font-normal tabular-nums">({selectedDocs.length})</span>
           )}
         </div>
         <div className="flex items-center gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept={ALLOWED_DOCUMENT_ACCEPT}
-            onChange={handleQuickUpload}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploading}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors cursor-pointer disabled:opacity-60"
-          >
-            {uploading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
-            <span>{uploading ? 'Uploading...' : 'Upload'}</span>
-          </button>
+          {canUpload && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept={ALLOWED_DOCUMENT_ACCEPT}
+                onChange={handleQuickUpload}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={uploading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5 text-slate-500" />}
+                <span>{uploading ? 'Uploading...' : 'Upload'}</span>
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => setShowLibraryPicker(prev => !prev)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-blue-600 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-blue-600 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <FolderOpen className="w-3 h-3" />
-            <span>{showLibraryPicker ? 'Hide Library' : 'From Library'}</span>
+            <FolderOpen className="w-3.5 h-3.5" />
+            <span>{showLibraryPicker ? 'Hide library' : 'From library'}</span>
           </button>
         </div>
       </div>
 
       {uploadError && (
-        <div className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-1.5">
+        <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-1.5">
           <AlertCircle className="w-3.5 h-3.5 shrink-0" />
           <span>{uploadError}</span>
         </div>
       )}
 
       {selectedDocs.length > 0 ? (
-        <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg bg-white">
+        <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-xl overflow-hidden">
           {selectedDocs.map(doc => (
-            <div key={doc.id} className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="w-7 h-7 rounded overflow-hidden border border-slate-200 shrink-0">
+            <div key={doc.id} className="px-3 py-2 flex items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-md overflow-hidden border border-slate-200/80 shrink-0">
                   <DocumentThumbnail doc={doc} className="w-full h-full" />
                 </div>
                 <div className="min-w-0">
                   <div className="font-medium text-slate-800 truncate">{doc.title}</div>
-                  <div className="text-[10px] text-slate-400 truncate tabular-nums">
+                  <div className="text-[11px] text-slate-400 truncate tabular-nums">
                     {getFileExtensionLabel(doc.originalFilename)} · {formatFileSize(doc.fileSize)}
                   </div>
                 </div>
@@ -895,7 +916,7 @@ export const DocumentAttachmentPicker: React.FC<DocumentAttachmentPickerProps> =
                 type="button"
                 onClick={() => toggleDoc(doc.id)}
                 aria-label={`Remove ${doc.title}`}
-                className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+                className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -903,13 +924,13 @@ export const DocumentAttachmentPicker: React.FC<DocumentAttachmentPickerProps> =
           ))}
         </div>
       ) : (
-        <p className="text-[11px] text-slate-400">
-          Upload flyers, forms, schedules, or photos, or pick existing files from your Document Library.
+        <p className="text-xs text-slate-400">
+          Attach flyers, permission slips, schedules, or photos from your device or library.
         </p>
       )}
 
       {showLibraryPicker && (
-        <div className="border border-slate-200 rounded-lg bg-white p-2.5 space-y-2">
+        <div className="border border-slate-200/80 rounded-xl p-3 space-y-2.5">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input

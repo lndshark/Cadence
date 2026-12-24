@@ -192,13 +192,13 @@ function buildVEventLines(ev: NativeCalendarEvent, hostDomain: string): string[]
 export function generateCalendarIcs(
   events: NativeCalendarEvent[],
   calendarName = 'Organization Calendar',
-  hostDomain = 'ledgersystem.local'
+  hostDomain = 'cadence.local'
 ): string {
   const safeName = calendarName.trim() || 'Organization Calendar';
   const lines: string[] = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//LedgerSystem//Native Event Calendar 1.0//EN',
+    'PRODID:-//Cadence//Native Event Calendar 1.0//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     `X-WR-CALNAME:${escapeIcsText(safeName)}`,
@@ -221,7 +221,7 @@ export function generateCalendarIcs(
 export function generateSingleEventIcs(
   event: NativeCalendarEvent,
   calendarName = 'Organization Calendar',
-  hostDomain = 'ledgersystem.local'
+  hostDomain = 'cadence.local'
 ): string {
   return generateCalendarIcs([event], calendarName, hostDomain);
 }

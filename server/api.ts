@@ -763,7 +763,7 @@ router.post('/auth/forgot-password', async (req: Request, res: Response) => {
     const configMap: Record<string, string> = {};
     settings.forEach(s => { configMap[s.key] = s.value; });
 
-    const orgTitle = configMap.title || 'LedgerSystem';
+    const orgTitle = configMap.title || 'Cadence';
     const fromName = configMap.treasurerName || 'Treasurer';
 
     persistDb();
@@ -3630,15 +3630,23 @@ router.delete('/logo', async (_req: Request, res: Response) => {
 
 const DEFAULT_LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <defs>
-    <linearGradient id="ledgerLogoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#3b82f6"/>
+    <linearGradient id="cadenceLogoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="55%" stop-color="#2563eb"/>
       <stop offset="100%" stop-color="#1d4ed8"/>
     </linearGradient>
+    <linearGradient id="cadenceSheen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
   </defs>
-  <rect width="128" height="128" rx="28" fill="url(#ledgerLogoGrad)"/>
-  <g fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round">
-    <line x1="64" y1="22" x2="64" y2="106"/>
-    <path d="M86 44H54a14 14 0 0 0 0 28h20a14 14 0 0 1 0 28H42"/>
+  <rect width="128" height="128" rx="28" fill="url(#cadenceLogoGrad)"/>
+  <rect width="128" height="128" rx="28" fill="url(#cadenceSheen)"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M87.6 39.5A34 34 0 1 0 87.6 88.5" stroke="#ffffff" stroke-width="10.5"/>
+    <line x1="65" y1="56.5" x2="65" y2="71.5" stroke="#ffffff" stroke-opacity="0.88" stroke-width="8.5"/>
+    <line x1="81" y1="49" x2="81" y2="79" stroke="#ffffff" stroke-width="8.5"/>
+    <line x1="97" y1="56.5" x2="97" y2="71.5" stroke="#ffffff" stroke-opacity="0.88" stroke-width="8.5"/>
   </g>
 </svg>`;
 
@@ -3882,7 +3890,7 @@ router.post('/payments/square/test-connection', async (req: Request, res: Respon
         simulated: true,
         environment: 'sandbox',
         locationName: 'Main Campus (Sandbox Demo)',
-        merchantName: 'LedgerSystem Demo Booster Club',
+        merchantName: 'Cadence Demo Booster Club',
         currency: 'USD',
         statusText: 'ACTIVE',
         message: 'Square Sandbox connection verified successfully (Demo Mode).',
@@ -4305,7 +4313,7 @@ router.get('/payments/public-config', async (_req: Request, res: Response) => {
     return res.json({
       status: 'success',
       branding: {
-        title: settingsMap['title'] || 'LedgerSystem',
+        title: settingsMap['title'] || 'Cadence',
         logo: logoUrl,
         titleFont: settingsMap['titleFont'] || 'Inter',
         colorTheme: settingsMap['colorTheme'] || 'blue',
@@ -4484,7 +4492,7 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
       });
     }
 
-    const orgTitle = (settingsMap['title'] || 'LedgerSystem').trim() || 'LedgerSystem';
+    const orgTitle = (settingsMap['title'] || 'Cadence').trim() || 'Cadence';
     const orgLogo = (settingsMap['logo'] || '').trim();
     const treasurerName = (settingsMap['treasurerName'] || 'Treasurer').trim() || 'Treasurer';
     const treasurerEmail = (settingsMap['treasurerEmail'] || '').trim();
@@ -4938,7 +4946,7 @@ router.get('/system/health', async (_req: Request, res: Response) => {
 function mapCalendarEventRow(row: any): NativeCalendarEvent {
   return {
     id: String(row.id),
-    uid: `${row.id}@ledgersystem.local`,
+    uid: `${row.id}@cadence.local`,
     title: String(row.title || ''),
     description: String(row.description || ''),
     category: String(row.category || 'General'),
@@ -4982,7 +4990,7 @@ function hydrateCalendarEventsWithVolunteers(
   const mapped = eventRows.map(mapCalendarEventRow);
   if (mapped.length === 0) return mapped;
 
-  const isAdminActor = Boolean(actor && actor.adminRoles.length > 0);
+  const canViewVolunteerPii = actorHasAnyRole(actor, ['event', 'volunteer']);
   const currentActorKey = getActorVolunteerKey(actor);
 
   const eventIds = new Set(mapped.map(e => e.id));
@@ -5028,7 +5036,7 @@ function hydrateCalendarEventsWithVolunteers(
       ? rawSignups.find(r => String(r.actor_key) === currentActorKey) || null
       : null;
 
-    // Privacy boundary: unauthenticated callers get counts only; authenticated standard users get names + own status; admins get full contact details
+    // Privacy boundary: unauthenticated callers get counts only; authenticated standard users get names + own status; event/volunteer/full admins get full contact details
     const visibleVolunteers = actor
       ? rawSignups.map(r => {
           const isCurrentUser = Boolean(currentActorKey && String(r.actor_key) === currentActorKey);
@@ -5036,12 +5044,12 @@ function hydrateCalendarEventsWithVolunteers(
             id: String(r.id),
             slotId: sid,
             eventId: eid,
-            userId: isAdminActor || isCurrentUser ? String(r.user_id) : undefined,
-            loginId: isAdminActor || isCurrentUser ? (r.login_id ? String(r.login_id) : null) : undefined,
-            loginType: isAdminActor || isCurrentUser ? String(r.login_type || 'primary') : undefined,
+            userId: canViewVolunteerPii || isCurrentUser ? String(r.user_id) : undefined,
+            loginId: canViewVolunteerPii || isCurrentUser ? (r.login_id ? String(r.login_id) : null) : undefined,
+            loginType: canViewVolunteerPii || isCurrentUser ? String(r.login_type || 'primary') : undefined,
             volunteerName: String(r.volunteer_name || 'Volunteer'),
-            volunteerEmail: isAdminActor || isCurrentUser ? (r.volunteer_email || null) : null,
-            notes: isAdminActor || isCurrentUser ? (r.notes || null) : null,
+            volunteerEmail: canViewVolunteerPii || isCurrentUser ? (r.volunteer_email || null) : null,
+            notes: canViewVolunteerPii || isCurrentUser ? (r.notes || null) : null,
             createdAt: String(r.created_at),
             isCurrentUser,
           };
@@ -5222,6 +5230,44 @@ function validateAndNormalizeCalendarPayload(body: any): {
     endDate = parsedEnd.toISOString();
   }
 
+  const volunteerValidation = validateAndNormalizeVolunteerPayload(body);
+  if (!volunteerValidation.ok) {
+    return volunteerValidation;
+  }
+
+  return {
+    ok: true,
+    data: {
+      title,
+      description,
+      category,
+      location,
+      locationAddress,
+      latitude,
+      longitude,
+      placeId,
+      startDate,
+      endDate,
+      isAllDay,
+      startDateStr,
+      endDateStr,
+      volunteerEnabled: volunteerValidation.data.volunteerEnabled,
+      volunteerInstructions: volunteerValidation.data.volunteerInstructions,
+      volunteerSlots: volunteerValidation.data.volunteerSlots,
+    },
+  };
+}
+
+function validateAndNormalizeVolunteerPayload(body: any):
+  | {
+      ok: true;
+      data: {
+        volunteerEnabled: boolean;
+        volunteerInstructions: string | null;
+        volunteerSlots: NormalizedVolunteerSlotInput[];
+      };
+    }
+  | { ok: false; message: string } {
   const volunteerEnabled = Boolean(body?.volunteerEnabled);
   const volunteerInstructions =
     typeof body?.volunteerInstructions === 'string' && body.volunteerInstructions.trim()
@@ -5277,19 +5323,6 @@ function validateAndNormalizeCalendarPayload(body: any): {
   return {
     ok: true,
     data: {
-      title,
-      description,
-      category,
-      location,
-      locationAddress,
-      latitude,
-      longitude,
-      placeId,
-      startDate,
-      endDate,
-      isAllDay,
-      startDateStr,
-      endDateStr,
       volunteerEnabled,
       volunteerInstructions,
       volunteerSlots,
@@ -5781,12 +5814,94 @@ router.delete('/calendar/events/:eventId/volunteer/signup', async (req: Request,
   }
 });
 
-// Admin-only route to remove any volunteer from a shift
+// Scoped volunteer configuration route (Volunteer Manager, Event Manager, or Full Admin)
+router.put('/calendar/events/:eventId/volunteer', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actorHasAnyRole(actor, ['event', 'volunteer'])) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Volunteer Manager, Event Manager, or Full Admin permissions are required.',
+      });
+    }
+
+    const eventId = String(req.params.eventId || '').trim();
+    if (!eventId) {
+      return res.status(400).json({ status: 'error', message: 'Event ID is required.' });
+    }
+
+    const validated = validateAndNormalizeVolunteerPayload(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ status: 'error', message: validated.message });
+    }
+
+    const db = await getDb();
+    const { enabled, volunteerEnabled: globalVolunteerEnabled } = getCalendarConfig(db);
+    if (!enabled || !globalVolunteerEnabled) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Volunteer signups are currently disabled in Settings.',
+      });
+    }
+
+    const existing = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [eventId]);
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Calendar event not found.' });
+    }
+
+    const now = new Date().toISOString();
+    const d = validated.data;
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(
+        `UPDATE calendar_events
+         SET volunteer_enabled = ?, volunteer_instructions = ?, updated_at = ?
+         WHERE id = ?`,
+        [d.volunteerEnabled ? 1 : 0, d.volunteerInstructions, now, eventId]
+      );
+      syncEventVolunteerSlots(db, eventId, d.volunteerEnabled, d.volunteerSlots, now);
+
+      const summary = d.volunteerEnabled
+        ? `enabled (${d.volunteerSlots.length} role${d.volunteerSlots.length === 1 ? '' : 's'})`
+        : 'disabled';
+      addAuditLog(
+        db,
+        'VOLUNTEER_CONFIG_UPDATED',
+        actor?.name || 'Admin',
+        actor?.id || null,
+        `Updated volunteer shifts on event "${existing.title}": ${summary}`
+      );
+      db.run('COMMIT;');
+      persistDb();
+    } catch (innerErr) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+
+    const updatedRow = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [eventId]);
+    const [hydrated] = hydrateCalendarEventsWithVolunteers(db, [updatedRow], actor);
+    return res.json({
+      status: 'success',
+      event: hydrated,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      status: 'error',
+      message: `Failed to update volunteer configuration: ${err.message}`,
+    });
+  }
+});
+
+// Volunteer Manager / Event Manager / Full Admin route to remove any volunteer from a shift
 router.delete('/calendar/events/:eventId/volunteer/signups/:signupId', async (req: Request, res: Response) => {
   try {
     const actor = res.locals.actor as AuthenticatedActor | null;
-    if (!actorHasAnyRole(actor, ['full', 'financial', 'asset'])) {
-      return res.status(403).json({ status: 'error', message: 'Administrator permissions are required.' });
+    if (!actorHasAnyRole(actor, ['event', 'volunteer'])) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Volunteer Manager, Event Manager, or Full Admin permissions are required.',
+      });
     }
 
     const eventId = String(req.params.eventId || '').trim();
@@ -5849,7 +5964,7 @@ router.get('/calendar/feed.ics', async (req: Request, res: Response) => {
 
     const rows = queryAll(db, 'SELECT * FROM calendar_events ORDER BY start_date ASC, title ASC');
     const events = rows.map(mapCalendarEventRow);
-    const hostDomain = (req.get('host') || 'ledgersystem.local').replace(/:\d+$/, '');
+    const hostDomain = (req.get('host') || 'cadence.local').replace(/:\d+$/, '');
     const ics = generateCalendarIcs(events, calendarName, hostDomain);
 
     res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
@@ -5871,7 +5986,7 @@ router.get('/calendar/export.ics', async (req: Request, res: Response) => {
 
     const rows = queryAll(db, 'SELECT * FROM calendar_events ORDER BY start_date ASC, title ASC');
     const events = rows.map(mapCalendarEventRow);
-    const hostDomain = (req.get('host') || 'ledgersystem.local').replace(/:\d+$/, '');
+    const hostDomain = (req.get('host') || 'cadence.local').replace(/:\d+$/, '');
     const ics = generateCalendarIcs(events, calendarName, hostDomain);
     const safeFilename = calendarName.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 60) || 'calendar';
 
@@ -5898,7 +6013,7 @@ router.get('/calendar/events/:id.ics', async (req: Request, res: Response) => {
     }
 
     const event = mapCalendarEventRow(row);
-    const hostDomain = (req.get('host') || 'ledgersystem.local').replace(/:\d+$/, '');
+    const hostDomain = (req.get('host') || 'cadence.local').replace(/:\d+$/, '');
     const ics = generateSingleEventIcs(event, calendarName, hostDomain);
     const safeTitle = event.title.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 50) || 'event';
 
@@ -8241,6 +8356,19 @@ router.post('/documents/attachments', async (req: Request, res: Response) => {
       });
     }
 
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    const requiredAttachRoles: AdminRole[] =
+      entityType === 'event' ? ['document', 'event'] : ['document', 'fundraising'];
+    if (!actorHasAnyRole(actor, requiredAttachRoles)) {
+      return res.status(403).json({
+        status: 'error',
+        message:
+          entityType === 'event'
+            ? 'Document Manager, Event Manager, or Full Admin permissions are required to attach documents to events.'
+            : 'Document Manager, Fundraising Manager, or Full Admin permissions are required to attach documents to fundraisers.',
+      });
+    }
+
     const db = await getDb();
     const doc = queryOne(db, 'SELECT id, title FROM documents WHERE id = ?', [documentId]);
     if (!doc) {
@@ -8252,7 +8380,6 @@ router.post('/documents/attachments', async (req: Request, res: Response) => {
       return res.status(404).json({ status: 'error', message: 'Target event or fundraiser not found.' });
     }
 
-    const actor = res.locals.actor as AuthenticatedActor | null;
     const now = new Date().toISOString();
     const attachId = `att_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 
@@ -8301,8 +8428,20 @@ router.delete('/documents/attachments', async (req: Request, res: Response) => {
       });
     }
 
-    const db = await getDb();
     const actor = res.locals.actor as AuthenticatedActor | null;
+    const requiredDetachRoles: AdminRole[] =
+      entityType === 'event' ? ['document', 'event'] : ['document', 'fundraising'];
+    if (!actorHasAnyRole(actor, requiredDetachRoles)) {
+      return res.status(403).json({
+        status: 'error',
+        message:
+          entityType === 'event'
+            ? 'Document Manager, Event Manager, or Full Admin permissions are required to detach documents from events.'
+            : 'Document Manager, Fundraising Manager, or Full Admin permissions are required to detach documents from fundraisers.',
+      });
+    }
+
+    const db = await getDb();
 
     db.run('BEGIN TRANSACTION;');
     try {

@@ -424,7 +424,7 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
     }
   };
 
-  const orgTitle = config?.branding.title || 'LedgerSystem';
+  const orgTitle = config?.branding.title || 'Cadence';
   const orgLogo = config?.branding.logo || DEFAULT_LOGO_URL;
   const titleFont = config?.branding.titleFont || 'Inter';
   const quickDescriptions = isDonation ? DONATION_COMMON_DESCRIPTIONS : STUDENT_COMMON_DESCRIPTIONS;

@@ -1,6 +1,6 @@
-# Running LedgerSystem with Docker
+# Running Cadence with Docker
 
-This guide explains how to build, run, and manage **LedgerSystem** on your own server using Docker and Docker Compose.
+This guide explains how to build, run, and manage **Cadence** on your own server using Docker and Docker Compose.
 
 ---
 
@@ -36,7 +36,7 @@ Your data is safely mapped to your host server's local directory via Docker volu
 | Host Folder | Container Path | Purpose |
 | :--- | :--- | :--- |
 | `./data/` | `/app/data` | SQLite database (`ledger.sqlite`) storing users, students, transactions, and settings |
-| `./uploads/` | `/app/uploads` | Uploaded organization logos and receipt images |
+| `./uploads/` | `/app/uploads` | Uploaded organization logos, receipt images, and attached documents |
 | `./backups/` | `/app/backups` | Saved SQLite backup files created via the Settings dashboard |
 
 ---
@@ -84,12 +84,12 @@ docker compose up -d
 
 ## 🔒 Custom Domain & HTTPS Setup (Recommended)
 
-To run the app on a domain with automatic SSL (e.g. `https://ledger.yourorganization.org`):
+To run the app on a domain with automatic SSL (e.g. `https://cadence.yourorganization.org`):
 
 ### Option A: Using Caddy (Easiest)
 Install Caddy on your server and put this in `/etc/caddy/Caddyfile`:
 ```caddy
-ledger.yourorganization.org {
+cadence.yourorganization.org {
     reverse_proxy localhost:3000
 }
 ```
@@ -99,7 +99,7 @@ Reload Caddy (`sudo systemctl reload caddy`), and HTTPS will be configured autom
 Add a reverse proxy block in your Nginx configuration:
 ```nginx
 server {
-    server_name ledger.yourorganization.org;
+    server_name cadence.yourorganization.org;
 
     location / {
         proxy_pass http://localhost:3000;
@@ -134,7 +134,7 @@ Then run `certbot --nginx` to obtain a free SSL certificate.
 
 - **Inspect Live Container Logs:**
   ```bash
-  docker compose logs -f ledger
+  docker compose logs -f cadence
   ```
 
 - **Check Container Health Status:**

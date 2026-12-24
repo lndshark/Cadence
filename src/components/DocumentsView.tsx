@@ -34,7 +34,7 @@ import {
   apiUpdateDocument,
   apiUploadDocument,
 } from '../services/api';
-import { hasAnyAdminRole } from '../utils/permissions';
+import { canManageDocuments } from '../utils/permissions';
 import {
   ALLOWED_DOCUMENT_ACCEPT,
   DOCUMENT_CATEGORIES,
@@ -71,7 +71,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   onRefreshFundraisers,
   onNavigateView,
 }) => {
-  const canManage = hasAnyAdminRole(activeUser);
+  const canManage = canManageDocuments(activeUser);
 
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
