@@ -21,6 +21,7 @@ import {
   ChevronLeft,
   Eye,
   GraduationCap,
+  UserCheck,
 } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -62,6 +63,8 @@ function getMobileViewTitle(view: string, siteSettings: SiteSettings): string {
       return 'My Account';
     case 'calendar':
       return siteSettings.calendarName?.trim() || 'Calendar';
+    case 'volunteer':
+      return 'Volunteer';
     case 'musicLibrary':
       return 'Music Library';
     case 'ledger':
@@ -177,6 +180,11 @@ export const Navigation: React.FC<NavigationProps> = ({
       id: 'calendar',
       label: siteSettings.calendarName?.trim() || 'Calendar',
       icon: <CalendarIcon className="w-4 h-4 shrink-0 text-amber-400" />,
+    });
+    primaryItems.push({
+      id: 'volunteer',
+      label: 'Volunteer',
+      icon: <UserCheck className="w-4 h-4 shrink-0 text-emerald-400" />,
     });
   }
   if (showMusicLibrary) {

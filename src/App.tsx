@@ -44,6 +44,7 @@ import { AdminFunctions } from './components/AdminFunctions';
 import { AuditLogView } from './components/AuditLogView';
 import { SettingsView } from './components/SettingsView';
 import { CalendarView } from './components/CalendarView';
+import { VolunteerView } from './components/VolunteerView';
 import { AssetManagementView } from './components/AssetManagementView';
 import { MusicLibraryView } from './components/MusicLibraryView';
 import { LoginView } from './components/LoginView';
@@ -251,14 +252,14 @@ export default function App() {
       if (!activeUser || !hasAnyAdminRole(activeUser)) return;
       setIsParentView(nextParentView);
       if (nextParentView) {
-        if (currentView === 'calendar' || currentView === 'musicLibrary') {
+        if (currentView === 'calendar' || currentView === 'volunteer' || currentView === 'musicLibrary') {
           navigateTo(currentView, { resetHistory: true });
         } else {
           navigateTo('user', { userId: activeUser.id, resetHistory: true });
         }
       } else {
         const adminHome = getHomeEntry(activeUser, siteSettings.assetManagementEnabled !== false);
-        if (currentView === 'calendar' || currentView === 'musicLibrary') {
+        if (currentView === 'calendar' || currentView === 'volunteer' || currentView === 'musicLibrary') {
           setNavHistory([adminHome, { view: currentView, userId: null }]);
         } else {
           navigateTo(adminHome.view, { userId: adminHome.userId ?? null, resetHistory: true });
@@ -411,7 +412,7 @@ export default function App() {
       Boolean(selectedUserId && selectedUserId !== effectiveUser.id);
     const canViewCurrent =
       (!isViewingOtherUserInParentView && currentView === 'user') ||
-      (currentView === 'calendar' && calendarEnabled) ||
+      ((currentView === 'calendar' || currentView === 'volunteer') && calendarEnabled) ||
       (currentView === 'musicLibrary' && musicLibraryEnabled) ||
       (currentView === 'assets' && canManageAssets(effectiveUser) && assetEnabled) ||
       (currentView === 'settings' && canManageSettings(effectiveUser)) ||
@@ -1418,6 +1419,20 @@ export default function App() {
               loading={loadingCalendarEvents}
               initialEventId={initialCalendarEventId}
               onClearInitialEventId={() => setInitialCalendarEventId(null)}
+              onEventsChanged={loadCalendarEvents}
+              onEventUpdated={handleCalendarEventUpdated}
+              onShowToast={showToast}
+            />
+          )}
+
+          {currentView === 'volunteer' && siteSettings.calendarEnabled !== false && (
+            <VolunteerView
+              siteSettings={siteSettings}
+              activeUser={effectiveUser}
+              events={calendarEvents}
+              loading={loadingCalendarEvents}
+              onOpenCalendar={() => navigateTo('calendar')}
+              onOpenCalendarEvent={handleOpenCalendarEvent}
               onEventsChanged={loadCalendarEvents}
               onEventUpdated={handleCalendarEventUpdated}
               onShowToast={showToast}
