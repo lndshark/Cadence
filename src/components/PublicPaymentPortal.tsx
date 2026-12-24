@@ -21,6 +21,8 @@ import {
   LogIn,
   Heart,
   Info,
+  Mail,
+  MailCheck,
 } from 'lucide-react';
 import {
   apiFetchPublicPaymentConfig,
@@ -590,25 +592,104 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
                       {paymentResult.description}
                     </span>
                   </div>
+                  {(paymentResult.receiptNumber || paymentResult.emailReceipt?.receiptNumber) && (
+                    <div className="flex justify-between items-center">
+                      <span className="text-slate-500 font-medium">Receipt Number</span>
+                      <span className="font-mono tabular-nums text-[11px] font-bold text-slate-900 select-all">
+                        {paymentResult.receiptNumber || paymentResult.emailReceipt?.receiptNumber}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between items-center">
                     <span className="text-slate-500 font-medium">Confirmation ID</span>
-                    <span className="font-mono text-[11px] bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 select-all">
+                    <span className="font-mono tabular-nums text-[11px] bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 select-all">
                       {paymentResult.squarePaymentId}
                     </span>
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-slate-500 font-medium">Date &amp; Time</span>
-                    <span className="text-slate-700">{formatDateTime(paymentResult.date)}</span>
+                    <span className="text-slate-700 tabular-nums">{formatDateTime(paymentResult.date)}</span>
                   </div>
                   {paymentResult.cardDetails && (
                     <div className="flex justify-between items-center">
                       <span className="text-slate-500 font-medium">Payment Method</span>
-                      <span className="text-slate-700">
+                      <span className="text-slate-700 tabular-nums">
                         {paymentResult.cardDetails.brand} •••• {paymentResult.cardDetails.last4}
                       </span>
                     </div>
                   )}
                 </div>
+
+                {/* Automated Email Receipt Status */}
+                {paymentResult.emailReceipt && paymentResult.emailReceipt.status !== 'disabled' && (
+                  <div
+                    className={`rounded-2xl border p-3.5 text-left flex items-start gap-2.5 text-xs ${
+                      paymentResult.emailReceipt.status === 'queued'
+                        ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+                        : paymentResult.emailReceipt.status === 'failed'
+                        ? 'bg-amber-50 border-amber-200 text-amber-900'
+                        : 'bg-slate-50 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {paymentResult.emailReceipt.status === 'queued' ? (
+                      <MailCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : paymentResult.emailReceipt.status === 'failed' ? (
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <Mail className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0 leading-relaxed">
+                      {paymentResult.emailReceipt.status === 'queued' && (
+                        <>
+                          <div className="font-semibold text-emerald-900">
+                            Email receipt sent automatically
+                          </div>
+                          <div className="text-[11px] text-emerald-800 mt-0.5">
+                            An official receipt has been queued for{' '}
+                            <strong className="font-semibold break-all">
+                              {paymentResult.emailReceipt.recipientEmail}
+                            </strong>
+                            .
+                          </div>
+                        </>
+                      )}
+                      {paymentResult.emailReceipt.status === 'simulated' && (
+                        <>
+                          <div className="font-semibold text-slate-900">
+                            Receipt generated (email test mode)
+                          </div>
+                          <div className="text-[11px] text-slate-600 mt-0.5">
+                            Generated for{' '}
+                            <strong className="font-semibold break-all">
+                              {paymentResult.emailReceipt.recipientEmail}
+                            </strong>
+                            . Outgoing SMTP is not yet configured in Settings, so you can also save a copy using Print Receipt below.
+                          </div>
+                        </>
+                      )}
+                      {paymentResult.emailReceipt.status === 'no_email' && (
+                        <>
+                          <div className="font-semibold text-slate-800">
+                            No email address provided
+                          </div>
+                          <div className="text-[11px] text-slate-600 mt-0.5">
+                            Use Print Receipt below to save a copy for your records.
+                          </div>
+                        </>
+                      )}
+                      {paymentResult.emailReceipt.status === 'failed' && (
+                        <>
+                          <div className="font-semibold text-amber-900">
+                            Receipt email could not be queued
+                          </div>
+                          <div className="text-[11px] text-amber-800 mt-0.5">
+                            {paymentResult.emailReceipt.message}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
                   <button
@@ -985,7 +1066,9 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
                         </div>
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            Receipt Email (Optional)
+                            {config?.payment.autoReceiptEnabled !== false
+                              ? 'Email for Automated Receipt (Optional)'
+                              : 'Receipt Email (Optional)'}
                           </label>
                           <input
                             type="email"
@@ -997,6 +1080,14 @@ export const PublicPaymentPortal: React.FC<PublicPaymentPortalProps> = ({
                           />
                         </div>
                       </div>
+                      {config?.payment.autoReceiptEnabled !== false && (
+                        <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                          <Mail className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                          <span>
+                            Enter your email above to automatically receive an official contribution receipt upon completion.
+                          </span>
+                        </p>
+                      )}
                     </div>
 
                     <button

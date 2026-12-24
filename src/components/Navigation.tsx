@@ -181,11 +181,13 @@ export const Navigation: React.FC<NavigationProps> = ({
       label: siteSettings.calendarName?.trim() || 'Calendar',
       icon: <CalendarIcon className="w-4 h-4 shrink-0 text-amber-400" />,
     });
-    primaryItems.push({
-      id: 'volunteer',
-      label: 'Volunteer',
-      icon: <UserCheck className="w-4 h-4 shrink-0 text-emerald-400" />,
-    });
+    if (siteSettings.volunteerSignupsEnabled !== false) {
+      primaryItems.push({
+        id: 'volunteer',
+        label: 'Volunteer',
+        icon: <UserCheck className="w-4 h-4 shrink-0 text-emerald-400" />,
+      });
+    }
   }
   if (showMusicLibrary) {
     primaryItems.push({

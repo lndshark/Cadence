@@ -1,5 +1,12 @@
 import nodemailer from 'nodemailer';
 import { getDb, persistDb } from './db';
+import {
+  EMAIL_LOGO_CID,
+  EmailLogoAttachment,
+  getEmailBranding,
+  buildStandardEmailHtmlDocument,
+  prependStandardEmailTextHeader,
+} from './emailTemplates';
 
 /**
  * Rate-limit constants engineered to stay strictly under 25 emails/minute:
@@ -16,6 +23,7 @@ export interface EmailJobInput {
   toName?: string;
   subject: string;
   message: string;
+  html?: string;
   userId?: string | null;
   actorName?: string;
   auditAction?: string;
@@ -56,6 +64,8 @@ type MailSenderFn = (
     to: string;
     subject: string;
     text: string;
+    html?: string;
+    attachments?: EmailLogoAttachment[];
   }
 ) => Promise<void>;
 
@@ -95,6 +105,7 @@ export function validateEmailJobInput(input: EmailJobInput): {
   toName?: string;
   subject: string;
   message: string;
+  html?: string;
   userId: string | null;
   actorName?: string;
   auditAction: string;
@@ -108,6 +119,7 @@ export function validateEmailJobInput(input: EmailJobInput): {
   const toName = typeof input.toName === 'string' ? input.toName.trim() : undefined;
   const subject = typeof input.subject === 'string' ? input.subject.trim() : '';
   const message = typeof input.message === 'string' ? input.message : '';
+  const html = typeof input.html === 'string' && input.html.trim() ? input.html : undefined;
 
   if (!to || !EMAIL_REGEX.test(to) || hasHeaderInjection(to) || to.length > 254) {
     throw new Error(`Invalid recipient email address: ${to || '(empty)'}`);
@@ -121,12 +133,16 @@ export function validateEmailJobInput(input: EmailJobInput): {
   if (!message.trim() || message.length > 50_000) {
     throw new Error('Message body is required and must be under 50,000 characters');
   }
+  if (html && html.length > 100_000) {
+    throw new Error('HTML body must be under 100,000 characters');
+  }
 
   return {
     to,
     toName: toName || undefined,
     subject,
     message,
+    html,
     userId: typeof input.userId === 'string' && input.userId.trim() ? input.userId.trim() : null,
     actorName: typeof input.actorName === 'string' && input.actorName.trim() ? input.actorName.trim() : undefined,
     auditAction: typeof input.auditAction === 'string' && input.auditAction.trim() ? input.auditAction.trim() : 'EMAIL_SENT',
@@ -238,6 +254,8 @@ async function defaultMailSender(
     to: string;
     subject: string;
     text: string;
+    html?: string;
+    attachments?: EmailLogoAttachment[];
   }
 ): Promise<void> {
   const transporter = nodemailer.createTransport({
@@ -381,14 +399,43 @@ export async function processEmailQueue(): Promise<void> {
       // Record dispatch timestamp right before SMTP attempt to guarantee strict < 25/min compliance
       recordDispatchTimestamp(Date.now());
 
+      const branding = getEmailBranding(db);
       const safeToName = nextJob.to_name ? String(nextJob.to_name).replace(/[\r\n"]/g, '').trim() : '';
       const formattedTo = safeToName ? `"${safeToName}" <${nextJob.to_email}>` : nextJob.to_email;
-      const mailOptions = {
+      const customHtml = nextJob.html_message && String(nextJob.html_message).trim()
+        ? String(nextJob.html_message)
+        : '';
+
+      const finalText = customHtml
+        ? String(nextJob.message)
+        : prependStandardEmailTextHeader(branding, String(nextJob.message));
+      const finalHtml = customHtml
+        ? customHtml
+        : buildStandardEmailHtmlDocument(branding, {
+            subject: String(nextJob.subject),
+            message: String(nextJob.message),
+          });
+      const attachments: EmailLogoAttachment[] =
+        branding.logoAttachment && finalHtml.includes(`cid:${EMAIL_LOGO_CID}`)
+          ? [branding.logoAttachment]
+          : [];
+
+      const mailOptions: {
+        from: string;
+        replyTo: string;
+        to: string;
+        subject: string;
+        text: string;
+        html?: string;
+        attachments?: EmailLogoAttachment[];
+      } = {
         from: `"${smtpConfig.fromName}" <${smtpConfig.user}>`,
         replyTo: smtpConfig.fromEmail,
         to: formattedTo,
         subject: nextJob.subject,
-        text: nextJob.message,
+        text: finalText,
+        html: finalHtml,
+        ...(attachments.length > 0 ? { attachments } : {}),
       };
 
       const sender = customMailSender || defaultMailSender;
@@ -497,15 +544,16 @@ export async function enqueueEmail(
 
   db.run(
     `INSERT INTO email_queue (
-      id, to_email, to_name, subject, message, priority, status,
+      id, to_email, to_name, subject, message, html_message, priority, status,
       user_id, actor_name, audit_action, audit_details, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`,
     [
       id,
       input.to,
       input.toName || null,
       input.subject,
       input.message,
+      input.html || null,
       priority,
       input.userId,
       input.actorName || smtpConfig.fromName,
@@ -627,15 +675,16 @@ export async function enqueueEmailBatch(
       const createdAt = new Date(baseTime + i).toISOString();
       db.run(
         `INSERT INTO email_queue (
-          id, to_email, to_name, subject, message, priority, status,
+          id, to_email, to_name, subject, message, html_message, priority, status,
           user_id, actor_name, audit_action, audit_details, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`,
         [
           id,
           item.to,
           item.toName || null,
           item.subject,
           item.message,
+          item.html || null,
           priority,
           item.userId,
           item.actorName || actorName,

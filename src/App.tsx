@@ -91,10 +91,13 @@ export default function App() {
     squareLocationId: '',
     squareEnvironment: 'sandbox',
     squareCurrency: 'USD',
+    publicReceiptAutoSend: true,
+    publicReceiptFooter: 'Thank you for supporting our program! Please retain this email receipt for your records.',
     masterAccountEnabled: true,
     masterAccountMirroring: true,
     masterAccountName: 'Master Account',
     calendarEnabled: true,
+    volunteerSignupsEnabled: true,
     calendarName: '',
     assetManagementEnabled: true,
     musicLibraryEnabled: true,
@@ -108,6 +111,12 @@ export default function App() {
   const [loadingCalendarEvents, setLoadingCalendarEvents] = useState(false);
   const [initialCalendarEventId, setInitialCalendarEventId] = useState<string | null>(null);
   const [initialVolunteerFilter, setInitialVolunteerFilter] = useState<'all' | 'open' | 'mine' | null>(null);
+  const [initialScannedAssetTag, setInitialScannedAssetTag] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const tag = params.get('asset') || params.get('assetTag') || params.get('assetId');
+    return tag && tag.trim() ? tag.trim() : null;
+  });
 
   const [activeUser, setActiveUser] = useState<User | null>(null);
   const [isParentView, setIsParentView] = useState(false);
@@ -251,22 +260,35 @@ export default function App() {
     (nextParentView: boolean) => {
       if (!activeUser || !hasAnyAdminRole(activeUser)) return;
       setIsParentView(nextParentView);
+      const keepCurrentSharedView =
+        currentView === 'calendar' ||
+        currentView === 'musicLibrary' ||
+        (currentView === 'volunteer' &&
+          siteSettings.calendarEnabled !== false &&
+          siteSettings.volunteerSignupsEnabled !== false);
       if (nextParentView) {
-        if (currentView === 'calendar' || currentView === 'volunteer' || currentView === 'musicLibrary') {
+        if (keepCurrentSharedView) {
           navigateTo(currentView, { resetHistory: true });
         } else {
           navigateTo('user', { userId: activeUser.id, resetHistory: true });
         }
       } else {
         const adminHome = getHomeEntry(activeUser, siteSettings.assetManagementEnabled !== false);
-        if (currentView === 'calendar' || currentView === 'volunteer' || currentView === 'musicLibrary') {
+        if (keepCurrentSharedView) {
           setNavHistory([adminHome, { view: currentView, userId: null }]);
         } else {
           navigateTo(adminHome.view, { userId: adminHome.userId ?? null, resetHistory: true });
         }
       }
     },
-    [activeUser, currentView, navigateTo, siteSettings.assetManagementEnabled]
+    [
+      activeUser,
+      currentView,
+      navigateTo,
+      siteSettings.assetManagementEnabled,
+      siteSettings.calendarEnabled,
+      siteSettings.volunteerSignupsEnabled,
+    ]
   );
 
   // Notifications & confirmation
@@ -306,9 +328,12 @@ export default function App() {
     }, 3500);
   }, []);
 
+  const hasLoadedDataRef = useRef(false);
+
   const loadData = useCallback(async () => {
     try {
       const data = await apiFetchData();
+      hasLoadedDataRef.current = true;
       setUsers(data.users);
       setTransactions(data.transactions);
       setAssets(data.assets || []);
@@ -367,6 +392,20 @@ export default function App() {
   }, [loadData]);
 
   useEffect(() => {
+    const retryIfUnloaded = () => {
+      if (!hasLoadedDataRef.current && document.visibilityState !== 'hidden') {
+        loadData();
+      }
+    };
+    window.addEventListener('online', retryIfUnloaded);
+    document.addEventListener('visibilitychange', retryIfUnloaded);
+    return () => {
+      window.removeEventListener('online', retryIfUnloaded);
+      document.removeEventListener('visibilitychange', retryIfUnloaded);
+    };
+  }, [loadData]);
+
+  useEffect(() => {
     if (!activeUser) return;
     if (siteSettings.calendarEnabled === false) {
       setCalendarEvents([]);
@@ -397,19 +436,49 @@ export default function App() {
     setCalendarEvents(prev => prev.map(ev => (ev.id === updatedEvent.id ? updatedEvent : ev)));
   }, []);
 
+  // Automatically jump to Asset Management when an authorized admin arrives from a scanned asset QR link (?asset=TAG)
+  useEffect(() => {
+    if (!initialScannedAssetTag || !effectiveUser) return;
+    if (siteSettings.assetManagementEnabled === false || !canManageAssets(effectiveUser)) {
+      return;
+    }
+    if (currentView !== 'assets') {
+      navigateTo('assets');
+    }
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('asset') || url.searchParams.has('assetTag') || url.searchParams.has('assetId')) {
+        url.searchParams.delete('asset');
+        url.searchParams.delete('assetTag');
+        url.searchParams.delete('assetId');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // ignore history errors in sandboxed iframes
+    }
+  }, [
+    initialScannedAssetTag,
+    effectiveUser,
+    siteSettings.assetManagementEnabled,
+    currentView,
+    navigateTo,
+  ]);
+
   // Automatically redirect cleanly back to the user's authorized home view if their role or feature toggles forbid currentView
   useEffect(() => {
     if (!effectiveUser) return;
     const assetEnabled = siteSettings.assetManagementEnabled !== false;
     const musicLibraryEnabled = assetEnabled && siteSettings.musicLibraryEnabled !== false;
     const calendarEnabled = siteSettings.calendarEnabled !== false;
+    const volunteerSignupsActive = calendarEnabled && siteSettings.volunteerSignupsEnabled !== false;
     const isViewingOtherUserInParentView =
       effectiveParentView &&
       currentView === 'user' &&
       Boolean(selectedUserId && selectedUserId !== effectiveUser.id);
     const canViewCurrent =
       (!isViewingOtherUserInParentView && currentView === 'user') ||
-      ((currentView === 'calendar' || currentView === 'volunteer') && calendarEnabled) ||
+      (currentView === 'calendar' && calendarEnabled) ||
+      (currentView === 'volunteer' && volunteerSignupsActive) ||
       (currentView === 'musicLibrary' && musicLibraryEnabled) ||
       (currentView === 'assets' && canManageAssets(effectiveUser) && assetEnabled) ||
       (currentView === 'settings' && canManageSettings(effectiveUser)) ||
@@ -427,6 +496,7 @@ export default function App() {
     siteSettings.assetManagementEnabled,
     siteSettings.musicLibraryEnabled,
     siteSettings.calendarEnabled,
+    siteSettings.volunteerSignupsEnabled,
     currentView,
     selectedUserId,
     effectiveUser,
@@ -1158,7 +1228,12 @@ export default function App() {
               onOpenPublicPayment={() => openPublicPaymentPortal()}
               calendarEvents={calendarEvents}
               onOpenCalendarEvent={handleOpenCalendarEvent}
-              onOpenVolunteerNeeds={handleOpenVolunteerNeeds}
+              onOpenVolunteerNeeds={
+                siteSettings.calendarEnabled !== false &&
+                siteSettings.volunteerSignupsEnabled !== false
+                  ? handleOpenVolunteerNeeds
+                  : undefined
+              }
             />
           )}
 
@@ -1227,6 +1302,8 @@ export default function App() {
                 onReloadData={loadData}
                 onNavigateToUser={uid => navigateTo('user', { userId: uid })}
                 onOpenMusicLibrary={() => navigateTo('musicLibrary')}
+                initialScannedAssetTag={initialScannedAssetTag}
+                onClearInitialScannedAssetTag={() => setInitialScannedAssetTag(null)}
                 showToast={showToast}
               />
             )}
@@ -1295,7 +1372,12 @@ export default function App() {
               calendarEvents={calendarEvents}
               onOpenCalendar={() => navigateTo('calendar')}
               onOpenCalendarEvent={handleOpenCalendarEvent}
-              onOpenMyVolunteerSignups={handleOpenMyVolunteerSignups}
+              onOpenMyVolunteerSignups={
+                siteSettings.calendarEnabled !== false &&
+                siteSettings.volunteerSignupsEnabled !== false
+                  ? handleOpenMyVolunteerSignups
+                  : undefined
+              }
               totalFullAdmins={fullAdminCount}
             />
           )}
@@ -1422,21 +1504,23 @@ export default function App() {
             />
           )}
 
-          {currentView === 'volunteer' && siteSettings.calendarEnabled !== false && (
-            <VolunteerView
-              siteSettings={siteSettings}
-              activeUser={effectiveUser}
-              events={calendarEvents}
-              loading={loadingCalendarEvents}
-              initialFilterScope={initialVolunteerFilter}
-              onClearInitialFilterScope={() => setInitialVolunteerFilter(null)}
-              onOpenCalendar={() => navigateTo('calendar')}
-              onOpenCalendarEvent={handleOpenCalendarEvent}
-              onEventsChanged={loadCalendarEvents}
-              onEventUpdated={handleCalendarEventUpdated}
-              onShowToast={showToast}
-            />
-          )}
+          {currentView === 'volunteer' &&
+            siteSettings.calendarEnabled !== false &&
+            siteSettings.volunteerSignupsEnabled !== false && (
+              <VolunteerView
+                siteSettings={siteSettings}
+                activeUser={effectiveUser}
+                events={calendarEvents}
+                loading={loadingCalendarEvents}
+                initialFilterScope={initialVolunteerFilter}
+                onClearInitialFilterScope={() => setInitialVolunteerFilter(null)}
+                onOpenCalendar={() => navigateTo('calendar')}
+                onOpenCalendarEvent={handleOpenCalendarEvent}
+                onEventsChanged={loadCalendarEvents}
+                onEventUpdated={handleCalendarEventUpdated}
+                onShowToast={showToast}
+              />
+            )}
         </div>
       </main>
 

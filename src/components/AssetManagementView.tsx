@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Package,
   Plus,
@@ -27,6 +27,8 @@ import {
   Clock,
   Sparkles,
   Music,
+  QrCode,
+  ScanLine,
 } from 'lucide-react';
 import { Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus, SiteSettings, User } from '../types/ledger';
 import {
@@ -57,6 +59,9 @@ import {
   isMusicAsset,
   formatMusicCredits,
 } from '../utils/musicCatalog';
+import { parseScannedAssetCode } from '../utils/assetQr';
+import { SingleAssetQrModal, BatchAssetQrSheetModal } from './modals/AssetQrModal';
+import { AssetQrScannerModal } from './modals/AssetQrScannerModal';
 
 const DEFAULT_CATEGORIES = [
   'Instrument',
@@ -79,6 +84,8 @@ interface AssetManagementViewProps {
   onReloadData: () => Promise<void>;
   onNavigateToUser: (userId: string) => void;
   onOpenMusicLibrary?: () => void;
+  initialScannedAssetTag?: string | null;
+  onClearInitialScannedAssetTag?: () => void;
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -152,6 +159,8 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
   onReloadData,
   onNavigateToUser,
   onOpenMusicLibrary,
+  initialScannedAssetTag,
+  onClearInitialScannedAssetTag,
   showToast,
 }) => {
   // Search, filter & view mode
@@ -229,6 +238,30 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
   const [templateSubjectDraft, setTemplateSubjectDraft] = useState('');
   const [templateBodyDraft, setTemplateBodyDraft] = useState('');
   const [isSavingTemplate, setIsSavingTemplate] = useState(false);
+
+  // QR Code generation & scanning modal state
+  const [qrAsset, setQrAsset] = useState<Asset | null>(null);
+  const [isBatchQrOpen, setIsBatchQrOpen] = useState(false);
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [scannerInitialAsset, setScannerInitialAsset] = useState<Asset | null>(null);
+  const [scannerInitialUnmatchedCode, setScannerInitialUnmatchedCode] = useState<string | null>(null);
+
+  // Open scanned asset sheet automatically when deep-linked via ?asset=TAG
+  useEffect(() => {
+    if (!initialScannedAssetTag) return;
+    const parsed = parseScannedAssetCode(initialScannedAssetTag, assets);
+    if (parsed.asset) {
+      setScannerInitialAsset(parsed.asset);
+      setScannerInitialUnmatchedCode(null);
+      setIsScannerOpen(true);
+      onClearInitialScannedAssetTag?.();
+    } else if (assets.length > 0) {
+      setScannerInitialAsset(null);
+      setScannerInitialUnmatchedCode(parsed.extractedCode || initialScannedAssetTag);
+      setIsScannerOpen(true);
+      onClearInitialScannedAssetTag?.();
+    }
+  }, [initialScannedAssetTag, assets, onClearInitialScannedAssetTag]);
 
   // Lookup map from userId -> User for email addresses
   const usersById = useMemo(() => {
@@ -442,11 +475,12 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
   const musicCount = useMemo(() => assets.filter(isMusicAsset).length, [assets]);
 
   // Modal openers
-  const openCreateModal = (initialCategory = 'Instrument') => {
+  const openCreateModal = (initialCategory = 'Instrument', prefillAssetTag?: string) => {
+    const cleanPrefill = (prefillAssetTag || '').trim();
     setEditingAsset(null);
-    setIsAssetTagManual(false);
+    setIsAssetTagManual(Boolean(cleanPrefill));
     setFormState({
-      assetTag: generateNextAssetTag(initialCategory, assets),
+      assetTag: cleanPrefill || generateNextAssetTag(initialCategory, assets),
       name: '',
       category: initialCategory,
       customCategory: '',
@@ -464,6 +498,12 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
       musicPublisher: '',
     });
     setIsEditorOpen(true);
+  };
+
+  const openQrScanner = () => {
+    setScannerInitialAsset(null);
+    setScannerInitialUnmatchedCode(null);
+    setIsScannerOpen(true);
   };
 
   const openEditModal = (asset: Asset) => {
@@ -1117,6 +1157,14 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                     })()}
                     <button
                       type="button"
+                      onClick={() => setQrAsset(asset)}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 transition-colors cursor-pointer"
+                      title="View or print QR code label"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => openHistoryModal(asset)}
                       className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
                       title="Custody history"
@@ -1206,15 +1254,35 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
             </button>
           )}
           {assets.length > 0 && (
-            <button
-              type="button"
-              onClick={handleExportCSV}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setIsBatchQrOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                title="Generate and print a sheet of asset QR labels"
+              >
+                <QrCode className="w-3.5 h-3.5 text-indigo-600" />
+                <span>QR Labels</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportCSV}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export CSV</span>
+              </button>
+            </>
           )}
+          <button
+            type="button"
+            onClick={openQrScanner}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-900 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title="Scan an asset QR code with camera, image upload, or USB scanner"
+          >
+            <ScanLine className="w-3.5 h-3.5" />
+            <span>Scan QR</span>
+          </button>
           <button
             type="button"
             onClick={() => openCreateModal('Instrument')}
@@ -2871,6 +2939,66 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {/* ========================================= */}
+      {/* QR SCANNER MODAL (z-40 so child action modals float above) */}
+      {/* ========================================= */}
+      {isScannerOpen && (
+        <AssetQrScannerModal
+          assets={assets}
+          initialAsset={scannerInitialAsset}
+          initialUnmatchedCode={scannerInitialUnmatchedCode}
+          hasEmailForAsset={asset => {
+            const acct = getAccountForAsset(asset);
+            return getAssetReminderRecipients(acct, asset.checkedOutStudentId).length > 0;
+          }}
+          onClose={() => {
+            setIsScannerOpen(false);
+            setScannerInitialAsset(null);
+            setScannerInitialUnmatchedCode(null);
+          }}
+          onCheckout={asset => openCheckoutModal(asset)}
+          onCheckin={asset => openCheckinModal(asset)}
+          onRemind={asset => openSingleReminderModal(asset)}
+          onHistory={asset => openHistoryModal(asset)}
+          onEdit={asset => openEditModal(asset)}
+          onShowQr={asset => setQrAsset(asset)}
+          onLocateInList={asset => {
+            setStatusFilter('all');
+            setLocationFilter('all');
+            setCategoryFilter('all');
+            setSearchQuery(asset.assetTag);
+          }}
+          onNavigateToUser={onNavigateToUser}
+          onCreateAssetFromCode={code => openCreateModal('Instrument', code)}
+          showToast={showToast}
+        />
+      )}
+
+      {/* ========================================= */}
+      {/* SINGLE ASSET QR LABEL MODAL               */}
+      {/* ========================================= */}
+      {qrAsset && (
+        <SingleAssetQrModal
+          asset={qrAsset}
+          orgTitle={siteSettings.title || 'Asset Inventory'}
+          onClose={() => setQrAsset(null)}
+          showToast={showToast}
+        />
+      )}
+
+      {/* ========================================= */}
+      {/* BATCH PRINTABLE QR LABEL SHEET MODAL      */}
+      {/* ========================================= */}
+      {isBatchQrOpen && (
+        <BatchAssetQrSheetModal
+          assets={assets}
+          filteredAssets={filteredAssets}
+          orgTitle={siteSettings.title || 'Asset Inventory'}
+          onClose={() => setIsBatchQrOpen(false)}
+          showToast={showToast}
+        />
       )}
     </div>
   );

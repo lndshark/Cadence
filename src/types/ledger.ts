@@ -104,6 +104,8 @@ export interface SiteSettings {
   squareLocationId?: string;
   squareEnvironment?: 'sandbox' | 'production';
   squareCurrency?: string;
+  publicReceiptAutoSend?: boolean;
+  publicReceiptFooter?: string;
   smtpHost?: string;
   smtpPort?: string;
   smtpUser?: string;
@@ -114,6 +116,7 @@ export interface SiteSettings {
   masterAccountName: string;
   csvExportDetailMode?: 'detail' | 'summary';
   calendarEnabled?: boolean;
+  volunteerSignupsEnabled?: boolean;
   calendarName?: string;
   assetManagementEnabled?: boolean;
   musicLibraryEnabled?: boolean;

@@ -41,7 +41,12 @@ export const UpcomingEventsCard: React.FC<UpcomingEventsCardProps> = ({
 }) => {
   const upcoming = useMemo(() => getUpcomingEventsNext7Days(events, 3), [events]);
 
+  const volunteerSignupsEnabled =
+    siteSettings.calendarEnabled !== false && siteSettings.volunteerSignupsEnabled !== false;
+  const effectiveFlagShortfall = flagVolunteerShortfall && volunteerSignupsEnabled;
+
   const myUpcomingShiftsCount = useMemo(() => {
+    if (!volunteerSignupsEnabled) return 0;
     const nowMs = Date.now();
     let count = 0;
     for (const ev of events) {
@@ -50,14 +55,14 @@ export const UpcomingEventsCard: React.FC<UpcomingEventsCardProps> = ({
       count += ev.volunteerSummary.mySignedUpSlotIds.length;
     }
     return count;
-  }, [events]);
+  }, [events, volunteerSignupsEnabled]);
 
   const understaffedCount = useMemo(() => {
-    if (!flagVolunteerShortfall) return 0;
+    if (!effectiveFlagShortfall) return 0;
     return upcoming.filter(
       ev => ev.volunteerEnabled && ev.volunteerSummary && ev.volunteerSummary.openSpots > 0
     ).length;
-  }, [upcoming, flagVolunteerShortfall]);
+  }, [upcoming, effectiveFlagShortfall]);
 
   if (upcoming.length === 0) {
     return null;
@@ -95,7 +100,7 @@ export const UpcomingEventsCard: React.FC<UpcomingEventsCardProps> = ({
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
-          {flagVolunteerShortfall && understaffedCount > 0 && onOpenVolunteerNeeds && (
+          {effectiveFlagShortfall && understaffedCount > 0 && onOpenVolunteerNeeds && (
             <>
               <button
                 type="button"
@@ -108,7 +113,7 @@ export const UpcomingEventsCard: React.FC<UpcomingEventsCardProps> = ({
               <span className="h-3.5 w-px bg-slate-200" aria-hidden="true" />
             </>
           )}
-          {onOpenMyVolunteerSignups && (
+          {volunteerSignupsEnabled && onOpenMyVolunteerSignups && (
             <>
               <button
                 type="button"
@@ -145,11 +150,14 @@ export const UpcomingEventsCard: React.FC<UpcomingEventsCardProps> = ({
           const isToday = dateKey === todayKey;
           const loc = getDisplayLocation(ev);
           const volSummary =
-            ev.volunteerEnabled && ev.volunteerSummary && ev.volunteerSummary.totalSpots > 0
+            volunteerSignupsEnabled &&
+            ev.volunteerEnabled &&
+            ev.volunteerSummary &&
+            ev.volunteerSummary.totalSpots > 0
               ? ev.volunteerSummary
               : null;
           const isShortOnVolunteers = Boolean(
-            flagVolunteerShortfall && volSummary && volSummary.openSpots > 0
+            effectiveFlagShortfall && volSummary && volSummary.openSpots > 0
           );
 
           return (

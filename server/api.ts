@@ -24,6 +24,10 @@ import {
   EMAIL_RATE_LIMIT_MAX_PER_MINUTE,
 } from './emailQueue';
 import {
+  buildPublicPaymentReceiptEmail,
+  generateReceiptNumber,
+} from './paymentReceipts';
+import {
   generateNaturalLanguageReport,
   isNaturalLanguageReportingAvailable,
 } from './nlReport';
@@ -890,9 +894,11 @@ router.get('/data', async (_req: Request, res: Response) => {
         row.key === 'masterAccountMirroring' ||
         row.key === 'smtpSecure' ||
         row.key === 'calendarEnabled' ||
+        row.key === 'volunteerSignupsEnabled' ||
         row.key === 'assetManagementEnabled' ||
         row.key === 'musicLibraryEnabled' ||
-        row.key === 'studentShowFinancials'
+        row.key === 'studentShowFinancials' ||
+        row.key === 'publicReceiptAutoSend'
       ) {
         settings[row.key] = row.value === '1';
       } else {
@@ -905,6 +911,9 @@ router.get('/data', async (_req: Request, res: Response) => {
     if (settings.calendarEnabled === undefined) {
       settings.calendarEnabled = true;
     }
+    if (settings.volunteerSignupsEnabled === undefined) {
+      settings.volunteerSignupsEnabled = true;
+    }
     if (settings.assetManagementEnabled === undefined) {
       settings.assetManagementEnabled = true;
     }
@@ -913,6 +922,9 @@ router.get('/data', async (_req: Request, res: Response) => {
     }
     if (settings.studentShowFinancials === undefined) {
       settings.studentShowFinancials = false;
+    }
+    if (settings.publicReceiptAutoSend === undefined) {
+      settings.publicReceiptAutoSend = true;
     }
 
     // 6. Fetch assets with student & parent context (redacting other families' custody PII for non-asset-admins)
@@ -4023,7 +4035,7 @@ router.get('/payments/public-config', async (_req: Request, res: Response) => {
       db,
       `SELECT key, value FROM settings WHERE key IN (
         'title', 'logo', 'titleFont', 'colorTheme', 'themeStyle', 'schoolYearStart',
-        'paymentMethod', 'paymentUrl',
+        'paymentMethod', 'paymentUrl', 'publicReceiptAutoSend',
         'squareApplicationId', 'squareLocationId', 'squareAccessToken', 'squareEnvironment', 'squareCurrency'
       )`
     );
@@ -4053,6 +4065,10 @@ router.get('/payments/public-config', async (_req: Request, res: Response) => {
     const hasSquareAccessToken = Boolean((settingsMap['squareAccessToken'] || '').trim());
     const squareEnvironment = settingsMap['squareEnvironment'] === 'production' ? 'production' : 'sandbox';
     const squareCurrency = (settingsMap['squareCurrency'] || 'USD').trim() || 'USD';
+    const autoReceiptEnabled =
+      settingsMap['publicReceiptAutoSend'] === undefined
+        ? true
+        : settingsMap['publicReceiptAutoSend'] === '1';
     const squareEnabled =
       paymentMethod === 'square' &&
       Boolean(squareApplicationId) &&
@@ -4102,6 +4118,7 @@ router.get('/payments/public-config', async (_req: Request, res: Response) => {
         squareLocationId: squareEnabled ? squareLocationId : '',
         squareEnvironment,
         squareCurrency,
+        autoReceiptEnabled,
       },
       students,
     });
@@ -4249,6 +4266,7 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
     const settingRows = queryAll(
       db,
       `SELECT key, value FROM settings WHERE key IN (
+        'title', 'logo', 'treasurerName', 'treasurerEmail', 'publicReceiptAutoSend', 'publicReceiptFooter',
         'paymentMethod', 'squareAccessToken', 'squareLocationId', 'squareEnvironment',
         'squareCurrency', 'masterAccountEnabled', 'masterAccountMirroring', 'masterAccountName'
       )`
@@ -4264,6 +4282,16 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
         message: 'Direct card checkout is not currently enabled. Please use the configured payment link.',
       });
     }
+
+    const orgTitle = (settingsMap['title'] || 'LedgerSystem').trim() || 'LedgerSystem';
+    const orgLogo = (settingsMap['logo'] || '').trim();
+    const treasurerName = (settingsMap['treasurerName'] || 'Treasurer').trim() || 'Treasurer';
+    const treasurerEmail = (settingsMap['treasurerEmail'] || '').trim();
+    const publicReceiptAutoSend =
+      settingsMap['publicReceiptAutoSend'] === undefined
+        ? true
+        : settingsMap['publicReceiptAutoSend'] === '1';
+    const publicReceiptFooter = (settingsMap['publicReceiptFooter'] || '').trim();
 
     const squareAccessToken = (settingsMap['squareAccessToken'] || '').trim();
     const squareLocationId = (settingsMap['squareLocationId'] || '').trim();
@@ -4363,6 +4391,99 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
 
     const now = new Date().toISOString();
 
+    const dispatchPublicReceipt = async (receiptContext: {
+      paymentType: 'student' | 'donation';
+      studentName: string | null;
+      userId: string | null;
+    }): Promise<{
+      receiptNumber: string;
+      status: 'queued' | 'simulated' | 'disabled' | 'no_email' | 'failed';
+      recipientEmail: string | null;
+      message: string;
+    }> => {
+      const receiptNumber = generateReceiptNumber(squarePaymentId, now);
+      if (!publicReceiptAutoSend) {
+        return {
+          receiptNumber,
+          status: 'disabled',
+          recipientEmail: null,
+          message: 'Automated email receipts are currently turned off in Settings.',
+        };
+      }
+      if (!cleanBuyerEmail) {
+        return {
+          receiptNumber,
+          status: 'no_email',
+          recipientEmail: null,
+          message: 'No email address was entered for an automated receipt.',
+        };
+      }
+      try {
+        const generated = buildPublicPaymentReceiptEmail({
+          paymentType: receiptContext.paymentType,
+          orgTitle,
+          orgLogo,
+          treasurerName,
+          treasurerEmail,
+          receiptFooter: publicReceiptFooter,
+          amount: numAmount,
+          currency: squareCurrency,
+          description: trimmedDescription,
+          studentName: receiptContext.studentName,
+          buyerName: cleanBuyerName || null,
+          buyerEmail: cleanBuyerEmail,
+          squarePaymentId,
+          receiptUrl,
+          cardBrand,
+          last4,
+          dateIso: now,
+          isSandbox: squareEnvironment !== 'production',
+        });
+
+        const queueRes = await enqueueEmail(
+          {
+            to: cleanBuyerEmail,
+            toName: cleanBuyerName || undefined,
+            subject: generated.subject,
+            message: generated.text,
+            html: generated.html,
+            userId: receiptContext.userId,
+            actorName: 'Public Payment Portal',
+            auditAction:
+              receiptContext.paymentType === 'donation'
+                ? 'PUBLIC_DONATION_RECEIPT_SENT'
+                : 'PUBLIC_PAYMENT_RECEIPT_SENT',
+            auditDetails: `Automated ${receiptContext.paymentType} receipt (${generated.receiptNumber}) for $${numAmount.toFixed(2)} dispatched to ${cleanBuyerEmail} (Square Ref: ${squarePaymentId})`,
+          },
+          { priority: 1 }
+        );
+
+        if (queueRes.simulated) {
+          return {
+            receiptNumber: generated.receiptNumber,
+            status: 'simulated',
+            recipientEmail: cleanBuyerEmail,
+            message: `Receipt ${generated.receiptNumber} generated for ${cleanBuyerEmail} (SMTP not configured; logged to audit).`,
+          };
+        }
+
+        return {
+          receiptNumber: generated.receiptNumber,
+          status: 'queued',
+          recipientEmail: cleanBuyerEmail,
+          message: `Receipt ${generated.receiptNumber} is on its way to ${cleanBuyerEmail}.`,
+        };
+      } catch (receiptErr: any) {
+        console.error('[PublicReceipt] Failed to enqueue receipt email:', receiptErr?.message || receiptErr);
+        return {
+          receiptNumber,
+          status: 'failed',
+          recipientEmail: cleanBuyerEmail,
+          message: 'Your contribution succeeded, but we could not queue the email receipt. Please print this page for your records.',
+        };
+      }
+    };
+
     if (isDonation) {
       // Donations are NEVER credited to any student account.
       // Record to organization Master Account if enabled, and always record in the Audit Log.
@@ -4412,13 +4533,21 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
         db.run('COMMIT;');
         persistDb();
 
+        const emailReceipt = await dispatchPublicReceipt({
+          paymentType: 'donation',
+          studentName: null,
+          userId: null,
+        });
+
         return res.json({
           status: 'success',
           paymentType: 'donation',
           transactionId: donationTxId,
           recordedToMasterAccount: isMasterEnabled,
           squarePaymentId,
+          receiptNumber: emailReceipt.receiptNumber,
           receiptUrl,
+          emailReceipt,
           amount: numAmount,
           studentId: null,
           studentName: null,
@@ -4489,12 +4618,20 @@ router.post('/payments/public/process', async (req: Request, res: Response) => {
       db.run('COMMIT;');
       persistDb();
 
+      const emailReceipt = await dispatchPublicReceipt({
+        paymentType: 'student',
+        studentName: effectiveStudentName,
+        userId: userRow.id,
+      });
+
       return res.json({
         status: 'success',
         paymentType: 'student',
         transactionId: txId,
         squarePaymentId,
+        receiptNumber: emailReceipt.receiptNumber,
         receiptUrl,
+        emailReceipt,
         amount: numAmount,
         studentId: studentRow.id,
         studentName: effectiveStudentName,
@@ -4745,13 +4882,23 @@ function hydrateCalendarEventsWithVolunteers(
   return mapped;
 }
 
-function getCalendarConfig(db: any): { enabled: boolean; calendarName: string } {
-  const rows = queryAll(db, "SELECT key, value FROM settings WHERE key IN ('calendarEnabled', 'calendarName', 'title')");
+function getCalendarConfig(db: any): {
+  enabled: boolean;
+  volunteerEnabled: boolean;
+  calendarName: string;
+} {
+  const rows = queryAll(
+    db,
+    "SELECT key, value FROM settings WHERE key IN ('calendarEnabled', 'volunteerSignupsEnabled', 'calendarName', 'title')"
+  );
   const map: Record<string, string> = {};
   rows.forEach(r => { map[r.key] = r.value; });
   const enabled = map['calendarEnabled'] === undefined ? true : map['calendarEnabled'] === '1';
+  const volunteerRaw =
+    map['volunteerSignupsEnabled'] === undefined ? true : map['volunteerSignupsEnabled'] === '1';
+  const volunteerEnabled = enabled && volunteerRaw;
   const calendarName = (map['calendarName'] || '').trim() || (map['title'] ? `${map['title'].trim()} Calendar` : 'Organization Calendar');
-  return { enabled, calendarName };
+  return { enabled, volunteerEnabled, calendarName };
 }
 
 interface NormalizedVolunteerSlotInput {
@@ -5247,9 +5394,12 @@ router.post('/calendar/events/:eventId/volunteer/signup', async (req: Request, r
     }
 
     const db = await getDb();
-    const { enabled } = getCalendarConfig(db);
+    const { enabled, volunteerEnabled } = getCalendarConfig(db);
     if (!enabled) {
       return res.status(404).json({ status: 'error', message: 'Calendar feature is currently disabled.' });
+    }
+    if (!volunteerEnabled) {
+      return res.status(403).json({ status: 'error', message: 'Volunteer signups are currently disabled in Settings.' });
     }
 
     const eventRow = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [eventId]);
@@ -5362,6 +5512,10 @@ router.delete('/calendar/events/:eventId/volunteer/signup', async (req: Request,
     }
 
     const db = await getDb();
+    const { enabled, volunteerEnabled } = getCalendarConfig(db);
+    if (!enabled || !volunteerEnabled) {
+      return res.status(403).json({ status: 'error', message: 'Volunteer signups are currently disabled in Settings.' });
+    }
     const eventRow = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [eventId]);
     if (!eventRow) {
       return res.status(404).json({ status: 'error', message: 'Calendar event not found.' });
@@ -5421,6 +5575,10 @@ router.delete('/calendar/events/:eventId/volunteer/signups/:signupId', async (re
     }
 
     const db = await getDb();
+    const { enabled, volunteerEnabled } = getCalendarConfig(db);
+    if (!enabled || !volunteerEnabled) {
+      return res.status(403).json({ status: 'error', message: 'Volunteer signups are currently disabled in Settings.' });
+    }
     const eventRow = queryOne(db, 'SELECT * FROM calendar_events WHERE id = ?', [eventId]);
     if (!eventRow) {
       return res.status(404).json({ status: 'error', message: 'Calendar event not found.' });

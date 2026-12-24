@@ -213,6 +213,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onShowToast,
 }) => {
   const canManageEvents = hasAnyAdminRole(activeUser);
+  const volunteerSignupsEnabled =
+    siteSettings.calendarEnabled !== false && siteSettings.volunteerSignupsEnabled !== false;
   const calendarName =
     siteSettings.calendarName?.trim() ||
     (siteSettings.title ? `${siteSettings.title} Calendar` : 'Organization Calendar');
@@ -307,17 +309,17 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       if (selectedCategory !== 'All' && cat.toLowerCase() !== selectedCategory.toLowerCase()) {
         return false;
       }
-      if (volunteerFilter === 'open') {
+      if (volunteerSignupsEnabled && volunteerFilter === 'open') {
         if (!ev.volunteerEnabled || !ev.volunteerSummary || ev.volunteerSummary.openSpots <= 0) {
           return false;
         }
-      } else if (volunteerFilter === 'mine') {
+      } else if (volunteerSignupsEnabled && volunteerFilter === 'mine') {
         if (!ev.volunteerEnabled || !ev.volunteerSummary?.isSignedUpByMe) {
           return false;
         }
       }
       if (!q) return true;
-      const roleMatch = (ev.volunteerSlots || []).some(
+      const roleMatch = volunteerSignupsEnabled && (ev.volunteerSlots || []).some(
         slot =>
           slot.roleTitle.toLowerCase().includes(q) ||
           (slot.shiftTime || '').toLowerCase().includes(q)
@@ -331,7 +333,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         roleMatch
       );
     });
-  }, [events, searchQuery, selectedCategory, volunteerFilter]);
+  }, [events, searchQuery, selectedCategory, volunteerFilter, volunteerSignupsEnabled]);
 
   const volunteerStats = useMemo(() => {
     const nowMs = Date.now();
@@ -517,20 +519,33 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         endIso = en.toISOString();
       }
 
-      const normalizedVolunteerSlots: VolunteerSlotInput[] = formState.volunteerEnabled
-        ? formState.volunteerSlots
-            .filter(s => s.roleTitle.trim().length > 0)
-            .map((s, idx) => ({
-              id: s.id || null,
-              roleTitle: s.roleTitle.trim(),
-              shiftTime: s.shiftTime.trim() || null,
-              spotsNeeded: Math.max(1, Math.min(200, Math.round(Number(s.spotsNeeded) || 1))),
-              notes: s.notes.trim() || null,
-              sortOrder: idx,
-            }))
-        : [];
+      const effectiveVolunteerEnabled = volunteerSignupsEnabled
+        ? formState.volunteerEnabled
+        : Boolean(editingEvent?.volunteerEnabled);
 
-      if (formState.volunteerEnabled && normalizedVolunteerSlots.length === 0) {
+      const normalizedVolunteerSlots: VolunteerSlotInput[] = volunteerSignupsEnabled
+        ? formState.volunteerEnabled
+          ? formState.volunteerSlots
+              .filter(s => s.roleTitle.trim().length > 0)
+              .map((s, idx) => ({
+                id: s.id || null,
+                roleTitle: s.roleTitle.trim(),
+                shiftTime: s.shiftTime.trim() || null,
+                spotsNeeded: Math.max(1, Math.min(200, Math.round(Number(s.spotsNeeded) || 1))),
+                notes: s.notes.trim() || null,
+                sortOrder: idx,
+              }))
+          : []
+        : (editingEvent?.volunteerSlots || []).map((s, idx) => ({
+            id: s.id,
+            roleTitle: s.roleTitle,
+            shiftTime: s.shiftTime || null,
+            spotsNeeded: s.spotsNeeded,
+            notes: s.notes || null,
+            sortOrder: idx,
+          }));
+
+      if (volunteerSignupsEnabled && formState.volunteerEnabled && normalizedVolunteerSlots.length === 0) {
         onShowToast('Add at least one volunteer role with a title, or disable volunteer signup.', 'error');
         setSavingEvent(false);
         return;
@@ -550,10 +565,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         end: endIso,
         startDateStr,
         endDateStr,
-        volunteerEnabled: formState.volunteerEnabled,
-        volunteerInstructions: formState.volunteerEnabled
-          ? formState.volunteerInstructions.trim() || null
-          : null,
+        volunteerEnabled: effectiveVolunteerEnabled,
+        volunteerInstructions: volunteerSignupsEnabled
+          ? formState.volunteerEnabled
+            ? formState.volunteerInstructions.trim() || null
+            : null
+          : editingEvent?.volunteerInstructions || null,
         volunteerSlots: normalizedVolunteerSlots,
       };
 
@@ -807,49 +824,51 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           </div>
 
           {/* Volunteer Quick Filter */}
-          <div className="inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200/80 shrink-0 self-start lg:self-auto">
-            <button
-              type="button"
-              onClick={() => setVolunteerFilter('all')}
-              className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                volunteerFilter === 'all'
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              All
-            </button>
-            <button
-              type="button"
-              onClick={() => setVolunteerFilter('open')}
-              className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                volunteerFilter === 'open'
-                  ? 'bg-white text-blue-700 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Users className="w-3 h-3" />
-              <span>Needs Volunteers</span>
-              {volunteerStats.openEvents > 0 && (
-                <span className="tabular-nums opacity-75">({volunteerStats.openEvents})</span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setVolunteerFilter('mine')}
-              className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                volunteerFilter === 'mine'
-                  ? 'bg-white text-emerald-700 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <UserCheck className="w-3 h-3" />
-              <span>My Signups</span>
-              {volunteerStats.myEvents > 0 && (
-                <span className="tabular-nums opacity-75">({volunteerStats.myEvents})</span>
-              )}
-            </button>
-          </div>
+          {volunteerSignupsEnabled && (
+            <div className="inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200/80 shrink-0 self-start lg:self-auto">
+              <button
+                type="button"
+                onClick={() => setVolunteerFilter('all')}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  volunteerFilter === 'all'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                onClick={() => setVolunteerFilter('open')}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  volunteerFilter === 'open'
+                    ? 'bg-white text-blue-700 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Users className="w-3 h-3" />
+                <span>Needs Volunteers</span>
+                {volunteerStats.openEvents > 0 && (
+                  <span className="tabular-nums opacity-75">({volunteerStats.openEvents})</span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setVolunteerFilter('mine')}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  volunteerFilter === 'mine'
+                    ? 'bg-white text-emerald-700 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <UserCheck className="w-3 h-3" />
+                <span>My Signups</span>
+                {volunteerStats.myEvents > 0 && (
+                  <span className="tabular-nums opacity-75">({volunteerStats.myEvents})</span>
+                )}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -963,7 +982,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             hour: 'numeric',
                             minute: '2-digit',
                           });
-                      const volSummary = ev.volunteerEnabled ? ev.volunteerSummary : null;
+                      const volSummary =
+                        volunteerSignupsEnabled && ev.volunteerEnabled ? ev.volunteerSummary : null;
                       const isVolMine = Boolean(volSummary?.isSignedUpByMe);
                       const hasVolOpen = Boolean(volSummary && volSummary.openSpots > 0);
                       const tooltipSuffix = isVolMine
@@ -1105,8 +1125,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       {group.items.map(ev => {
                         const catStyle = getCategoryStyle(ev.category);
                         const loc = getDisplayLocation(ev);
-                        const slots = ev.volunteerEnabled ? ev.volunteerSlots || [] : [];
-                        const volSummary = ev.volunteerEnabled ? ev.volunteerSummary : null;
+                        const slots =
+                          volunteerSignupsEnabled && ev.volunteerEnabled ? ev.volunteerSlots || [] : [];
+                        const volSummary =
+                          volunteerSignupsEnabled && ev.volunteerEnabled ? ev.volunteerSummary : null;
                         const singleSlot = slots.length === 1 ? slots[0] : null;
                         const isPast = getEventLocalBounds(ev).endMs < Date.now();
                         const isSingleBusy = Boolean(singleSlot && volunteerBusySlotId === singleSlot.id);
@@ -1386,7 +1408,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               })()}
 
               {/* Volunteer Signup Section */}
-              {selectedEvent.volunteerEnabled && (selectedEvent.volunteerSlots?.length || 0) > 0 && (() => {
+              {volunteerSignupsEnabled &&
+                selectedEvent.volunteerEnabled &&
+                (selectedEvent.volunteerSlots?.length || 0) > 0 && (() => {
                 const slots = selectedEvent.volunteerSlots || [];
                 const summary = selectedEvent.volunteerSummary;
                 const isPastEvent = getEventLocalBounds(selectedEvent).endMs < Date.now();
@@ -1895,7 +1919,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 </div>
 
                 {/* Volunteer Signup Configuration */}
-                <div className="pt-4 border-t border-slate-200/80 space-y-3">
+                {volunteerSignupsEnabled && (
+                  <div className="pt-4 border-t border-slate-200/80 space-y-3">
                   <div className="flex items-center justify-between gap-3">
                     <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer select-none">
                       <input
@@ -2071,7 +2096,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       </div>
                     </div>
                   )}
-                </div>
+                  </div>
+                )}
               </div>
 
               <div className="px-6 py-4 bg-slate-50 border-t border-slate-200/80 flex items-center justify-end gap-2">

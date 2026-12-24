@@ -297,6 +297,7 @@ function initSchema(db: Database) {
       to_name TEXT,
       subject TEXT NOT NULL,
       message TEXT NOT NULL,
+      html_message TEXT,
       priority INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued', 'sending', 'sent', 'failed', 'simulated', 'cancelled')),
       user_id TEXT,
@@ -309,6 +310,15 @@ function initSchema(db: Database) {
       sent_at TEXT
     );
   `);
+  try {
+    const eqInfo = db.exec('PRAGMA table_info(email_queue);');
+    if (eqInfo.length > 0) {
+      const eqCols = eqInfo[0].values.map((v: any[]) => v[1]);
+      if (!eqCols.includes('html_message')) {
+        db.run('ALTER TABLE email_queue ADD COLUMN html_message TEXT;');
+      }
+    }
+  } catch (e) {}
   db.run(`CREATE INDEX IF NOT EXISTS idx_email_queue_status_priority ON email_queue(status, priority DESC, created_at ASC);`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_email_queue_sent_at ON email_queue(sent_at);`);
 
@@ -583,11 +593,14 @@ function initSchema(db: Database) {
     squareLocationId: '',
     squareEnvironment: 'sandbox',
     squareCurrency: 'USD',
+    publicReceiptAutoSend: '1',
+    publicReceiptFooter: 'Thank you for supporting our program! Please retain this email receipt for your records.',
     masterAccountEnabled: '1',
     masterAccountMirroring: '1',
     masterAccountName: 'Master Account',
     csvExportDetailMode: 'detail',
     calendarEnabled: '1',
+    volunteerSignupsEnabled: '1',
     calendarName: '',
     assetManagementEnabled: '1',
     musicLibraryEnabled: '1',

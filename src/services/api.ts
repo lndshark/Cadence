@@ -49,6 +49,52 @@ function authFetch(url: string, init: RequestInit = {}): Promise<Response> {
   });
 }
 
+const TRANSIENT_HTTP_STATUSES = new Set([502, 503, 504]);
+const TRANSIENT_RETRY_DELAYS_MS = [400, 900, 1600];
+
+function isTransientNetworkError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof TypeError) return true;
+  const message = typeof (err as { message?: unknown }).message === 'string'
+    ? (err as { message: string }).message.toLowerCase()
+    : '';
+  return (
+    message.includes('failed to fetch') ||
+    message.includes('networkerror') ||
+    message.includes('network request failed') ||
+    message.includes('load failed')
+  );
+}
+
+async function authFetchWithRetry(
+  url: string,
+  init: RequestInit = {},
+  retryDelays: number[] = TRANSIENT_RETRY_DELAYS_MS
+): Promise<Response> {
+  const method = (init.method || 'GET').toUpperCase();
+  const canRetry = method === 'GET' || method === 'HEAD';
+  const maxAttempts = canRetry ? retryDelays.length + 1 : 1;
+
+  let lastError: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const res = await authFetch(url, init);
+      if (canRetry && TRANSIENT_HTTP_STATUSES.has(res.status) && attempt < maxAttempts - 1) {
+        await new Promise(resolve => setTimeout(resolve, retryDelays[attempt]));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastError = err;
+      if (!canRetry || !isTransientNetworkError(err) || attempt >= maxAttempts - 1) {
+        throw err;
+      }
+      await new Promise(resolve => setTimeout(resolve, retryDelays[attempt]));
+    }
+  }
+  throw lastError;
+}
+
 export async function apiFetchData(): Promise<{
   users: User[];
   transactions: Transaction[];
@@ -56,7 +102,7 @@ export async function apiFetchData(): Promise<{
   settings: SiteSettings;
   categories: { credit: string[]; debit: string[] };
 }> {
-  const res = await authFetch(`${API_BASE}/data`);
+  const res = await authFetchWithRetry(`${API_BASE}/data`);
   if (!res.ok) {
     const err = await res.json().catch(() => ({ message: 'Failed to fetch ledger data' }));
     throw new Error(err.message || 'Server error');
@@ -1045,12 +1091,13 @@ export interface PublicPaymentConfig {
     squareLocationId: string;
     squareEnvironment: 'sandbox' | 'production';
     squareCurrency: string;
+    autoReceiptEnabled?: boolean;
   };
   students: PublicPaymentStudent[];
 }
 
 export async function apiFetchPublicPaymentConfig(): Promise<PublicPaymentConfig> {
-  const res = await authFetch(`${API_BASE}/payments/public-config`);
+  const res = await authFetchWithRetry(`${API_BASE}/payments/public-config`);
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to load public payment portal');
@@ -1076,7 +1123,14 @@ export async function apiProcessPublicSquarePayment(payload: {
   transactionId: string | null;
   recordedToMasterAccount?: boolean;
   squarePaymentId: string;
+  receiptNumber?: string;
   receiptUrl?: string | null;
+  emailReceipt?: {
+    receiptNumber: string;
+    status: 'queued' | 'simulated' | 'disabled' | 'no_email' | 'failed';
+    recipientEmail: string | null;
+    message: string;
+  };
   amount: number;
   studentId: string | null;
   studentName: string | null;
@@ -1129,7 +1183,7 @@ export async function apiFetchCalendarEvents(): Promise<{
   events: CalendarEvent[];
   totalCount: number;
 }> {
-  const res = await authFetch(`${API_BASE}/calendar/events`);
+  const res = await authFetchWithRetry(`${API_BASE}/calendar/events`);
   const data = await res.json();
   if (!res.ok || data.status !== 'success') {
     throw new Error(data.message || 'Failed to load calendar events');

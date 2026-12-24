@@ -1,6 +1,6 @@
 {
   "name": "LedgerSystem - Student & Organization Financial Ledger",
   "description": "Secure, double-entry financial ledger and fee management system for school student accounts, activities, and organization revenue.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

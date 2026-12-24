@@ -29,6 +29,7 @@ import {
   Package,
   Music,
   Copy,
+  UserCheck,
 } from 'lucide-react';
 import { SiteSettings, User } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -840,6 +841,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
                     </div>
                   )}
+
+                  {/* Automated Public Payment Portal Email Receipts */}
+                  <div className="pt-3 border-t border-slate-200 space-y-3">
+                    <div className="flex items-start gap-3">
+                      <input
+                        type="checkbox"
+                        id="publicReceiptAutoSend"
+                        checked={formData.publicReceiptAutoSend !== false}
+                        onChange={e =>
+                          setFormData({ ...formData, publicReceiptAutoSend: e.target.checked })
+                        }
+                        className="mt-0.5 w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500 cursor-pointer"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <label
+                          htmlFor="publicReceiptAutoSend"
+                          className="text-xs font-bold text-slate-800 cursor-pointer flex items-center gap-1.5"
+                        >
+                          <Mail className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                          <span>Automatically Email Contribution Receipts (Public Payment Portal)</span>
+                        </label>
+                        <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                          When a supporter enters their email address and completes a donation or student payment via the Public Payment Portal, automatically generate and dispatch an official receipt email.
+                        </p>
+                      </div>
+                    </div>
+
+                    {formData.publicReceiptAutoSend !== false && (
+                      <div className="pl-7 space-y-2">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Receipt Footer / Tax Acknowledgment Note
+                          </label>
+                          <textarea
+                            rows={2}
+                            maxLength={600}
+                            value={formData.publicReceiptFooter ?? ''}
+                            onChange={e =>
+                              setFormData({ ...formData, publicReceiptFooter: e.target.value })
+                            }
+                            placeholder="e.g., Thank you for supporting our program! Please retain this email receipt for your records (501(c)(3) EIN: XX-XXXXXXX)."
+                            className="w-full px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500 resize-y"
+                          />
+                          <p className="text-[11px] text-slate-500 mt-1">
+                            Included at the bottom of every automated Public Payment Portal email receipt.
+                            {!formData.smtpHost?.trim() && (
+                              <span className="text-amber-700 font-medium">
+                                {' '}Configure SMTP settings below to deliver receipts to live inboxes.
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
               ) : (
                 /* METHOD 2: PAYMENT LINK (EXTERNAL URL) */
@@ -1028,7 +1084,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               ) : (
                 <div className="p-3.5 bg-white border border-slate-200 rounded-xl text-xs text-slate-600 leading-relaxed">
-                  The Event Calendar is currently disabled. The Calendar menu, dashboard upcoming events widget, and subscription feed are hidden. Existing events remain safely stored if you re-enable this feature later.
+                  The Event Calendar is currently disabled. The Calendar menu, Volunteer Signups, dashboard upcoming events widget, and subscription feed are hidden. Existing events and signups remain safely stored if you re-enable this feature later.
                 </div>
               )}
 
@@ -1050,13 +1106,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     Enable Organization Event Calendar
                   </label>
                   <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
-                    Toggle this feature on or off for your organization. Turning it off hides Calendar navigation, Upcoming Events dashboard cards, and the public subscription feed without deleting saved events.
+                    Toggle this feature on or off for your organization. Turning it off hides Calendar navigation, Volunteer Signups, Upcoming Events dashboard cards, and the public subscription feed without deleting saved events.
                   </p>
                 </div>
               </div>
 
               {formData.calendarEnabled !== false && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                <>
+                  <div className="flex items-start gap-2.5 p-3 rounded-xl border border-emerald-200/80 bg-emerald-50/40">
+                    <input
+                      type="checkbox"
+                      id="volunteerSignupsEnabled"
+                      checked={formData.volunteerSignupsEnabled !== false}
+                      onChange={e =>
+                        setFormData({ ...formData, volunteerSignupsEnabled: e.target.checked })
+                      }
+                      className="w-4 h-4 mt-0.5 text-emerald-600 rounded border-slate-300 cursor-pointer"
+                    />
+                    <div>
+                      <label
+                        htmlFor="volunteerSignupsEnabled"
+                        className="text-xs font-semibold text-slate-800 cursor-pointer flex items-center gap-1.5"
+                      >
+                        <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Enable Volunteer Signups (Event Roles, Shifts &amp; One-Click Signup)</span>
+                      </label>
+                      <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                        Lets admins add volunteer roles and shifts to calendar events and allows logged-in users to sign up or cancel with one click. Requires the Event Calendar to be active. Turning this off hides the Volunteer menu and signup controls without deleting saved signups.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Calendar Display Name (Optional)
@@ -1098,7 +1179,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       Automatically updates subscribed Google Calendar, Outlook, and Apple Calendar clients.
                     </p>
                   </div>
-                </div>
+                  </div>
+                </>
               )}
             </div>
 
@@ -1396,6 +1478,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onChange={e => setFormData({ ...formData, treasurerEmail: e.target.value })}
                   className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs outline-none"
                 />
+              </div>
+            </div>
+
+            {/* Live Standard Outgoing Email Header Preview */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span className="font-semibold text-slate-700">
+                  Standard Outgoing Email Header Preview
+                </span>
+                <span>Applied automatically to all reminders, receipts &amp; notices</span>
+              </div>
+              <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+                <div className="bg-slate-900 px-5 py-4 border-b-[3px] border-blue-600 flex items-center gap-3.5">
+                  <div className="w-12 h-12 rounded-xl bg-white border border-white/20 p-1 flex items-center justify-center shrink-0">
+                    <img
+                      src={formData.logo || DEFAULT_LOGO_URL}
+                      alt={`${formData.title || 'Organization'} logo`}
+                      onError={handleLogoImageError}
+                      className="w-10 h-10 object-contain rounded-md"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-base font-bold text-white leading-tight truncate">
+                      {formData.title?.trim() || 'LedgerSystem'}
+                    </div>
+                    <div className="text-xs text-slate-300 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <span>
+                        Treasurer:{' '}
+                        <strong className="text-slate-100 font-semibold">
+                          {formData.treasurerName?.trim() || 'Treasurer'}
+                        </strong>
+                      </span>
+                      {formData.treasurerEmail?.trim() && (
+                        <>
+                          <span className="text-slate-500" aria-hidden="true">·</span>
+                          <span className="text-blue-300 break-all">
+                            {formData.treasurerEmail.trim()}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
