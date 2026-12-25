@@ -331,7 +331,7 @@ export async function sendWebPushToSubscriptions(
     actionEntityId: payload.actionEntityId || null,
     orgTitle: payload.orgTitle,
     icon: payload.iconUrl,
-    badge: '/default-logo.svg',
+    badge: '/notification-badge.png',
     createdAt: payload.createdAt,
   });
 
@@ -477,7 +477,9 @@ export async function dispatchNotification(
   const logoRow = querySingle(db, "SELECT value FROM settings WHERE key = 'logo'");
   const orgTitle = String(titleRow?.value || 'Cadence').trim() || 'Cadence';
   const rawLogo = String(logoRow?.value || '').trim();
-  const iconUrl = rawLogo.startsWith('/api/logo/') || rawLogo === '/default-logo.svg' ? rawLogo : '/default-logo.svg';
+  const isRasterCustomLogo =
+    rawLogo.startsWith('/api/logo/') && !/\.svg(\?|#|$)/i.test(rawLogo);
+  const iconUrl = isRasterCustomLogo ? rawLogo : '/notification-icon.png';
 
   const pushResult = await sendWebPushToSubscriptions(db, matchingSubs, {
     notificationId: id,

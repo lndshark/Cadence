@@ -1,4 +1,14 @@
-/* Cadence Web Push Service Worker */
+/* Cadence Web Push Service Worker v2 */
+
+const DEFAULT_NOTIFICATION_ICON = '/notification-icon.png';
+const DEFAULT_NOTIFICATION_BADGE = '/notification-badge.png';
+
+function resolveRasterAsset(url, fallback) {
+  if (typeof url !== 'string' || !url.trim()) return fallback;
+  const trimmed = url.trim();
+  if (/\.svg(\?|#|$)/i.test(trimmed)) return fallback;
+  return trimmed;
+}
 
 self.addEventListener('install', () => {
   self.skipWaiting();
@@ -17,8 +27,9 @@ self.addEventListener('push', (event) => {
     priority: 'normal',
     actionView: 'notifications',
     actionEntityId: null,
-    icon: '/default-logo.svg',
-    badge: '/default-logo.svg',
+    icon: DEFAULT_NOTIFICATION_ICON,
+    badge: DEFAULT_NOTIFICATION_BADGE,
+    createdAt: null,
   };
 
   if (event.data) {
@@ -33,13 +44,15 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  const parsedTimestamp = payload.createdAt ? Date.parse(payload.createdAt) : NaN;
   const options = {
     body: payload.body,
-    icon: payload.icon || '/default-logo.svg',
-    badge: payload.badge || '/default-logo.svg',
+    icon: resolveRasterAsset(payload.icon, DEFAULT_NOTIFICATION_ICON),
+    badge: resolveRasterAsset(payload.badge, DEFAULT_NOTIFICATION_BADGE),
     tag: payload.id || `cadence-${Date.now()}`,
-    renotify: true,
+    renotify: false,
     requireInteraction: payload.priority === 'high',
+    ...(Number.isFinite(parsedTimestamp) ? { timestamp: parsedTimestamp } : {}),
     data: {
       id: payload.id,
       actionView: payload.actionView || 'notifications',

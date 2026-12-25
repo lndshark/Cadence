@@ -38,6 +38,7 @@ export async function registerPushServiceWorker(): Promise<ServiceWorkerRegistra
   }
   const existing = await navigator.serviceWorker.getRegistration('/');
   if (existing) {
+    existing.update().catch(() => {});
     return existing;
   }
   const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
@@ -50,6 +51,7 @@ export async function getCurrentBrowserSubscription(): Promise<PushSubscription 
   try {
     const registration = await navigator.serviceWorker.getRegistration('/');
     if (!registration) return null;
+    registration.update().catch(() => {});
     return await registration.pushManager.getSubscription();
   } catch {
     return null;
