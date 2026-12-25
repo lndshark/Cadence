@@ -1066,7 +1066,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                         onClick={() => onEmailBalance(user)}
                         className="user-action-btn user-btn-email w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-blue-50 text-blue-700 hover:bg-blue-100 font-semibold rounded-xl text-xs border border-blue-200 transition-all"
                       >
-                        <Mail className="w-4 h-4" /> Email Balance Statement
+                        <Mail className="w-4 h-4" /> Send Balance Reminder
                       </button>
                       <button
                         type="button"

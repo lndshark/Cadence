@@ -678,6 +678,57 @@ export async function apiCancelPendingEmails(): Promise<{ cancelled: number; mes
   return data;
 }
 
+export async function apiDispatchReminders(payload: {
+  channel: 'email' | 'push' | 'both';
+  category?:
+    | 'general'
+    | 'event'
+    | 'volunteer'
+    | 'fundraising'
+    | 'financial'
+    | 'asset'
+    | 'document'
+    | 'urgent';
+  priority?: 'normal' | 'high';
+  actionView?: string | null;
+  items: Array<{
+    userId: string;
+    subject: string;
+    message: string;
+    includeStudents?: boolean;
+    studentIds?: string[];
+  }>;
+}): Promise<{
+  channelUsed: 'email' | 'push' | 'both';
+  email: {
+    attempted: number;
+    queued: number;
+    simulated: number;
+    simulatedMode: boolean;
+    skippedNoEmail: number;
+    estimatedSeconds: number;
+  };
+  push: {
+    enabled: boolean;
+    notificationsCreated: number;
+    recipientCount: number;
+    pushAttempted: number;
+    pushDelivered: number;
+  };
+  message: string;
+}> {
+  const res = await authFetch(`${API_BASE}/reminders/dispatch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to send reminders');
+  }
+  return data;
+}
+
 export async function apiUpdateSettings(settings: Partial<SiteSettings>): Promise<void> {
   const res = await authFetch(`${API_BASE}/settings`, {
     method: 'POST',

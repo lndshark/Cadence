@@ -25,7 +25,6 @@ import {
   apiDeleteUser,
   apiDeleteStudent,
   apiSendEmail,
-  apiSendEmailBatch,
   apiUpdateSettings,
   apiCreateCategory,
   apiDeleteCategory,
@@ -63,6 +62,7 @@ import { UserModal } from './components/modals/UserModal';
 import { BatchTransactionModal } from './components/modals/BatchTransactionModal';
 import { AssessFeesModal } from './components/modals/AssessFeesModal';
 import { ViewTransactionModal } from './components/modals/ViewTransactionModal';
+import { SendBalanceReminderModal } from './components/modals/SendBalanceReminderModal';
 import { ConfirmDialog, ConfirmDialogProps } from './components/modals/ConfirmDialog';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { ThemeStyles } from './components/ThemeStyles';
@@ -372,6 +372,7 @@ export default function App() {
 
   const [assessModalOpen, setAssessModalOpen] = useState(false);
   const [viewTxModalId, setViewTxModalId] = useState<string | null>(null);
+  const [balanceReminderUsers, setBalanceReminderUsers] = useState<User[]>([]);
 
   const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'success') => {
     const id = `toast_${Date.now()}_${Math.random()}`;
@@ -1281,121 +1282,32 @@ export default function App() {
     }
   };
 
-  // Email reminders (sent to ALL parents on the family account)
-  const handleEmailBalance = async (user: User) => {
-    try {
-      const recipients = getParentEmailRecipients(user);
-      if (recipients.length === 0) {
-        showToast(`Cannot email statement: ${user.name} does not have an email address associated.`, 'error');
-        return;
-      }
-
-      const subject = `Student Account Statement - ${siteSettings.title}`;
-      const actorName = activeUser?.activeLoginName || activeUser?.name || siteSettings.treasurerName;
-
-      if (recipients.length > 1) {
-        const res = await apiSendEmailBatch(
-          recipients.map(r => ({
-            to: r.email,
-            toName: r.name,
-            subject,
-            message: siteSettings.reminderTemplate
-              .replace(/{name}/g, r.name || user.name)
-              .replace(/{balance}/g, `$${user.balance.toFixed(2)}`)
-              .replace(/{treasurerName}/g, siteSettings.treasurerName),
-            userId: user.id,
-          })),
-          actorName
-        );
-        if (res.simulatedMode) {
-          showToast(
-            `Email simulated for all ${recipients.length} parents on ${user.name}'s account (SMTP not configured on server).`,
-            'info'
-          );
-        } else {
-          showToast(`Statement queued for all ${recipients.length} parents on ${user.name}'s account.`);
-        }
-        return;
-      }
-
-      const recipient = recipients[0];
-      const msg = siteSettings.reminderTemplate
-        .replace(/{name}/g, recipient.name || user.name)
-        .replace(/{balance}/g, `$${user.balance.toFixed(2)}`)
-        .replace(/{treasurerName}/g, siteSettings.treasurerName);
-
-      const res = await apiSendEmail({
-        to: recipient.email,
-        toName: recipient.name || user.name,
-        subject,
-        message: msg,
-        userId: user.id,
-        actorName,
-      });
-
-      if (res.simulated) {
-        showToast('Email simulated (SMTP not configured on server).', 'info');
-      } else if (res.queued) {
-        showToast(`Statement queued for ${recipient.name || user.name} (paced under 25 emails/min).`);
-      } else {
-        showToast(`Statement emailed to ${recipient.name || user.name}.`);
-      }
-    } catch (err: any) {
-      showToast(err.message, 'error');
+  // Balance reminders (supports Email, Push Notification, or Both when available)
+  const handleEmailBalance = (user: User) => {
+    const emailRecipients = getParentEmailRecipients(user);
+    const pushAvailable = siteSettings.pushNotificationsEnabled !== false;
+    if (emailRecipients.length === 0 && !pushAvailable) {
+      showToast(
+        `Cannot send reminder: ${user.name} has no email address on file and push notifications are disabled.`,
+        'error'
+      );
+      return;
     }
+    setBalanceReminderUsers([user]);
   };
 
   const handleRemindAllNegative = () => {
     if (negativeUsers.length === 0) return;
-    const emailablePairs = negativeUsers
-      .map(u => ({ user: u, recipients: getParentEmailRecipients(u) }))
-      .filter(pair => pair.recipients.length > 0);
-    if (emailablePairs.length === 0) {
-      showToast('None of the negative-balance accounts have a parent email address associated.', 'error');
+    const hasAnyEmail = negativeUsers.some(u => getParentEmailRecipients(u).length > 0);
+    const pushAvailable = siteSettings.pushNotificationsEnabled !== false;
+    if (!hasAnyEmail && !pushAvailable) {
+      showToast(
+        'None of the negative-balance accounts have a parent email address and push notifications are disabled.',
+        'error'
+      );
       return;
     }
-
-    const totalParentEmails = emailablePairs.reduce((sum, p) => sum + p.recipients.length, 0);
-
-    setConfirmProps({
-      isOpen: true,
-      title: `Send Balance Notices to ${emailablePairs.length} Account${emailablePairs.length === 1 ? '' : 's'}`,
-      message: `Queue ${totalParentEmails} individualized email reminder statement${totalParentEmails === 1 ? '' : 's'} to all parents across ${emailablePairs.length} account${emailablePairs.length === 1 ? '' : 's'} holding negative balances? Emails will be dispatched automatically under 25 emails/minute.`,
-      confirmLabel: 'Queue Emails',
-      variant: 'info',
-      onCancel: () => setConfirmProps(null),
-      onConfirm: async () => {
-        setConfirmProps(null);
-        try {
-          const emails = emailablePairs.flatMap(({ user: u, recipients }) =>
-            recipients.map(r => ({
-              to: r.email,
-              toName: r.name || u.name,
-              subject: `Student Account Statement - ${siteSettings.title}`,
-              message: siteSettings.reminderTemplate
-                .replace(/{name}/g, r.name || u.name)
-                .replace(/{balance}/g, `$${u.balance.toFixed(2)}`)
-                .replace(/{treasurerName}/g, siteSettings.treasurerName),
-              userId: u.id,
-            }))
-          );
-          const res = await apiSendEmailBatch(
-            emails,
-            activeUser?.activeLoginName || activeUser?.name || siteSettings.treasurerName
-          );
-          if (res.simulatedMode) {
-            showToast(`Simulated ${res.simulated} reminder email(s) (SMTP not configured on server).`, 'info');
-          } else {
-            const skipped = negativeUsers.length - emailablePairs.length;
-            showToast(
-              `Queued ${res.queued} reminder email(s) to all parents (under 25/min)${skipped > 0 ? `. Skipped ${skipped} account(s) without email.` : '.'}`
-            );
-          }
-        } catch (err: any) {
-          showToast(err.message || 'Failed to queue reminder emails', 'error');
-        }
-      },
-    });
+    setBalanceReminderUsers(negativeUsers);
   };
 
   const handleUpdateCategory = async (txId: string, newCat: string) => {
@@ -1966,6 +1878,22 @@ export default function App() {
           siteSettings={siteSettings}
           onClose={() => setViewTxModalId(null)}
           onEdit={canManageFinances(effectiveUser) ? handleStartEditTransaction : undefined}
+        />
+      )}
+
+      {balanceReminderUsers.length > 0 && (
+        <SendBalanceReminderModal
+          isOpen={balanceReminderUsers.length > 0}
+          users={balanceReminderUsers}
+          siteSettings={siteSettings}
+          onClose={() => setBalanceReminderUsers([])}
+          onSent={(msg, isInfo) => {
+            showToast(msg, isInfo ? 'info' : 'success');
+            if (siteSettings.pushNotificationsEnabled !== false) {
+              void loadNotifications();
+            }
+          }}
+          onError={msg => showToast(msg, 'error')}
         />
       )}
 

@@ -21,6 +21,7 @@ import {
   enqueueEmailBatch,
   getEmailQueueStatus,
   cancelPendingEmails,
+  getSmtpConfig,
   EMAIL_RATE_LIMIT_MAX_PER_MINUTE,
 } from './emailQueue';
 import {
@@ -41,6 +42,7 @@ import {
   NotificationCategory,
   NotificationPriority,
   NotificationAudienceType,
+  RecipientIdentity,
 } from './pushNotifications';
 import {
   AdminRole,
@@ -1146,6 +1148,7 @@ router.get('/data', async (_req: Request, res: Response) => {
     if (settings.publicReceiptAutoSend === undefined) {
       settings.publicReceiptAutoSend = true;
     }
+    settings.smtpConfigured = Boolean(getSmtpConfig(db));
 
     // 6. Fetch assets with student & parent context (redacting other families' custody PII for non-asset-admins)
     const rawAssets = queryAssetsWithDetails(db);
@@ -3774,6 +3777,327 @@ router.post('/send-email-batch', async (req: Request, res: Response) => {
     return res.status(isValidation ? 400 : 500).json({
       status: 'error',
       message: err.message || 'Failed to queue email batch',
+    });
+  }
+});
+
+// Multi-channel admin reminder dispatcher (email, push notification, or both)
+router.post('/reminders/dispatch', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor || actor.adminRoles.length === 0) {
+      return res.status(403).json({ status: 'error', message: 'Admin privileges required.' });
+    }
+
+    const rawChannel = String(req.body?.channel || 'both').trim().toLowerCase();
+    if (rawChannel !== 'email' && rawChannel !== 'push' && rawChannel !== 'both') {
+      return res.status(400).json({ status: 'error', message: 'Invalid delivery channel. Use email, push, or both.' });
+    }
+    const requestedChannel = rawChannel as 'email' | 'push' | 'both';
+
+    const rawCategory = String(req.body?.category || 'general').trim().toLowerCase();
+    const category: NotificationCategory = (VALID_NOTIFICATION_CATEGORIES as readonly string[]).includes(rawCategory)
+      ? (rawCategory as NotificationCategory)
+      : 'general';
+
+    const isFull = actor.adminRoles.includes('full');
+    const hasFin = isFull || actor.adminRoles.includes('financial');
+    const hasAsset = isFull || actor.adminRoles.includes('asset');
+    if (category === 'financial' && !hasFin) {
+      return res.status(403).json({ status: 'error', message: 'Financial Admin privileges required for balance reminders.' });
+    }
+    if (category === 'asset' && !hasAsset) {
+      return res.status(403).json({ status: 'error', message: 'Asset Admin privileges required for asset reminders.' });
+    }
+    if (!hasFin && !hasAsset) {
+      return res.status(403).json({ status: 'error', message: 'Financial or Asset Admin privileges required.' });
+    }
+
+    const rawPriority = String(req.body?.priority || 'normal').trim().toLowerCase();
+    const priority: NotificationPriority = rawPriority === 'high' ? 'high' : 'normal';
+    const rawActionView = typeof req.body?.actionView === 'string' ? req.body.actionView.trim() : '';
+    const actionView =
+      rawActionView && (VALID_ACTION_VIEWS as readonly string[]).includes(rawActionView)
+        ? rawActionView
+        : category === 'financial'
+        ? 'user'
+        : category === 'asset'
+        ? 'user'
+        : 'notifications';
+
+    const rawItems = req.body?.items;
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
+      return res.status(400).json({ status: 'error', message: 'At least one reminder recipient is required.' });
+    }
+    if (rawItems.length > 500) {
+      return res.status(400).json({ status: 'error', message: 'A maximum of 500 reminder items can be dispatched per request.' });
+    }
+
+    const db = await getDb();
+    const pushEnabled = isPushFeatureEnabled(db);
+
+    if (requestedChannel === 'push' && !pushEnabled) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Push notifications are currently disabled in Settings.',
+      });
+    }
+
+    const wantsEmail = requestedChannel === 'email' || requestedChannel === 'both';
+    const wantsPush = (requestedChannel === 'push' || requestedChannel === 'both') && pushEnabled;
+    const channelUsed: 'email' | 'push' | 'both' =
+      wantsEmail && wantsPush ? 'both' : wantsPush ? 'push' : 'email';
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const actorName = actor.name || 'Admin';
+
+    const emailBatch: Array<{
+      to: string;
+      toName?: string;
+      subject: string;
+      message: string;
+      userId: string;
+    }> = [];
+    let skippedNoEmail = 0;
+
+    // Group identical (title, body) push messages so cohort broadcasts create one clean notification
+    const pushGroups = new Map<
+      string,
+      {
+        title: string;
+        body: string;
+        recipients: Map<string, RecipientIdentity>;
+        accountNames: Set<string>;
+      }
+    >();
+
+    for (const rawItem of rawItems) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const userId = String(rawItem.userId || '').trim();
+      const subject = String(rawItem.subject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+      const message = String(rawItem.message || '').trim().slice(0, 4000);
+      if (!userId || !subject || !message) continue;
+
+      const userRow = queryOne(
+        db,
+        "SELECT id, name, email FROM users WHERE id = ? AND id != 'system_master_account'",
+        [userId]
+      );
+      if (!userRow) continue;
+
+      const accountName = String(userRow.name || 'Family').trim();
+      const includeStudents = Boolean(rawItem.includeStudents);
+      const explicitStudentIds = Array.isArray(rawItem.studentIds)
+        ? new Set(rawItem.studentIds.map((id: any) => String(id).trim()).filter(Boolean))
+        : null;
+
+      const logins = queryAll(
+        db,
+        'SELECT id, name, email, login_type, student_id FROM account_logins WHERE user_id = ?',
+        [userId]
+      );
+
+      let activeStudentIds: Set<string> | null = null;
+      if (includeStudents && (!explicitStudentIds || explicitStudentIds.size === 0)) {
+        const studentRows = queryAll(
+          db,
+          'SELECT id FROM students WHERE user_id = ? AND (is_inactive IS NULL OR is_inactive = 0)',
+          [userId]
+        );
+        activeStudentIds = new Set(studentRows.map((s: any) => String(s.id)));
+      }
+
+      const matchesStudentLogin = (login: any): boolean => {
+        if (!includeStudents) return false;
+        const sid = String(login.student_id || '').trim();
+        if (explicitStudentIds && explicitStudentIds.size > 0) {
+          return Boolean(sid && explicitStudentIds.has(sid));
+        }
+        if (activeStudentIds) {
+          return !sid || activeStudentIds.has(sid);
+        }
+        return true;
+      };
+
+      if (wantsEmail) {
+        const seenEmails = new Set<string>();
+        const acctEmails: Array<{ email: string; name: string }> = [];
+        const addEmail = (addr: unknown, name: unknown) => {
+          const clean = String(addr || '').trim();
+          if (!clean || !emailRegex.test(clean)) return;
+          const lower = clean.toLowerCase();
+          if (seenEmails.has(lower)) return;
+          seenEmails.add(lower);
+          acctEmails.push({ email: clean, name: String(name || accountName).trim() || accountName });
+        };
+
+        addEmail(userRow.email, accountName);
+        for (const l of logins) {
+          if (l.login_type === 'parent') {
+            addEmail(l.email, l.name || accountName);
+          } else if (l.login_type === 'student' && matchesStudentLogin(l)) {
+            addEmail(l.email, l.name || accountName);
+          }
+        }
+
+        if (acctEmails.length === 0) {
+          skippedNoEmail++;
+        } else {
+          for (const rec of acctEmails) {
+            emailBatch.push({
+              to: rec.email,
+              toName: rec.name,
+              subject,
+              message: message.replace(/\{name\}/g, rec.name),
+              userId,
+            });
+          }
+        }
+      }
+
+      if (wantsPush) {
+        const pushTitle = subject.slice(0, 140);
+        const pushBody = message.replace(/\{name\}/g, accountName).slice(0, 2000);
+        const groupKey = `${pushTitle}\u0000${pushBody}`;
+        let group = pushGroups.get(groupKey);
+        if (!group) {
+          group = {
+            title: pushTitle,
+            body: pushBody,
+            recipients: new Map<string, RecipientIdentity>(),
+            accountNames: new Set<string>(),
+          };
+          pushGroups.set(groupKey, group);
+        }
+        group.accountNames.add(accountName);
+        group.recipients.set(`${userId}::`, { userId, loginId: '', loginType: 'primary' });
+        for (const l of logins) {
+          const loginId = String(l.id);
+          if (l.login_type === 'parent') {
+            group.recipients.set(`${userId}::${loginId}`, { userId, loginId, loginType: 'parent' });
+          } else if (l.login_type === 'student' && matchesStudentLogin(l)) {
+            group.recipients.set(`${userId}::${loginId}`, { userId, loginId, loginType: 'student' });
+          }
+        }
+      }
+    }
+
+    if (emailBatch.length === 0 && pushGroups.size === 0) {
+      return res.status(400).json({
+        status: 'error',
+        message:
+          wantsEmail && !wantsPush
+            ? 'No recipients with a valid email address were found.'
+            : 'No valid reminder recipients were found.',
+      });
+    }
+
+    let emailSummary = {
+      attempted: emailBatch.length,
+      queued: 0,
+      simulated: 0,
+      simulatedMode: false,
+      skippedNoEmail,
+      estimatedSeconds: 0,
+    };
+
+    if (wantsEmail && emailBatch.length > 0) {
+      const emailRes = await enqueueEmailBatch(emailBatch, { actorName });
+      emailSummary = {
+        attempted: emailBatch.length,
+        queued: emailRes.queued,
+        simulated: emailRes.simulated,
+        simulatedMode: emailRes.simulatedMode,
+        skippedNoEmail,
+        estimatedSeconds: emailRes.estimatedSeconds,
+      };
+    }
+
+    let pushNotificationsCreated = 0;
+    let pushRecipientCount = 0;
+    let pushAttempted = 0;
+    let pushDelivered = 0;
+
+    if (wantsPush && pushGroups.size > 0) {
+      for (const group of pushGroups.values()) {
+        const recipients = Array.from(group.recipients.values());
+        if (recipients.length === 0) continue;
+        const names = Array.from(group.accountNames);
+        const audienceLabel =
+          names.length === 1
+            ? names[0]
+            : `${names.length} Account${names.length === 1 ? '' : 's'} (Reminder)`;
+
+        const pushRes = await dispatchNotification(db, {
+          title: group.title,
+          body: group.body,
+          category,
+          priority,
+          actionView,
+          audienceType: 'users',
+          audienceLabel,
+          recipients,
+          senderUserId: actor.id,
+          senderName: actorName,
+        });
+        pushNotificationsCreated++;
+        pushRecipientCount += pushRes.recipientCount;
+        pushAttempted += pushRes.pushAttempted;
+        pushDelivered += pushRes.pushDelivered;
+      }
+    }
+
+    // Build concise human-readable summary message
+    const parts: string[] = [];
+    if (wantsEmail) {
+      if (emailSummary.attempted === 0) {
+        parts.push('no recipients had an email address');
+      } else if (emailSummary.simulatedMode) {
+        parts.push(`${emailSummary.simulated} email${emailSummary.simulated === 1 ? '' : 's'} simulated (SMTP not configured)`);
+      } else {
+        parts.push(`${emailSummary.queued} email${emailSummary.queued === 1 ? '' : 's'} queued`);
+      }
+      if (skippedNoEmail > 0 && emailSummary.attempted > 0) {
+        parts.push(`${skippedNoEmail} without email`);
+      }
+    }
+    if (wantsPush && pushRecipientCount > 0) {
+      const pushDetail =
+        pushAttempted > 0
+          ? `${pushRecipientCount} in-app inbox + ${pushDelivered}/${pushAttempted} push alert${pushAttempted === 1 ? '' : 's'}`
+          : `${pushRecipientCount} in-app inbox message${pushRecipientCount === 1 ? '' : 's'}`;
+      parts.push(pushDetail);
+    }
+
+    const summaryMessage = `Reminder sent: ${parts.join('; ')}.`;
+
+    addAuditLog(
+      db,
+      'REMINDER_SENT',
+      actorName,
+      actor.id,
+      `[${channelUsed.toUpperCase()} / ${category}] ${summaryMessage}`
+    );
+    persistDb();
+
+    return res.json({
+      status: 'success',
+      channelUsed,
+      email: emailSummary,
+      push: {
+        enabled: pushEnabled,
+        notificationsCreated: pushNotificationsCreated,
+        recipientCount: pushRecipientCount,
+        pushAttempted,
+        pushDelivered,
+      },
+      message: summaryMessage,
+    });
+  } catch (err: any) {
+    console.error('Failed to dispatch reminders:', err);
+    return res.status(500).json({
+      status: 'error',
+      message: 'Failed to dispatch reminders',
     });
   }
 });

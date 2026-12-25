@@ -118,6 +118,7 @@ export interface SiteSettings {
   smtpUser?: string;
   smtpPassword?: string;
   smtpSecure?: boolean;
+  smtpConfigured?: boolean;
   masterAccountEnabled: boolean;
   masterAccountMirroring?: boolean;
   masterAccountName: string;
@@ -404,5 +405,35 @@ export interface PushStatusInfo {
   enabled: boolean;
   subscribedDeviceCount: number;
   totalOrgSubscribedDevices?: number;
+}
+
+export type ReminderChannel = 'email' | 'push' | 'both';
+
+export interface ReminderDispatchItem {
+  userId: string;
+  subject: string;
+  message: string;
+  includeStudents?: boolean;
+  studentIds?: string[];
+}
+
+export interface ReminderDispatchResult {
+  channelUsed: ReminderChannel;
+  email: {
+    attempted: number;
+    queued: number;
+    simulated: number;
+    simulatedMode: boolean;
+    skippedNoEmail: number;
+    estimatedSeconds: number;
+  };
+  push: {
+    enabled: boolean;
+    notificationsCreated: number;
+    recipientCount: number;
+    pushAttempted: number;
+    pushDelivered: number;
+  };
+  message: string;
 }
 

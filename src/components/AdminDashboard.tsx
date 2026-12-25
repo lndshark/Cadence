@@ -295,7 +295,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 className="admin-action-btn admin-btn-reminders px-3.5 py-1.5 bg-rose-600 text-white hover:bg-rose-700 text-xs font-semibold rounded-lg shadow-sm transition-all flex items-center gap-1.5"
               >
                 <Mail className="w-3.5 h-3.5" />
-                <span>Email All Reminders</span>
+                <span>Send All Reminders</span>
               </button>
             </div>
           </div>

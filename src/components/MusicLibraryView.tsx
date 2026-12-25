@@ -27,6 +27,7 @@ import {
   AssetPossessionRecord,
   SiteSettings,
   User,
+  ReminderChannel,
 } from '../types/ledger';
 import {
   apiCreateAsset,
@@ -35,14 +36,14 @@ import {
   apiCheckoutAsset,
   apiCheckinAsset,
   apiFetchAssetHistory,
-  apiSendEmail,
-  apiSendEmailBatch,
+  apiDispatchReminders,
 } from '../services/api';
 import { canManageAssets } from '../utils/permissions';
 import { formatDate, formatDateTime, exportCSV } from '../utils/formatters';
 import { generateNextAssetTag } from '../utils/assetId';
 import { renderAssetReminderEmail } from '../utils/assetReminders';
 import { getAssetReminderRecipients, formatRecipientSummary } from '../utils/parentEmails';
+import { ReminderChannelSelector, getDefaultReminderChannel } from './ReminderChannelSelector';
 import {
   MUSIC_GENRES,
   MUSIC_DIFFICULTIES,
@@ -215,9 +216,13 @@ export const MusicLibraryView: React.FC<MusicLibraryViewProps> = ({
   const [deletingPiece, setDeletingPiece] = useState<Asset | null>(null);
 
   // Admin Reminder modal
+  const pushRemindersAvailable = siteSettings.pushNotificationsEnabled !== false;
+  const smtpRemindersConfigured = siteSettings.smtpConfigured !== false;
   const [reminderPiece, setReminderPiece] = useState<Asset | null>(null);
   const [reminderToEmail, setReminderToEmail] = useState('');
   const [reminderToName, setReminderToName] = useState('');
+  const [reminderEmailCount, setReminderEmailCount] = useState(0);
+  const [reminderChannel, setReminderChannel] = useState<ReminderChannel>('both');
   const [reminderSubject, setReminderSubject] = useState('');
   const [reminderMessage, setReminderMessage] = useState('');
   const [isSendingReminder, setIsSendingReminder] = useState(false);
@@ -591,9 +596,13 @@ export const MusicLibraryView: React.FC<MusicLibraryViewProps> = ({
     if (!canManage) return;
     const account = getAccountForPiece(piece);
     const recipients = getAssetReminderRecipients(account, piece.checkedOutStudentId);
-    if (recipients.length === 0) {
+    if (!account) {
+      showToast('No linked family account found for this checked-out music entry.', 'error');
+      return;
+    }
+    if (recipients.length === 0 && !pushRemindersAvailable) {
       showToast(
-        `No parent or student email address on file for ${account?.name || piece.checkedOutParentName || 'this account'}.`,
+        `No parent or student email address on file for ${account.name || piece.checkedOutParentName || 'this account'}, and push notifications are disabled.`,
         'error'
       );
       return;
@@ -604,9 +613,19 @@ export const MusicLibraryView: React.FC<MusicLibraryViewProps> = ({
       siteSettings,
     });
     setReminderPiece(piece);
+    setReminderEmailCount(recipients.length);
+    setReminderChannel(
+      getDefaultReminderChannel({
+        emailAvailable: recipients.length > 0,
+        pushAvailable: pushRemindersAvailable,
+        smtpConfigured: smtpRemindersConfigured,
+      })
+    );
     setReminderToEmail(recipients.map(r => r.email).join(', '));
     setReminderToName(
-      formatRecipientSummary(recipients, account?.name || piece.checkedOutParentName || 'Family')
+      recipients.length > 0
+        ? formatRecipientSummary(recipients, account.name || piece.checkedOutParentName || 'Family')
+        : account.name || piece.checkedOutParentName || 'Family'
     );
     setReminderSubject(rendered.subject);
     setReminderMessage(rendered.message);
@@ -743,53 +762,34 @@ export const MusicLibraryView: React.FC<MusicLibraryViewProps> = ({
 
   const handleSendReminder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canManage || !reminderPiece || !reminderToEmail.trim()) return;
+    if (!canManage || !reminderPiece) return;
+    const account = getAccountForPiece(reminderPiece);
+    if (!account) {
+      showToast('No linked family account found for this music entry.', 'error');
+      return;
+    }
     setIsSendingReminder(true);
     try {
-      const account = getAccountForPiece(reminderPiece);
-      const recipients = getAssetReminderRecipients(account, reminderPiece.checkedOutStudentId);
       const subject = reminderSubject.trim() || `Music Return Reminder: ${reminderPiece.name}`;
-
-      if (recipients.length > 1) {
-        const res = await apiSendEmailBatch(
-          recipients.map(r => ({
-            to: r.email,
-            toName: r.name,
+      const res = await apiDispatchReminders({
+        channel: reminderChannel,
+        category: 'asset',
+        actionView: 'musicLibrary',
+        items: [
+          {
+            userId: account.id,
             subject,
-            message: reminderMessage,
-            userId: account?.id,
-          })),
-          activeUser.name
-        );
-        if (res.simulatedMode) {
-          showToast(
-            `Return reminder simulated for ${recipients.length} recipients (SMTP not configured).`,
-            'info'
-          );
-        } else {
-          showToast(
-            `Return reminder queued for ${formatRecipientSummary(recipients, account?.name || reminderPiece.checkedOutParentName || 'the account')}.`
-          );
-        }
-      } else {
-        const targetEmail = recipients[0]?.email || reminderToEmail.trim();
-        const res = await apiSendEmail({
-          to: targetEmail,
-          toName: recipients[0]?.name || reminderToName.trim() || undefined,
-          subject,
-          message: reminderMessage,
-          userId: account?.id,
-          actorName: activeUser.name,
-        });
-        if (res.simulated) {
-          showToast(
-            `Return reminder simulated for ${targetEmail} (SMTP not configured).`,
-            'info'
-          );
-        } else {
-          showToast(`Return reminder queued for ${targetEmail}.`);
-        }
-      }
+            message: reminderMessage.trim(),
+            includeStudents: true,
+            studentIds: reminderPiece.checkedOutStudentId
+              ? [reminderPiece.checkedOutStudentId]
+              : undefined,
+          },
+        ],
+      });
+      const isSimulatedOnly =
+        res.channelUsed === 'email' && res.email.simulatedMode && res.push.recipientCount === 0;
+      showToast(res.message, isSimulatedOnly ? 'info' : 'success');
       setReminderPiece(null);
     } catch (err: any) {
       showToast(err.message || 'Failed to send reminder', 'error');
@@ -1353,21 +1353,24 @@ export const MusicLibraryView: React.FC<MusicLibraryViewProps> = ({
                             <>
                               {(() => {
                                 const acct = getAccountForPiece(piece);
-                                const hasEmail = Boolean(acct?.email && acct.email.trim());
+                                const recipients = getAssetReminderRecipients(acct, piece.checkedOutStudentId);
+                                const canRemind = Boolean(
+                                  acct && (recipients.length > 0 || pushRemindersAvailable)
+                                );
                                 return (
                                   <button
                                     type="button"
                                     onClick={() => openReminderModal(piece)}
-                                    disabled={!hasEmail}
+                                    disabled={!canRemind}
                                     className={`p-1.5 rounded-lg border transition-colors ${
-                                      hasEmail
+                                      canRemind
                                         ? 'border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 cursor-pointer'
                                         : 'border-slate-200 bg-slate-50 text-slate-300 cursor-not-allowed'
                                     }`}
                                     title={
-                                      hasEmail
-                                        ? `Send return reminder to ${acct?.email}`
-                                        : 'No email on file for this account'
+                                      canRemind
+                                        ? `Send return reminder to ${acct?.name}`
+                                        : 'No email on file and push notifications are disabled'
                                     }
                                   >
                                     <Mail className="w-3.5 h-3.5" />
@@ -2410,15 +2413,38 @@ export const MusicLibraryView: React.FC<MusicLibraryViewProps> = ({
 
             <form onSubmit={handleSendReminder} className="p-5 space-y-3.5">
               <div className="text-xs text-slate-600">
-                To: <span className="font-semibold text-slate-900">{reminderToName}</span> (
-                <span className="font-mono">{reminderToEmail}</span>)
+                To: <span className="font-semibold text-slate-900">{reminderToName}</span>
+                {reminderToEmail ? (
+                  <>
+                    {' '}(<span className="font-mono">{reminderToEmail}</span>)
+                  </>
+                ) : (
+                  <span className="text-amber-700 font-medium"> (No email on file)</span>
+                )}
               </div>
 
+              <ReminderChannelSelector
+                value={reminderChannel}
+                onChange={setReminderChannel}
+                emailAvailable={reminderEmailCount > 0}
+                pushAvailable={pushRemindersAvailable}
+                smtpConfigured={smtpRemindersConfigured}
+                emailSummary={
+                  reminderEmailCount > 0
+                    ? `${reminderEmailCount} email${reminderEmailCount === 1 ? '' : 's'}`
+                    : undefined
+                }
+                pushSummary={pushRemindersAvailable ? 'Account + student' : undefined}
+              />
+
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Subject</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Subject / Notification Title
+                </label>
                 <input
                   type="text"
                   required
+                  maxLength={140}
                   value={reminderSubject}
                   onChange={e => setReminderSubject(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs focus:border-blue-500 outline-none"

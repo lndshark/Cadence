@@ -503,9 +503,13 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
     return { mode: 'auth' };
   }
 
-  // 6. Email routes (Financial Admin, Asset Admin, or Full Admin)
+  // 6. Email & multi-channel reminder routes (Financial Admin, Asset Admin, or Full Admin)
   if (
-    (m === 'POST' && (p === '/send-email' || p === '/send-email-batch' || p === '/email-queue/cancel')) ||
+    (m === 'POST' &&
+      (p === '/send-email' ||
+        p === '/send-email-batch' ||
+        p === '/email-queue/cancel' ||
+        p === '/reminders/dispatch')) ||
     (m === 'GET' && p === '/email-queue/status')
   ) {
     return { mode: 'roles', roles: ['financial', 'asset'], label: 'Financial Admin, Asset Admin, or Full Admin' };

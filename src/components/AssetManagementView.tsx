@@ -30,7 +30,15 @@ import {
   QrCode,
   ScanLine,
 } from 'lucide-react';
-import { Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus, SiteSettings, User } from '../types/ledger';
+import {
+  Asset,
+  AssetHistoryEntry,
+  AssetPossessionRecord,
+  AssetStatus,
+  SiteSettings,
+  User,
+  ReminderChannel,
+} from '../types/ledger';
 import {
   apiCreateAsset,
   apiUpdateAsset,
@@ -38,8 +46,7 @@ import {
   apiCheckoutAsset,
   apiCheckinAsset,
   apiFetchAssetHistory,
-  apiSendEmail,
-  apiSendEmailBatch,
+  apiDispatchReminders,
   apiUpdateSettings,
 } from '../services/api';
 import { formatDate, formatDateTime, exportCSV } from '../utils/formatters';
@@ -51,6 +58,7 @@ import {
 } from '../utils/assetReminders';
 import { generateNextAssetTag } from '../utils/assetId';
 import { getAssetReminderRecipients, formatRecipientSummary } from '../utils/parentEmails';
+import { ReminderChannelSelector, getDefaultReminderChannel } from './ReminderChannelSelector';
 import {
   MUSIC_GENRES,
   MUSIC_DIFFICULTIES,
@@ -221,9 +229,13 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
   const [deletingAsset, setDeletingAsset] = useState<Asset | null>(null);
 
   // Individual Asset Reminder modal state
+  const pushRemindersAvailable = siteSettings.pushNotificationsEnabled !== false;
+  const smtpRemindersConfigured = siteSettings.smtpConfigured !== false;
   const [reminderAsset, setReminderAsset] = useState<Asset | null>(null);
   const [reminderToEmail, setReminderToEmail] = useState('');
   const [reminderToName, setReminderToName] = useState('');
+  const [reminderEmailCount, setReminderEmailCount] = useState(0);
+  const [reminderChannel, setReminderChannel] = useState<ReminderChannel>('both');
   const [reminderSubject, setReminderSubject] = useState('');
   const [reminderMessage, setReminderMessage] = useState('');
   const [isSendingReminder, setIsSendingReminder] = useState(false);
@@ -231,6 +243,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
   // Bulk Asset Reminders modal state
   const [isBulkReminderOpen, setIsBulkReminderOpen] = useState(false);
   const [bulkScope, setBulkScope] = useState<'overdue' | 'all_checked_out'>('all_checked_out');
+  const [bulkChannel, setBulkChannel] = useState<ReminderChannel>('both');
   const [isSendingBulk, setIsSendingBulk] = useState(false);
 
   // Reminder Template Editor modal state
@@ -692,9 +705,13 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
   const openSingleReminderModal = (asset: Asset) => {
     const account = getAccountForAsset(asset);
     const recipients = getAssetReminderRecipients(account, asset.checkedOutStudentId);
-    if (recipients.length === 0) {
+    if (!account) {
+      showToast('No linked family account found for this checked-out asset.', 'error');
+      return;
+    }
+    if (recipients.length === 0 && !pushRemindersAvailable) {
       showToast(
-        `No parent or student email address on file for ${account?.name || asset.checkedOutParentName || 'this account'}.`,
+        `No parent or student email address on file for ${account.name || asset.checkedOutParentName || 'this account'}, and push notifications are disabled.`,
         'error'
       );
       return;
@@ -705,9 +722,19 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
       siteSettings,
     });
     setReminderAsset(asset);
+    setReminderEmailCount(recipients.length);
+    setReminderChannel(
+      getDefaultReminderChannel({
+        emailAvailable: recipients.length > 0,
+        pushAvailable: pushRemindersAvailable,
+        smtpConfigured: smtpRemindersConfigured,
+      })
+    );
     setReminderToEmail(recipients.map(r => r.email).join(', '));
     setReminderToName(
-      formatRecipientSummary(recipients, account?.name || asset.checkedOutParentName || 'Family')
+      recipients.length > 0
+        ? formatRecipientSummary(recipients, account.name || asset.checkedOutParentName || 'Family')
+        : account.name || asset.checkedOutParentName || 'Family'
     );
     setReminderSubject(rendered.subject);
     setReminderMessage(rendered.message);
@@ -715,53 +742,34 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
 
   const handleSendSingleReminder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reminderAsset || !reminderToEmail.trim()) return;
+    if (!reminderAsset) return;
+    const account = getAccountForAsset(reminderAsset);
+    if (!account) {
+      showToast('No linked family account found for this asset.', 'error');
+      return;
+    }
     setIsSendingReminder(true);
     try {
-      const account = getAccountForAsset(reminderAsset);
-      const recipients = getAssetReminderRecipients(account, reminderAsset.checkedOutStudentId);
       const subject = reminderSubject.trim() || `Asset Return Reminder: ${reminderAsset.name}`;
-
-      if (recipients.length > 1) {
-        const res = await apiSendEmailBatch(
-          recipients.map(r => ({
-            to: r.email,
-            toName: r.name,
+      const res = await apiDispatchReminders({
+        channel: reminderChannel,
+        category: 'asset',
+        actionView: 'user',
+        items: [
+          {
+            userId: account.id,
             subject,
-            message: reminderMessage,
-            userId: account?.id,
-          })),
-          activeUser.name
-        );
-        if (res.simulatedMode) {
-          showToast(
-            `Asset reminder simulated for ${recipients.length} recipients (SMTP not configured).`,
-            'info'
-          );
-        } else {
-          showToast(
-            `Asset reminder queued for ${formatRecipientSummary(recipients, account?.name || reminderAsset.checkedOutParentName || 'the account')}.`
-          );
-        }
-      } else {
-        const targetEmail = recipients[0]?.email || reminderToEmail.trim();
-        const res = await apiSendEmail({
-          to: targetEmail,
-          toName: recipients[0]?.name || reminderToName.trim() || undefined,
-          subject,
-          message: reminderMessage,
-          userId: account?.id,
-          actorName: activeUser.name,
-        });
-        if (res.simulated) {
-          showToast(
-            `Asset reminder simulated for ${targetEmail} (SMTP not configured).`,
-            'info'
-          );
-        } else {
-          showToast(`Asset reminder queued for ${targetEmail}.`);
-        }
-      }
+            message: reminderMessage.trim(),
+            includeStudents: true,
+            studentIds: reminderAsset.checkedOutStudentId
+              ? [reminderAsset.checkedOutStudentId]
+              : undefined,
+          },
+        ],
+      });
+      const isSimulatedOnly =
+        res.channelUsed === 'email' && res.email.simulatedMode && res.push.recipientCount === 0;
+      showToast(res.message, isSimulatedOnly ? 'info' : 'success');
       setReminderAsset(null);
     } catch (err: any) {
       showToast(err.message || 'Failed to send asset reminder', 'error');
@@ -771,7 +779,22 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
   };
 
   const openBulkReminderModal = () => {
-    setBulkScope(stats.overdue > 0 ? 'overdue' : 'all_checked_out');
+    const nextScope = stats.overdue > 0 ? 'overdue' : 'all_checked_out';
+    setBulkScope(nextScope);
+    const matching = assets.filter(
+      a => a.status === 'checked_out' && (nextScope === 'all_checked_out' || isAssetOverdue(a))
+    );
+    const anyEmail = matching.some(a => {
+      const acct = getAccountForAsset(a);
+      return getAssetReminderRecipients(acct, a.checkedOutStudentId).length > 0;
+    });
+    setBulkChannel(
+      getDefaultReminderChannel({
+        emailAvailable: anyEmail,
+        pushAvailable: pushRemindersAvailable,
+        smtpConfigured: smtpRemindersConfigured,
+      })
+    );
     setIsBulkReminderOpen(true);
   };
 
@@ -783,66 +806,88 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
     });
   }, [assets, bulkScope]);
 
-  const bulkEligibleEmails = useMemo(() => {
-    const eligible: Array<{
+  const bulkEligibleTargets = useMemo(() => {
+    const allTargets: Array<{
       asset: Asset;
       account: User;
-      email: string;
-      recipientName: string;
+      emails: string[];
       subject: string;
       message: string;
     }> = [];
     const missingEmail: Asset[] = [];
+    let totalEmails = 0;
 
     for (const asset of bulkCandidateAssets) {
       const account = getAccountForAsset(asset);
-      const recipients = getAssetReminderRecipients(account, asset.checkedOutStudentId);
-      if (!account || recipients.length === 0) {
+      if (!account) {
         missingEmail.push(asset);
         continue;
       }
-      for (const r of recipients) {
-        const rendered = renderAssetReminderEmail({
-          asset,
-          accountUser: { ...account, name: r.name || account.name },
-          siteSettings,
-        });
-        eligible.push({
-          asset,
-          account,
-          email: r.email,
-          recipientName: r.name || account.name,
-          subject: rendered.subject,
-          message: rendered.message,
-        });
+      const recipients = getAssetReminderRecipients(account, asset.checkedOutStudentId);
+      if (recipients.length === 0) {
+        missingEmail.push(asset);
+      } else {
+        totalEmails += recipients.length;
       }
+      const rendered = renderAssetReminderEmail({
+        asset,
+        accountUser: account,
+        siteSettings,
+      });
+      allTargets.push({
+        asset,
+        account,
+        emails: recipients.map(r => r.email),
+        subject: rendered.subject,
+        message: rendered.message,
+      });
     }
-    return { eligible, missingEmail };
+    const emailTargets = allTargets.filter(t => t.emails.length > 0);
+    return { allTargets, emailTargets, missingEmail, totalEmails };
   }, [bulkCandidateAssets, usersById, siteSettings]);
 
+  const bulkEmailAvailable = bulkEligibleTargets.totalEmails > 0;
+  const bulkPushAvailable = pushRemindersAvailable && bulkEligibleTargets.allTargets.length > 0;
+
+  useEffect(() => {
+    if (!isBulkReminderOpen) return;
+    if (bulkChannel === 'both' && (!bulkEmailAvailable || !bulkPushAvailable)) {
+      if (bulkPushAvailable) setBulkChannel('push');
+      else if (bulkEmailAvailable) setBulkChannel('email');
+    } else if (bulkChannel === 'email' && !bulkEmailAvailable && bulkPushAvailable) {
+      setBulkChannel('push');
+    } else if (bulkChannel === 'push' && !bulkPushAvailable && bulkEmailAvailable) {
+      setBulkChannel('email');
+    }
+  }, [isBulkReminderOpen, bulkChannel, bulkEmailAvailable, bulkPushAvailable]);
+
+  const activeBulkTargets =
+    bulkChannel === 'email' ? bulkEligibleTargets.emailTargets : bulkEligibleTargets.allTargets;
+
   const handleSendBulkReminders = async () => {
-    if (bulkEligibleEmails.eligible.length === 0) {
-      showToast('No recipients with valid email addresses found.', 'error');
+    if (activeBulkTargets.length === 0) {
+      showToast('No eligible recipients found for the selected delivery method.', 'error');
       return;
     }
     setIsSendingBulk(true);
     try {
-      const payload = bulkEligibleEmails.eligible.map(item => ({
-        to: item.email,
-        toName: item.recipientName || item.account.name,
-        subject: item.subject,
-        message: item.message,
-        userId: item.account.id,
-      }));
-      const res = await apiSendEmailBatch(payload, activeUser.name);
-      if (res.simulatedMode) {
-        showToast(
-          `Simulated ${res.simulated} asset reminder email(s) (SMTP not configured).`,
-          'info'
-        );
-      } else {
-        showToast(`Queued ${res.queued} asset reminder email(s) for delivery.`);
-      }
+      const res = await apiDispatchReminders({
+        channel: bulkChannel,
+        category: 'asset',
+        actionView: 'user',
+        items: activeBulkTargets.map(item => ({
+          userId: item.account.id,
+          subject: item.subject,
+          message: item.message,
+          includeStudents: true,
+          studentIds: item.asset.checkedOutStudentId
+            ? [item.asset.checkedOutStudentId]
+            : undefined,
+        })),
+      });
+      const isSimulatedOnly =
+        res.channelUsed === 'email' && res.email.simulatedMode && res.push.recipientCount === 0;
+      showToast(res.message, isSimulatedOnly ? 'info' : 'success');
       setIsBulkReminderOpen(false);
     } catch (err: any) {
       showToast(err.message || 'Failed to send asset reminders', 'error');
@@ -1122,22 +1167,23 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                     )}
                     {asset.status === 'checked_out' && (() => {
                       const acct = getAccountForAsset(asset);
-                      const hasEmail = Boolean(acct?.email && acct.email.trim());
+                      const recipients = getAssetReminderRecipients(acct, asset.checkedOutStudentId);
+                      const canRemind = Boolean(acct && (recipients.length > 0 || pushRemindersAvailable));
                       return (
                         <>
                           <button
                             type="button"
                             onClick={() => openSingleReminderModal(asset)}
-                            disabled={!hasEmail}
+                            disabled={!canRemind}
                             className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
-                              hasEmail
+                              canRemind
                                 ? 'border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 cursor-pointer'
                                 : 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed'
                             }`}
                             title={
-                              hasEmail
-                                ? `Send return reminder email to ${acct?.email}`
-                                : 'No email address on file for this account'
+                              canRemind
+                                ? `Send return reminder to ${acct?.name}`
+                                : 'No email address on file and push notifications are disabled'
                             }
                           >
                             <Mail className="w-3.5 h-3.5" />
@@ -2615,20 +2661,36 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                   <span className="font-bold text-slate-900">{reminderAsset.name}</span>
                 </div>
                 <div className="text-[11px] text-amber-900">
-                  Recipient: <strong>{reminderToName || 'Account Holder'}</strong> ({reminderToEmail})
+                  Recipient: <strong>{reminderToName || 'Account Holder'}</strong>
+                  {reminderToEmail ? ` (${reminderToEmail})` : ' (No email on file)'}
                   {reminderAsset.checkedOutStudentName && (
                     <span> &bull; Student: {reminderAsset.checkedOutStudentName}</span>
                   )}
                 </div>
               </div>
 
+              <ReminderChannelSelector
+                value={reminderChannel}
+                onChange={setReminderChannel}
+                emailAvailable={reminderEmailCount > 0}
+                pushAvailable={pushRemindersAvailable}
+                smtpConfigured={smtpRemindersConfigured}
+                emailSummary={
+                  reminderEmailCount > 0
+                    ? `${reminderEmailCount} email${reminderEmailCount === 1 ? '' : 's'}`
+                    : undefined
+                }
+                pushSummary={pushRemindersAvailable ? 'Account + student' : undefined}
+              />
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Email Subject
+                  Subject / Notification Title
                 </label>
                 <input
                   type="text"
                   required
+                  maxLength={140}
                   value={reminderSubject}
                   onChange={e => setReminderSubject(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:border-blue-500 outline-none"
@@ -2739,25 +2801,44 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                 </div>
               </div>
 
+              <ReminderChannelSelector
+                value={bulkChannel}
+                onChange={setBulkChannel}
+                emailAvailable={bulkEmailAvailable}
+                pushAvailable={pushRemindersAvailable}
+                smtpConfigured={smtpRemindersConfigured}
+                emailSummary={
+                  bulkEmailAvailable
+                    ? `${bulkEligibleTargets.totalEmails} email${bulkEligibleTargets.totalEmails === 1 ? '' : 's'}`
+                    : undefined
+                }
+                pushSummary={
+                  pushRemindersAvailable
+                    ? `${bulkEligibleTargets.allTargets.length} asset${bulkEligibleTargets.allTargets.length === 1 ? '' : 's'}`
+                    : undefined
+                }
+              />
+
               <div className="rounded-xl border border-slate-200 overflow-hidden">
                 <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-semibold text-slate-600">
                   <span>
-                    Ready to send: {bulkEligibleEmails.eligible.length} email
-                    {bulkEligibleEmails.eligible.length === 1 ? '' : 's'}
+                    Ready to send: {activeBulkTargets.length} asset reminder
+                    {activeBulkTargets.length === 1 ? '' : 's'}
                   </span>
-                  {bulkEligibleEmails.missingEmail.length > 0 && (
+                  {bulkEligibleTargets.missingEmail.length > 0 && bulkChannel !== 'push' && (
                     <span className="text-amber-700">
-                      {bulkEligibleEmails.missingEmail.length} skipped (no email)
+                      {bulkEligibleTargets.missingEmail.length} without email
+                      {bulkChannel === 'both' ? ' (Push only)' : ' (skipped)'}
                     </span>
                   )}
                 </div>
                 <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 text-xs">
-                  {bulkEligibleEmails.eligible.length === 0 ? (
+                  {activeBulkTargets.length === 0 ? (
                     <div className="p-4 text-center text-slate-400">
-                      No checked-out assets with recipient email addresses match this selection.
+                      No checked-out assets with eligible recipients match this selection.
                     </div>
                   ) : (
-                    bulkEligibleEmails.eligible.map(item => (
+                    activeBulkTargets.map(item => (
                       <div
                         key={item.asset.id}
                         className="px-3.5 py-2 flex items-center justify-between gap-2"
@@ -2767,7 +2848,10 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                             {item.asset.assetTag} — {item.asset.name}
                           </div>
                           <div className="text-[11px] text-slate-500 truncate">
-                            {item.account.name} ({item.email})
+                            {item.account.name}
+                            {item.emails.length > 0
+                              ? ` (${item.emails.join(', ')})`
+                              : ' (Push only)'}
                             {item.asset.checkedOutStudentName
                               ? ` • ${item.asset.checkedOutStudentName}`
                               : ''}
@@ -2784,7 +2868,7 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                 </div>
               </div>
 
-              {bulkEligibleEmails.eligible.length > 0 && (
+              {activeBulkTargets.length > 0 && (
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
                   <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
                     <span>Preview (First Recipient)</span>
@@ -2800,10 +2884,10 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                     </button>
                   </div>
                   <div className="text-xs font-semibold text-slate-800">
-                    Subject: {bulkEligibleEmails.eligible[0].subject}
+                    Subject: {activeBulkTargets[0].subject}
                   </div>
                   <pre className="text-[11px] text-slate-600 whitespace-pre-wrap font-mono bg-white p-2.5 rounded-lg border border-slate-200 max-h-36 overflow-y-auto">
-                    {bulkEligibleEmails.eligible[0].message}
+                    {activeBulkTargets[0].message}
                   </pre>
                 </div>
               )}
@@ -2818,16 +2902,20 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={isSendingBulk || bulkEligibleEmails.eligible.length === 0}
+                  disabled={
+                    isSendingBulk ||
+                    activeBulkTargets.length === 0 ||
+                    (!bulkEmailAvailable && !bulkPushAvailable)
+                  }
                   onClick={handleSendBulkReminders}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-semibold shadow-sm cursor-pointer"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>
                     {isSendingBulk
-                      ? 'Queueing Reminders...'
-                      : `Send ${bulkEligibleEmails.eligible.length} Reminder${
-                          bulkEligibleEmails.eligible.length === 1 ? '' : 's'
+                      ? 'Sending Reminders...'
+                      : `Send ${activeBulkTargets.length} Reminder${
+                          activeBulkTargets.length === 1 ? '' : 's'
                         }`}
                   </span>
                 </button>
@@ -2951,7 +3039,11 @@ export const AssetManagementView: React.FC<AssetManagementViewProps> = ({
           initialUnmatchedCode={scannerInitialUnmatchedCode}
           hasEmailForAsset={asset => {
             const acct = getAccountForAsset(asset);
-            return getAssetReminderRecipients(acct, asset.checkedOutStudentId).length > 0;
+            if (!acct) return false;
+            return (
+              getAssetReminderRecipients(acct, asset.checkedOutStudentId).length > 0 ||
+              pushRemindersAvailable
+            );
           }}
           onClose={() => {
             setIsScannerOpen(false);

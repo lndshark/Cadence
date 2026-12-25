@@ -38,7 +38,7 @@ import {
   Scale,
   Package,
 } from 'lucide-react';
-import { User, AdminRole, AccountLogin, Student, Transaction, SiteSettings } from '../types/ledger';
+import { User, AdminRole, AccountLogin, Student, Transaction, SiteSettings, ReminderChannel } from '../types/ledger';
 import { formatCurrency, exportCSV, parseCSV } from '../utils/formatters';
 import { MultiSearchableSelect } from './SearchableSelect';
 import {
@@ -50,7 +50,7 @@ import {
   apiUpdateAccountLoginRoles,
   apiDeleteAccountLogin,
   apiToggleStudentInactive,
-  apiSendEmailBatch,
+  apiDispatchReminders,
   apiGetEmailQueueStatus,
   apiCancelPendingEmails,
   apiUpdateSettings,
@@ -60,6 +60,7 @@ import { BackupRestoreManager } from './BackupRestoreManager';
 import { BalanceReconciliation } from './BalanceReconciliation';
 import { TransactionCsvImportModal } from './modals/TransactionCsvImportModal';
 import { AdminRoleSelector, AdminRoleBadges } from './AdminRoleSelector';
+import { ReminderChannelSelector, getDefaultReminderChannel } from './ReminderChannelSelector';
 import { getAccountEmailRecipients } from '../utils/parentEmails';
 import {
   canManageRoles,
@@ -204,13 +205,22 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
   const [showTxImportModal, setShowTxImportModal] = useState(false);
   const [txImportInitialFile, setTxImportInitialFile] = useState<File | null>(null);
 
-  // Email form state
+  // Email / Push notice form state
   const [emailTarget, setEmailTarget] = useState<'negative' | 'gradYear' | 'custom' | 'all'>('negative');
   const [emailGradYear, setEmailGradYear] = useState('');
   const [selectedCustomUserIds, setSelectedCustomUserIds] = useState<string[]>([]);
   const [includeStudentLogins, setIncludeStudentLogins] = useState(true);
   const [emailSubject, setEmailSubject] = useState('');
   const [emailBody, setEmailBody] = useState('');
+  const pushNoticesAvailable = siteSettings.pushNotificationsEnabled !== false;
+  const smtpNoticesConfigured = siteSettings.smtpConfigured !== false;
+  const [noticeChannel, setNoticeChannel] = useState<ReminderChannel>(() =>
+    getDefaultReminderChannel({
+      emailAvailable: true,
+      pushAvailable: pushNoticesAvailable,
+      smtpConfigured: smtpNoticesConfigured,
+    })
+  );
   const [isSending, setIsSending] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [emailQueueStatus, setEmailQueueStatus] = useState<EmailQueueStatusResponse | null>(null);
@@ -1146,99 +1156,132 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
     );
   };
 
+  const noticeTargetStats = useMemo(() => {
+    let targets: User[] = [];
+    if (emailTarget === 'negative') {
+      targets = users.filter(
+        u =>
+          u.balance < 0 &&
+          u.id !== 'system_master_account' &&
+          (u.students || []).some(s => !s.isInactive)
+      );
+    } else if (emailTarget === 'gradYear') {
+      targets = users.filter(u =>
+        (u.students || []).some(s => !s.isInactive && String(s.graduationYear) === emailGradYear)
+      );
+    } else if (emailTarget === 'custom') {
+      targets = users.filter(u => selectedCustomUserIds.includes(u.id));
+    } else {
+      targets = users.filter(
+        u => u.id !== 'system_master_account' && (u.isAdmin || (u.students || []).some(s => !s.isInactive))
+      );
+    }
+
+    let totalEmails = 0;
+    let accountsWithEmail = 0;
+    for (const u of targets) {
+      const recipients = !includeStudentLogins
+        ? getAccountEmailRecipients(u, { includeStudents: false })
+        : emailTarget === 'gradYear'
+        ? getAccountEmailRecipients(u, {
+            includeStudents: true,
+            studentIds: (u.students || [])
+              .filter(s => !s.isInactive && String(s.graduationYear) === emailGradYear)
+              .map(s => s.id),
+          })
+        : emailTarget === 'custom'
+        ? getAccountEmailRecipients(u, { includeStudents: true })
+        : getAccountEmailRecipients(u, { includeStudents: true, activeStudentsOnly: true });
+      if (recipients.length > 0) {
+        accountsWithEmail++;
+        totalEmails += recipients.length;
+      }
+    }
+
+    return {
+      targets,
+      totalAccounts: targets.length,
+      accountsWithEmail,
+      totalEmails,
+    };
+  }, [users, emailTarget, emailGradYear, selectedCustomUserIds, includeStudentLogins]);
+
+  const noticeEmailAvailable = noticeTargetStats.totalEmails > 0;
+
+  useEffect(() => {
+    if (noticeChannel === 'both' && (!noticeEmailAvailable || !pushNoticesAvailable)) {
+      if (pushNoticesAvailable) setNoticeChannel('push');
+      else if (noticeEmailAvailable) setNoticeChannel('email');
+    } else if (noticeChannel === 'email' && !noticeEmailAvailable && pushNoticesAvailable) {
+      setNoticeChannel('push');
+    } else if (noticeChannel === 'push' && !pushNoticesAvailable && noticeEmailAvailable) {
+      setNoticeChannel('email');
+    }
+  }, [noticeChannel, noticeEmailAvailable, pushNoticesAvailable]);
+
   const handleSendEmailBatch = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatusNotice(null);
     if (!emailSubject.trim() || !emailBody.trim()) return;
 
-    let targets: User[] = [];
-    if (emailTarget === 'negative') {
-      targets = users.filter(u => u.balance < 0 && u.id !== 'system_master_account' && (u.students || []).some(s => !s.isInactive));
-    } else if (emailTarget === 'gradYear') {
-      targets = users.filter(u => (u.students || []).some(s => !s.isInactive && String(s.graduationYear) === emailGradYear));
-    } else if (emailTarget === 'custom') {
-      targets = users.filter(u => selectedCustomUserIds.includes(u.id));
-    } else {
-      targets = users.filter(u => u.id !== 'system_master_account' && (u.isAdmin || (u.students || []).some(s => !s.isInactive)));
+    const { targets } = noticeTargetStats;
+    if (targets.length === 0) {
+      setStatusNotice({ type: 'error', text: 'No accounts match the selected criteria.' });
+      return;
     }
 
-    const resolveRecipientsForAccount = (u: User) => {
-      if (!includeStudentLogins) {
-        return getAccountEmailRecipients(u, { includeStudents: false });
-      }
-      if (emailTarget === 'gradYear') {
-        const matchingStudentIds = (u.students || [])
-          .filter(s => !s.isInactive && String(s.graduationYear) === emailGradYear)
-          .map(s => s.id);
-        return getAccountEmailRecipients(u, {
-          includeStudents: true,
-          studentIds: matchingStudentIds,
-        });
-      }
-      if (emailTarget === 'custom') {
-        return getAccountEmailRecipients(u, { includeStudents: true });
-      }
-      return getAccountEmailRecipients(u, {
-        includeStudents: true,
-        activeStudentsOnly: true,
+    if (noticeChannel === 'email' && !noticeEmailAvailable) {
+      setStatusNotice({
+        type: 'error',
+        text: 'No recipients with a valid email address match the selected criteria.',
       });
-    };
-
-    const emailableTargets = targets.filter(u => resolveRecipientsForAccount(u).length > 0);
-
-    if (emailableTargets.length === 0) {
-      setStatusNotice({ type: 'error', text: 'No recipients with a valid email address match the selected criteria.' });
+      return;
+    }
+    if (noticeChannel === 'push' && !pushNoticesAvailable) {
+      setStatusNotice({
+        type: 'error',
+        text: 'Push notifications are currently disabled in Settings.',
+      });
       return;
     }
 
     setIsSending(true);
     try {
-      const batchPayload = emailableTargets.flatMap(u => {
-        const recipients = resolveRecipientsForAccount(u);
-        return recipients.map(r => {
-          const personalized = emailBody
-            .replace(/{name}/g, r.name || u.name)
-            .replace(/{balance}/g, formatCurrency(u.balance))
-            .replace(/{treasurerName}/g, siteSettings.treasurerName || 'Treasurer');
-
-          return {
-            to: r.email,
-            toName: r.name || u.name,
-            subject: emailSubject,
-            message: personalized,
-            userId: u.id,
-          };
-        });
+      const items = targets.map(u => {
+        const personalized = emailBody
+          .replace(/\{balance\}/g, formatCurrency(u.balance))
+          .replace(/\{treasurerName\}/g, siteSettings.treasurerName || 'Treasurer');
+        const studentIds =
+          includeStudentLogins && emailTarget === 'gradYear'
+            ? (u.students || [])
+                .filter(s => !s.isInactive && String(s.graduationYear) === emailGradYear)
+                .map(s => s.id)
+            : undefined;
+        return {
+          userId: u.id,
+          subject: emailSubject.trim(),
+          message: personalized,
+          includeStudents: includeStudentLogins,
+          studentIds,
+        };
       });
 
-      const res = await apiSendEmailBatch(
-        batchPayload,
-        activeUser?.name || siteSettings.treasurerName || 'Admin'
-      );
+      const res = await apiDispatchReminders({
+        channel: noticeChannel,
+        category: emailTarget === 'negative' ? 'financial' : 'general',
+        actionView: emailTarget === 'negative' ? 'user' : 'notifications',
+        items,
+      });
 
-      const skippedCount = targets.length - emailableTargets.length;
-      const skippedText =
-        skippedCount > 0
-          ? ` Skipped ${skippedCount} account(s) without an email address.`
-          : '';
+      const isSimulatedOnly =
+        res.channelUsed === 'email' && res.email.simulatedMode && res.push.recipientCount === 0;
+      setStatusNotice({
+        type: isSimulatedOnly ? 'info' : 'success',
+        text: res.message,
+      });
+      onShowToast?.(res.message, isSimulatedOnly ? 'info' : 'success');
 
-      if (res.simulatedMode) {
-        setStatusNotice({
-          type: 'info',
-          text: `Simulated ${res.simulated} notice(s) in audit log (SMTP not configured).${skippedText}`,
-        });
-        onShowToast?.(`Simulated ${res.simulated} email(s) (SMTP not configured).`, 'info');
-      } else {
-        const estMins = res.estimatedSeconds >= 60
-          ? `~${Math.ceil(res.estimatedSeconds / 60)} min`
-          : `~${Math.max(1, res.estimatedSeconds)}s`;
-        setStatusNotice({
-          type: 'success',
-          text: `Queued ${res.queued} email(s) for delivery (paced under 25/min, est. ${estMins}).${skippedText}`,
-        });
-        onShowToast?.(`Queued ${res.queued} email(s) for delivery (under 25/min).`, 'success');
-
-        // Trigger active queue status polling while draining
+      if (res.email.queued > 0) {
         setQueuePollVersion(v => v + 1);
       }
 
@@ -1246,8 +1289,8 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
       setEmailBody('');
       setSelectedCustomUserIds([]);
     } catch (err: any) {
-      setStatusNotice({ type: 'error', text: err.message || 'Failed to queue email notices.' });
-      onShowToast?.(err.message || 'Failed to queue email notices.', 'error');
+      setStatusNotice({ type: 'error', text: err.message || 'Failed to send notices.' });
+      onShowToast?.(err.message || 'Failed to send notices.', 'error');
     } finally {
       setIsSending(false);
     }
@@ -1603,10 +1646,10 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
             <div>
               <div className="flex items-center gap-2 mb-1">
                 <Send className="w-5 h-5 text-blue-600" />
-                <h3 className="text-base font-bold text-slate-800">Dispatch Email Notices</h3>
+                <h3 className="text-base font-bold text-slate-800">Dispatch Notices & Reminders</h3>
               </div>
               <p className="text-xs text-slate-500 mb-4">
-                Send targeted announcements or customized balance statements to specific cohorts.
+                Send targeted announcements or customized balance reminders by email, push notification, or both.
               </p>
 
               <form onSubmit={handleSendEmailBatch} className="space-y-3.5">
@@ -1663,11 +1706,32 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
                   </label>
                 </div>
 
+                <ReminderChannelSelector
+                  value={noticeChannel}
+                  onChange={setNoticeChannel}
+                  emailAvailable={noticeEmailAvailable}
+                  pushAvailable={pushNoticesAvailable}
+                  smtpConfigured={smtpNoticesConfigured}
+                  emailSummary={
+                    noticeEmailAvailable
+                      ? `${noticeTargetStats.totalEmails} email${noticeTargetStats.totalEmails === 1 ? '' : 's'}`
+                      : undefined
+                  }
+                  pushSummary={
+                    pushNoticesAvailable
+                      ? `${noticeTargetStats.totalAccounts} account${noticeTargetStats.totalAccounts === 1 ? '' : 's'}`
+                      : undefined
+                  }
+                />
+
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Subject</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Subject / Notification Title
+                  </label>
                   <input
                     type="text"
                     required
+                    maxLength={140}
                     value={emailSubject}
                     onChange={e => setEmailSubject(e.target.value)}
                     placeholder="e.g. Important Ledger Balance Notice"
@@ -1689,14 +1753,20 @@ export const AdminFunctions: React.FC<AdminFunctionsProps> = ({
 
                 <button
                   type="submit"
-                  disabled={isSending}
+                  disabled={
+                    isSending ||
+                    noticeTargetStats.totalAccounts === 0 ||
+                    (!noticeEmailAvailable && !pushNoticesAvailable)
+                  }
                   className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-sm cursor-pointer"
                 >
                   <Send className="w-4 h-4" />
-                  <span>{isSending ? 'Queueing Notices...' : 'Queue & Send Notices'}</span>
+                  <span>{isSending ? 'Sending Notices...' : 'Send Notices'}</span>
                 </button>
                 <p className="text-[11px] text-slate-400 text-center">
-                  Emails are automatically queued and paced below 25 emails/minute.
+                  {noticeChannel === 'push'
+                    ? 'Push alerts are delivered immediately and saved to each recipient’s inbox.'
+                    : 'Emails are automatically queued and paced below 25 emails/minute.'}
                 </p>
 
                 {emailQueueStatus && (emailQueueStatus.queuedCount > 0 || emailQueueStatus.sendingCount > 0) && (
