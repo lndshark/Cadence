@@ -1,12 +1,17 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Eye } from 'lucide-react';
-import { User, Transaction, SiteSettings, Asset, CalendarEvent, Fundraiser, DocumentItem } from './types/ledger';
+import { User, Transaction, SiteSettings, Asset, CalendarEvent, Fundraiser, DocumentItem, UserNotification } from './types/ledger';
 import { DEFAULT_LOGO_URL, DEFAULT_LOGO_DATA_URL } from './constants/logo';
 import {
   apiFetchData,
   apiFetchCalendarEvents,
   apiFetchFundraisers,
   apiFetchDocuments,
+  apiGetNotifications,
+  apiGetUnreadNotificationCount,
+  apiMarkNotificationRead,
+  apiMarkAllNotificationsRead,
+  apiDeleteNotification,
   apiLogin,
   apiLogout,
   apiChangePassword,
@@ -48,6 +53,7 @@ import { CalendarView } from './components/CalendarView';
 import { VolunteerView } from './components/VolunteerView';
 import { FundraisingView } from './components/FundraisingView';
 import { DocumentsView } from './components/DocumentsView';
+import { NotificationsView } from './components/NotificationsView';
 import { AssetManagementView } from './components/AssetManagementView';
 import { MusicLibraryView } from './components/MusicLibraryView';
 import { LoginView } from './components/LoginView';
@@ -62,6 +68,14 @@ import { ToastContainer, ToastMessage } from './components/Toast';
 import { ThemeStyles } from './components/ThemeStyles';
 import { getSchoolYearInfo } from './utils/schoolYear';
 import { getParentEmailRecipients } from './utils/parentEmails';
+import {
+  isPushSupported as checkBrowserPushSupported,
+  getBrowserNotificationPermission,
+  getCurrentBrowserSubscription,
+  subscribeBrowserToPush,
+  unsubscribeBrowserFromPush,
+  BrowserPushPermission,
+} from './utils/pushClient';
 import {
   canManageFinances,
   canManageAssets,
@@ -103,6 +117,7 @@ export default function App() {
     calendarEnabled: true,
     volunteerSignupsEnabled: true,
     fundraisingEnabled: true,
+    pushNotificationsEnabled: true,
     calendarName: '',
     assetManagementEnabled: true,
     musicLibraryEnabled: true,
@@ -118,6 +133,17 @@ export default function App() {
   const [loadingFundraisers, setLoadingFundraisers] = useState(false);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [loadingDocuments, setLoadingDocuments] = useState(false);
+  const [notifications, setNotifications] = useState<UserNotification[]>([]);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
+  const [loadingNotifications, setLoadingNotifications] = useState(false);
+  const [notificationsInitialTab, setNotificationsInitialTab] = useState<'inbox' | 'compose' | 'sent'>('inbox');
+  const [browserPushSupported] = useState<boolean>(() => checkBrowserPushSupported());
+  const [pushPermission, setPushPermission] = useState<BrowserPushPermission>(() =>
+    getBrowserNotificationPermission()
+  );
+  const [isPushSubscribed, setIsPushSubscribed] = useState(false);
+  const [isTogglingPush, setIsTogglingPush] = useState(false);
+  const lastSeenNotifIdRef = useRef<string | null>(null);
   const [initialCalendarEventId, setInitialCalendarEventId] = useState<string | null>(null);
   const [initialVolunteerFilter, setInitialVolunteerFilter] = useState<'all' | 'open' | 'mine' | null>(null);
   const [initialScannedAssetTag, setInitialScannedAssetTag] = useState<string | null>(() => {
@@ -283,6 +309,7 @@ export default function App() {
         currentView === 'calendar' ||
         currentView === 'documents' ||
         currentView === 'musicLibrary' ||
+        (currentView === 'notifications' && siteSettings.pushNotificationsEnabled !== false) ||
         (currentView === 'fundraising' && siteSettings.fundraisingEnabled !== false) ||
         (currentView === 'volunteer' &&
           siteSettings.calendarEnabled !== false &&
@@ -437,6 +464,110 @@ export default function App() {
     }
   }, []);
 
+  const loadNotifications = useCallback(async () => {
+    setLoadingNotifications(true);
+    try {
+      const res = await apiGetNotifications({ limit: 120 });
+      if (!res.enabled) {
+        setNotifications([]);
+        setUnreadNotificationsCount(0);
+        return;
+      }
+      setNotifications(res.items || []);
+      setUnreadNotificationsCount(res.unreadCount || 0);
+      if (res.items.length > 0) {
+        lastSeenNotifIdRef.current = res.items[0].id;
+      }
+    } catch (err) {
+      console.error('Failed to load notifications:', err);
+    } finally {
+      setLoadingNotifications(false);
+    }
+  }, []);
+
+  const syncBrowserPushState = useCallback(async () => {
+    setPushPermission(getBrowserNotificationPermission());
+    const sub = await getCurrentBrowserSubscription();
+    setIsPushSubscribed(Boolean(sub));
+  }, []);
+
+  const handleEnablePush = useCallback(async () => {
+    setIsTogglingPush(true);
+    try {
+      await subscribeBrowserToPush();
+      setPushPermission(getBrowserNotificationPermission());
+      setIsPushSubscribed(true);
+      showToast('Push notifications enabled on this device.');
+    } catch (err: any) {
+      setPushPermission(getBrowserNotificationPermission());
+      showToast(err.message || 'Could not enable push notifications.', 'error');
+    } finally {
+      setIsTogglingPush(false);
+    }
+  }, [showToast]);
+
+  const handleDisablePush = useCallback(async () => {
+    setIsTogglingPush(true);
+    try {
+      await unsubscribeBrowserFromPush();
+      setIsPushSubscribed(false);
+      showToast('Push notifications disabled on this device.', 'info');
+    } catch (err: any) {
+      showToast(err.message || 'Could not disable push notifications.', 'error');
+    } finally {
+      setIsTogglingPush(false);
+    }
+  }, [showToast]);
+
+  const handleMarkNotificationRead = useCallback(
+    async (id: string, isRead: boolean) => {
+      try {
+        const res = await apiMarkNotificationRead(id, isRead);
+        setNotifications(prev =>
+          prev.map(item =>
+            item.id === id ? { ...item, isRead: res.isRead, readAt: res.readAt } : item
+          )
+        );
+        setUnreadNotificationsCount(res.unreadCount);
+      } catch (err: any) {
+        showToast(err.message || 'Failed to update message status', 'error');
+      }
+    },
+    [showToast]
+  );
+
+  const handleMarkAllNotificationsRead = useCallback(async () => {
+    try {
+      await apiMarkAllNotificationsRead();
+      const now = new Date().toISOString();
+      setNotifications(prev => prev.map(item => ({ ...item, isRead: true, readAt: item.readAt || now })));
+      setUnreadNotificationsCount(0);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to mark messages as read', 'error');
+    }
+  }, [showToast]);
+
+  const handleDeleteNotification = useCallback(
+    async (id: string) => {
+      try {
+        const res = await apiDeleteNotification(id);
+        setNotifications(prev => prev.filter(item => item.id !== id));
+        setUnreadNotificationsCount(res.unreadCount);
+      } catch (err: any) {
+        showToast(err.message || 'Failed to delete message', 'error');
+      }
+    },
+    [showToast]
+  );
+
+  const handleOpenNotifications = useCallback(
+    (tab: 'inbox' | 'compose' | 'sent' = 'inbox') => {
+      setNotificationsInitialTab(tab);
+      navigateTo('notifications');
+    },
+    [navigateTo]
+  );
+
   useEffect(() => {
     loadData();
   }, [loadData]);
@@ -480,6 +611,86 @@ export default function App() {
     }
     loadDocuments();
   }, [activeUser, loadDocuments]);
+
+  // Load notifications & sync push subscription state on login / setting change
+  useEffect(() => {
+    if (!activeUser || siteSettings.pushNotificationsEnabled === false) {
+      setNotifications([]);
+      setUnreadNotificationsCount(0);
+      lastSeenNotifIdRef.current = null;
+      return;
+    }
+    loadNotifications();
+    syncBrowserPushState();
+
+    // Poll unread count every 30s and on tab focus for real-time dashboard badge sync
+    let cancelled = false;
+    const pollUnread = async () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      try {
+        const res = await apiGetUnreadNotificationCount();
+        if (cancelled) return;
+        setUnreadNotificationsCount(res.unreadCount);
+        if (
+          res.latestNotificationId &&
+          lastSeenNotifIdRef.current &&
+          res.latestNotificationId !== lastSeenNotifIdRef.current
+        ) {
+          lastSeenNotifIdRef.current = res.latestNotificationId;
+          await loadNotifications();
+          if (res.latestTitle) {
+            showToast(`New message: ${res.latestTitle}`, 'info');
+          }
+        } else if (res.latestNotificationId && !lastSeenNotifIdRef.current) {
+          lastSeenNotifIdRef.current = res.latestNotificationId;
+          await loadNotifications();
+        }
+      } catch {
+        // ignore transient polling errors
+      }
+    };
+
+    const intervalId = window.setInterval(pollUnread, 30000);
+    const handleFocus = () => {
+      pollUnread();
+    };
+    window.addEventListener('focus', handleFocus);
+
+    // Listen to Service Worker push & click messages
+    const handleSwMessage = (event: MessageEvent) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'CADENCE_PUSH_RECEIVED') {
+        loadNotifications();
+      } else if (msg.type === 'CADENCE_NOTIFICATION_CLICK') {
+        const targetView = typeof msg.actionView === 'string' ? msg.actionView : 'notifications';
+        if (targetView === 'notifications') {
+          setNotificationsInitialTab('inbox');
+        }
+        navigateTo(targetView);
+        loadNotifications();
+      }
+    };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocus);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, [
+    activeUser,
+    siteSettings.pushNotificationsEnabled,
+    loadNotifications,
+    syncBrowserPushState,
+    showToast,
+    navigateTo,
+  ]);
 
   const handleOpenCalendarEvent = useCallback(
     (eventId: string) => {
@@ -539,12 +750,14 @@ export default function App() {
     const calendarEnabled = siteSettings.calendarEnabled !== false;
     const volunteerSignupsActive = calendarEnabled && siteSettings.volunteerSignupsEnabled !== false;
     const fundraisingEnabled = siteSettings.fundraisingEnabled !== false;
+    const pushNotificationsEnabled = siteSettings.pushNotificationsEnabled !== false;
     const isViewingOtherUserInParentView =
       effectiveParentView &&
       currentView === 'user' &&
       Boolean(selectedUserId && selectedUserId !== effectiveUser.id);
     const canViewCurrent =
       (!isViewingOtherUserInParentView && currentView === 'user') ||
+      (currentView === 'notifications' && pushNotificationsEnabled) ||
       (currentView === 'calendar' && calendarEnabled) ||
       (currentView === 'volunteer' && volunteerSignupsActive) ||
       (currentView === 'fundraising' && fundraisingEnabled) ||
@@ -572,6 +785,7 @@ export default function App() {
     siteSettings.calendarEnabled,
     siteSettings.volunteerSignupsEnabled,
     siteSettings.fundraisingEnabled,
+    siteSettings.pushNotificationsEnabled,
     currentView,
     selectedUserId,
     effectiveUser,
@@ -579,9 +793,13 @@ export default function App() {
     navigateTo,
   ]);
 
-  // Synchronize document title and browser favicon with uploaded site logo or default logo
+  // Synchronize document title (including unread count) and browser favicon
   useEffect(() => {
-    document.title = siteSettings.title || 'Cadence';
+    const baseTitle = siteSettings.title || 'Cadence';
+    document.title =
+      activeUser && unreadNotificationsCount > 0 && siteSettings.pushNotificationsEnabled !== false
+        ? `(${unreadNotificationsCount}) ${baseTitle}`
+        : baseTitle;
 
     const setFavicon = (url: string) => {
       let favicon = document.querySelector<HTMLLinkElement>("link[rel*='icon']");
@@ -612,7 +830,13 @@ export default function App() {
         setFavicon(DEFAULT_LOGO_DATA_URL);
       };
     }
-  }, [siteSettings.title, siteSettings.logo]);
+  }, [
+    siteSettings.title,
+    siteSettings.logo,
+    siteSettings.pushNotificationsEnabled,
+    activeUser,
+    unreadNotificationsCount,
+  ]);
 
   // Aggregates
   const grandTotal = useMemo(() => {
@@ -1255,6 +1479,7 @@ export default function App() {
             canToggleParentView={isActualAdmin}
             isParentView={effectiveParentView}
             onToggleParentView={handleToggleParentView}
+            unreadNotificationsCount={unreadNotificationsCount}
           />
 
           {/* Main View Area */}
@@ -1321,6 +1546,15 @@ export default function App() {
                   ? handleOpenVolunteerNeeds
                   : undefined
               }
+              notifications={notifications}
+              unreadNotificationsCount={unreadNotificationsCount}
+              isPushSupported={browserPushSupported}
+              isPushSubscribed={isPushSubscribed}
+              isTogglingPush={isTogglingPush}
+              onEnablePush={handleEnablePush}
+              onMarkNotificationRead={handleMarkNotificationRead}
+              onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+              onOpenNotifications={handleOpenNotifications}
             />
           )}
 
@@ -1466,6 +1700,16 @@ export default function App() {
                   : undefined
               }
               totalFullAdmins={fullAdminCount}
+              notifications={notifications}
+              unreadNotificationsCount={unreadNotificationsCount}
+              isPushSupported={browserPushSupported}
+              isPushSubscribed={isPushSubscribed}
+              isTogglingPush={isTogglingPush}
+              onEnablePush={handleEnablePush}
+              onMarkNotificationRead={handleMarkNotificationRead}
+              onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+              onOpenNotifications={() => handleOpenNotifications('inbox')}
+              onNavigateView={view => navigateTo(view)}
             />
           )}
 
@@ -1637,6 +1881,30 @@ export default function App() {
               onRefreshEvents={loadCalendarEvents}
               onRefreshFundraisers={loadFundraisers}
               onNavigateView={view => navigateTo(view)}
+            />
+          )}
+
+          {currentView === 'notifications' && siteSettings.pushNotificationsEnabled !== false && (
+            <NotificationsView
+              activeUser={effectiveUser}
+              users={users}
+              siteSettings={siteSettings}
+              notifications={notifications}
+              unreadCount={unreadNotificationsCount}
+              isLoadingNotifications={loadingNotifications}
+              isPushSupported={browserPushSupported}
+              pushPermission={pushPermission}
+              isPushSubscribed={isPushSubscribed}
+              isTogglingPush={isTogglingPush}
+              initialTab={notificationsInitialTab}
+              onEnablePush={handleEnablePush}
+              onDisablePush={handleDisablePush}
+              onRefreshNotifications={loadNotifications}
+              onMarkRead={handleMarkNotificationRead}
+              onMarkAllRead={handleMarkAllNotificationsRead}
+              onDeleteNotification={handleDeleteNotification}
+              onNavigateView={view => navigateTo(view)}
+              showToast={showToast}
             />
           )}
         </div>

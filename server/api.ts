@@ -32,6 +32,17 @@ import {
   isNaturalLanguageReportingAvailable,
 } from './nlReport';
 import {
+  getOrInitVapidKeys,
+  isValidPushEndpoint,
+  resolveAudienceRecipients,
+  dispatchNotification,
+  VALID_NOTIFICATION_CATEGORIES,
+  VALID_ACTION_VIEWS,
+  NotificationCategory,
+  NotificationPriority,
+  NotificationAudienceType,
+} from './pushNotifications';
+import {
   AdminRole,
   AuthenticatedActor,
   normalizeAdminRoles,
@@ -1086,6 +1097,10 @@ router.get('/data', async (_req: Request, res: Response) => {
     const settingRows = queryAll(db, 'SELECT key, value FROM settings');
     const settings: Record<string, any> = {};
     for (const row of settingRows) {
+      // Never expose server-managed VAPID keys in /api/data
+      if (row.key === 'vapidPrivateKey' || row.key === 'vapidPublicKey') {
+        continue;
+      }
       if (
         row.key === 'masterAccountEnabled' ||
         row.key === 'masterAccountMirroring' ||
@@ -1093,6 +1108,7 @@ router.get('/data', async (_req: Request, res: Response) => {
         row.key === 'calendarEnabled' ||
         row.key === 'volunteerSignupsEnabled' ||
         row.key === 'fundraisingEnabled' ||
+        row.key === 'pushNotificationsEnabled' ||
         row.key === 'assetManagementEnabled' ||
         row.key === 'musicLibraryEnabled' ||
         row.key === 'studentShowFinancials' ||
@@ -1114,6 +1130,9 @@ router.get('/data', async (_req: Request, res: Response) => {
     }
     if (settings.fundraisingEnabled === undefined) {
       settings.fundraisingEnabled = true;
+    }
+    if (settings.pushNotificationsEnabled === undefined) {
+      settings.pushNotificationsEnabled = true;
     }
     if (settings.assetManagementEnabled === undefined) {
       settings.assetManagementEnabled = true;
@@ -3820,7 +3839,7 @@ router.post('/settings', async (req: Request, res: Response) => {
     db.run('BEGIN TRANSACTION;');
     try {
       for (const [key, value] of Object.entries(newSettings)) {
-        if (key === 'calendarFeedUrl') continue;
+        if (key === 'calendarFeedUrl' || key === 'vapidPublicKey' || key === 'vapidPrivateKey') continue;
         const valStr = typeof value === 'boolean' ? (value ? '1' : '0') : String(value ?? '');
         db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, valStr]);
       }
@@ -8467,6 +8486,667 @@ router.delete('/documents/attachments', async (req: Request, res: Response) => {
     return res.json({ status: 'success', attachments });
   } catch (err: any) {
     return res.status(500).json({ status: 'error', message: `Failed to detach document: ${err.message}` });
+  }
+});
+
+// ==========================================
+// PUSH NOTIFICATIONS & MESSAGE HISTORY
+// ==========================================
+
+function isPushFeatureEnabled(db: any): boolean {
+  const row = queryOne(db, "SELECT value FROM settings WHERE key = 'pushNotificationsEnabled'");
+  return !row || row.value !== '0';
+}
+
+function getActorRecipientKey(actor: AuthenticatedActor): {
+  userId: string;
+  loginId: string;
+  loginType: 'primary' | 'parent' | 'student';
+} {
+  return {
+    userId: String(actor.id),
+    loginId: actor.loginId ? String(actor.loginId) : '',
+    loginType: actor.loginType || 'primary',
+  };
+}
+
+// 1. Fetch public VAPID key (authenticated users only; private key never leaves server)
+router.get('/push/vapid-public-key', async (_req: Request, res: Response) => {
+  try {
+    const db = await getDb();
+    if (!isPushFeatureEnabled(db)) {
+      return res.status(403).json({ status: 'error', message: 'Push notifications are disabled in settings.' });
+    }
+    const { publicKey } = getOrInitVapidKeys(db);
+    return res.json({ status: 'success', publicKey });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to load push configuration: ${err.message}` });
+  }
+});
+
+// 2. Get current user's push subscription status & device count
+router.get('/push/status', async (_req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor) {
+      return res.status(401).json({ status: 'error', message: 'Authentication required' });
+    }
+    const db = await getDb();
+    const enabled = isPushFeatureEnabled(db);
+    const { userId, loginId } = getActorRecipientKey(actor);
+    const countRow = queryOne(
+      db,
+      'SELECT COUNT(*) as cnt FROM push_subscriptions WHERE user_id = ? AND login_id = ?',
+      [userId, loginId]
+    );
+    const totalDevicesRow = queryOne(db, 'SELECT COUNT(*) as cnt FROM push_subscriptions');
+    return res.json({
+      status: 'success',
+      enabled,
+      subscribedDeviceCount: Number(countRow?.cnt || 0),
+      totalOrgSubscribedDevices: actor.adminRoles.length > 0 ? Number(totalDevicesRow?.cnt || 0) : undefined,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 3. Register or update browser PushSubscription for the signed-in user/login
+router.post('/push/subscribe', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor) {
+      return res.status(401).json({ status: 'error', message: 'Authentication required' });
+    }
+    const db = await getDb();
+    if (!isPushFeatureEnabled(db)) {
+      return res.status(403).json({ status: 'error', message: 'Push notifications are disabled in settings.' });
+    }
+
+    const sub = req.body?.subscription || req.body;
+    const endpoint = sub?.endpoint;
+    const p256dh = typeof sub?.keys?.p256dh === 'string' ? sub.keys.p256dh.trim() : '';
+    const authKey = typeof sub?.keys?.auth === 'string' ? sub.keys.auth.trim() : '';
+
+    if (!isValidPushEndpoint(endpoint) || !p256dh || !authKey || p256dh.length > 512 || authKey.length > 256) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Invalid browser push subscription payload.',
+      });
+    }
+
+    const { userId, loginId, loginType } = getActorRecipientKey(actor);
+    const userAgent = String(req.get('user-agent') || '').slice(0, 240);
+    const now = new Date().toISOString();
+
+    const existing = queryOne(db, 'SELECT id FROM push_subscriptions WHERE endpoint = ?', [endpoint]);
+    if (existing) {
+      db.run(
+        `UPDATE push_subscriptions
+         SET user_id = ?, login_id = ?, login_type = ?, p256dh = ?, auth = ?, user_agent = ?, updated_at = ?
+         WHERE id = ?`,
+        [userId, loginId, loginType, p256dh, authKey, userAgent, now, String(existing.id)]
+      );
+    } else {
+      const subId = `psub_${crypto.randomBytes(8).toString('hex')}`;
+      db.run(
+        `INSERT INTO push_subscriptions (
+          id, user_id, login_id, login_type, endpoint, p256dh, auth, user_agent, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [subId, userId, loginId, loginType, endpoint, p256dh, authKey, userAgent, now, now]
+      );
+    }
+    persistDb();
+
+    const countRow = queryOne(
+      db,
+      'SELECT COUNT(*) as cnt FROM push_subscriptions WHERE user_id = ? AND login_id = ?',
+      [userId, loginId]
+    );
+
+    return res.json({
+      status: 'success',
+      subscribedDeviceCount: Number(countRow?.cnt || 0),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to save push subscription: ${err.message}` });
+  }
+});
+
+// 4. Unsubscribe a browser PushSubscription (owned by the signed-in user/login)
+router.delete('/push/subscribe', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor) {
+      return res.status(401).json({ status: 'error', message: 'Authentication required' });
+    }
+    const db = await getDb();
+    const { userId, loginId } = getActorRecipientKey(actor);
+    const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+    const removeAll = Boolean(req.body?.all);
+
+    if (removeAll) {
+      db.run('DELETE FROM push_subscriptions WHERE user_id = ? AND login_id = ?', [userId, loginId]);
+    } else if (endpoint) {
+      db.run(
+        'DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ? AND login_id = ?',
+        [endpoint, userId, loginId]
+      );
+    } else {
+      return res.status(400).json({ status: 'error', message: 'Endpoint is required to unsubscribe.' });
+    }
+    persistDb();
+
+    const countRow = queryOne(
+      db,
+      'SELECT COUNT(*) as cnt FROM push_subscriptions WHERE user_id = ? AND login_id = ?',
+      [userId, loginId]
+    );
+
+    return res.json({
+      status: 'success',
+      subscribedDeviceCount: Number(countRow?.cnt || 0),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 5. Send a test notification strictly to the signed-in user's own account & devices
+router.post('/push/test', async (_req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor) {
+      return res.status(401).json({ status: 'error', message: 'Authentication required' });
+    }
+    const db = await getDb();
+    if (!isPushFeatureEnabled(db)) {
+      return res.status(403).json({ status: 'error', message: 'Push notifications are disabled in settings.' });
+    }
+
+    const recipient = getActorRecipientKey(actor);
+    const titleRow = queryOne(db, "SELECT value FROM settings WHERE key = 'title'");
+    const orgTitle = String(titleRow?.value || 'Cadence').trim() || 'Cadence';
+
+    const result = await dispatchNotification(db, {
+      title: `${orgTitle} Test Notification`,
+      body: 'Push notifications and your in-app message history are connected and working on this account.',
+      category: 'general',
+      priority: 'normal',
+      actionView: 'notifications',
+      audienceType: 'users',
+      audienceLabel: `${actor.name} (Test)`,
+      recipients: [recipient],
+      senderUserId: actor.id,
+      senderName: orgTitle,
+    });
+
+    return res.json({
+      status: 'success',
+      notificationId: result.id,
+      pushAttempted: result.pushAttempted,
+      pushDelivered: result.pushDelivered,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to send test notification: ${err.message}` });
+  }
+});
+
+// 6. Get authenticated user's notification inbox & unread count
+router.get('/notifications', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor) {
+      return res.status(401).json({ status: 'error', message: 'Authentication required' });
+    }
+    const db = await getDb();
+    if (!isPushFeatureEnabled(db)) {
+      return res.json({ status: 'success', enabled: false, items: [], unreadCount: 0, totalCount: 0 });
+    }
+
+    const { userId, loginId } = getActorRecipientKey(actor);
+    const limitParam = Math.min(Math.max(Number(req.query.limit) || 100, 1), 250);
+    const unreadOnly = req.query.unreadOnly === '1' || req.query.unreadOnly === 'true';
+    const categoryParam = typeof req.query.category === 'string' ? req.query.category.trim().toLowerCase() : '';
+
+    const whereParts: string[] = [
+      'nr.user_id = ?',
+      'nr.login_id = ?',
+      'nr.is_deleted = 0',
+    ];
+    const params: any[] = [userId, loginId];
+
+    if (unreadOnly) {
+      whereParts.push('nr.is_read = 0');
+    }
+    if (categoryParam && (VALID_NOTIFICATION_CATEGORIES as readonly string[]).includes(categoryParam)) {
+      whereParts.push('n.category = ?');
+      params.push(categoryParam);
+    }
+
+    const rows = queryAll(
+      db,
+      `SELECT
+        nr.id as recipientRowId,
+        n.id as id,
+        n.title,
+        n.body,
+        n.category,
+        n.priority,
+        n.action_view as actionView,
+        n.action_entity_id as actionEntityId,
+        n.audience_type as audienceType,
+        n.audience_label as audienceLabel,
+        n.sender_name as senderName,
+        nr.is_read as isRead,
+        nr.read_at as readAt,
+        n.created_at as createdAt
+      FROM notification_recipients nr
+      INNER JOIN notifications n ON n.id = nr.notification_id
+      WHERE ${whereParts.join(' AND ')}
+      ORDER BY n.created_at DESC
+      LIMIT ?`,
+      [...params, limitParam]
+    );
+
+    const unreadRow = queryOne(
+      db,
+      `SELECT COUNT(*) as cnt
+       FROM notification_recipients
+       WHERE user_id = ? AND login_id = ? AND is_deleted = 0 AND is_read = 0`,
+      [userId, loginId]
+    );
+    const totalRow = queryOne(
+      db,
+      `SELECT COUNT(*) as cnt
+       FROM notification_recipients
+       WHERE user_id = ? AND login_id = ? AND is_deleted = 0`,
+      [userId, loginId]
+    );
+
+    const items = rows.map(r => ({
+      id: String(r.id),
+      recipientRowId: String(r.recipientRowId),
+      title: String(r.title || ''),
+      body: String(r.body || ''),
+      category: String(r.category || 'general'),
+      priority: String(r.priority || 'normal'),
+      actionView: r.actionView ? String(r.actionView) : null,
+      actionEntityId: r.actionEntityId ? String(r.actionEntityId) : null,
+      audienceType: String(r.audienceType || 'all'),
+      audienceLabel: r.audienceLabel ? String(r.audienceLabel) : 'All Members',
+      senderName: String(r.senderName || 'Admin'),
+      isRead: Boolean(r.isRead),
+      readAt: r.readAt ? String(r.readAt) : null,
+      createdAt: String(r.createdAt),
+    }));
+
+    return res.json({
+      status: 'success',
+      enabled: true,
+      items,
+      unreadCount: Number(unreadRow?.cnt || 0),
+      totalCount: Number(totalRow?.cnt || 0),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to fetch notifications: ${err.message}` });
+  }
+});
+
+// 7. Lightweight unread count endpoint for polling & live badge sync
+router.get('/notifications/unread-count', async (_req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor) {
+      return res.status(401).json({ status: 'error', message: 'Authentication required' });
+    }
+    const db = await getDb();
+    if (!isPushFeatureEnabled(db)) {
+      return res.json({ status: 'success', enabled: false, unreadCount: 0, latestNotificationId: null });
+    }
+    const { userId, loginId } = getActorRecipientKey(actor);
+    const unreadRow = queryOne(
+      db,
+      `SELECT COUNT(*) as cnt
+       FROM notification_recipients
+       WHERE user_id = ? AND login_id = ? AND is_deleted = 0 AND is_read = 0`,
+      [userId, loginId]
+    );
+    const latestRow = queryOne(
+      db,
+      `SELECT n.id, n.title, n.created_at
+       FROM notification_recipients nr
+       INNER JOIN notifications n ON n.id = nr.notification_id
+       WHERE nr.user_id = ? AND nr.login_id = ? AND nr.is_deleted = 0
+       ORDER BY n.created_at DESC
+       LIMIT 1`,
+      [userId, loginId]
+    );
+    return res.json({
+      status: 'success',
+      enabled: true,
+      unreadCount: Number(unreadRow?.cnt || 0),
+      latestNotificationId: latestRow ? String(latestRow.id) : null,
+      latestTitle: latestRow ? String(latestRow.title) : null,
+      latestCreatedAt: latestRow ? String(latestRow.created_at) : null,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 8. Mark a single notification as read or unread (strictly owned by signed-in user/login)
+router.patch('/notifications/:id/read', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor) {
+      return res.status(401).json({ status: 'error', message: 'Authentication required' });
+    }
+    const notifId = String(req.params.id || '').trim();
+    const isRead = req.body?.isRead !== undefined ? Boolean(req.body.isRead) : true;
+    const db = await getDb();
+    const { userId, loginId } = getActorRecipientKey(actor);
+
+    const existing = queryOne(
+      db,
+      `SELECT id FROM notification_recipients
+       WHERE (notification_id = ? OR id = ?) AND user_id = ? AND login_id = ? AND is_deleted = 0`,
+      [notifId, notifId, userId, loginId]
+    );
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Notification not found' });
+    }
+
+    const now = new Date().toISOString();
+    db.run(
+      'UPDATE notification_recipients SET is_read = ?, read_at = ? WHERE id = ?',
+      [isRead ? 1 : 0, isRead ? now : null, String(existing.id)]
+    );
+    persistDb();
+
+    const unreadRow = queryOne(
+      db,
+      `SELECT COUNT(*) as cnt
+       FROM notification_recipients
+       WHERE user_id = ? AND login_id = ? AND is_deleted = 0 AND is_read = 0`,
+      [userId, loginId]
+    );
+
+    return res.json({
+      status: 'success',
+      isRead,
+      readAt: isRead ? now : null,
+      unreadCount: Number(unreadRow?.cnt || 0),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 9. Mark all notifications as read for signed-in user/login
+router.post('/notifications/mark-all-read', async (_req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor) {
+      return res.status(401).json({ status: 'error', message: 'Authentication required' });
+    }
+    const db = await getDb();
+    const { userId, loginId } = getActorRecipientKey(actor);
+    const now = new Date().toISOString();
+
+    db.run(
+      `UPDATE notification_recipients
+       SET is_read = 1, read_at = ?
+       WHERE user_id = ? AND login_id = ? AND is_deleted = 0 AND is_read = 0`,
+      [now, userId, loginId]
+    );
+    persistDb();
+
+    return res.json({ status: 'success', unreadCount: 0 });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 10. Dismiss / delete a notification from the user's own inbox
+router.delete('/notifications/:id', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor) {
+      return res.status(401).json({ status: 'error', message: 'Authentication required' });
+    }
+    const notifId = String(req.params.id || '').trim();
+    const db = await getDb();
+    const { userId, loginId } = getActorRecipientKey(actor);
+
+    const existing = queryOne(
+      db,
+      `SELECT id FROM notification_recipients
+       WHERE (notification_id = ? OR id = ?) AND user_id = ? AND login_id = ? AND is_deleted = 0`,
+      [notifId, notifId, userId, loginId]
+    );
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Notification not found' });
+    }
+
+    db.run('UPDATE notification_recipients SET is_deleted = 1 WHERE id = ?', [String(existing.id)]);
+    persistDb();
+
+    const unreadRow = queryOne(
+      db,
+      `SELECT COUNT(*) as cnt
+       FROM notification_recipients
+       WHERE user_id = ? AND login_id = ? AND is_deleted = 0 AND is_read = 0`,
+      [userId, loginId]
+    );
+
+    return res.json({ status: 'success', unreadCount: Number(unreadRow?.cnt || 0) });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 11. Admin: Broadcast push notification + in-app message history
+router.post('/notifications/send', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor || actor.adminRoles.length === 0) {
+      return res.status(403).json({ status: 'error', message: 'Admin privileges required to send notifications.' });
+    }
+
+    const db = await getDb();
+    if (!isPushFeatureEnabled(db)) {
+      return res.status(403).json({ status: 'error', message: 'Push notifications are currently disabled in Settings.' });
+    }
+
+    const title = String(req.body?.title || '').trim();
+    const body = String(req.body?.body || '').trim();
+    const rawCategory = String(req.body?.category || 'general').trim().toLowerCase();
+    const rawPriority = String(req.body?.priority || 'normal').trim().toLowerCase();
+    const rawAudienceType = String(req.body?.audienceType || 'all').trim().toLowerCase();
+    const section = typeof req.body?.section === 'string' ? req.body.section.trim() : '';
+    const userIds = Array.isArray(req.body?.userIds) ? req.body.userIds.map(String) : [];
+    const rawActionView = typeof req.body?.actionView === 'string' ? req.body.actionView.trim() : '';
+    const actionEntityId = typeof req.body?.actionEntityId === 'string' ? req.body.actionEntityId.trim().slice(0, 100) : null;
+
+    if (!title || title.length > 140) {
+      return res.status(400).json({ status: 'error', message: 'Title is required (max 140 characters).' });
+    }
+    if (!body || body.length > 2000) {
+      return res.status(400).json({ status: 'error', message: 'Message body is required (max 2,000 characters).' });
+    }
+
+    const category: NotificationCategory = (VALID_NOTIFICATION_CATEGORIES as readonly string[]).includes(rawCategory)
+      ? (rawCategory as NotificationCategory)
+      : 'general';
+    const priority: NotificationPriority = rawPriority === 'high' ? 'high' : 'normal';
+    const validAudiences: readonly NotificationAudienceType[] = ['all', 'parents', 'students', 'admins', 'section', 'users'];
+    const audienceType: NotificationAudienceType = (validAudiences as readonly string[]).includes(rawAudienceType)
+      ? (rawAudienceType as NotificationAudienceType)
+      : 'all';
+    const actionView = rawActionView && (VALID_ACTION_VIEWS as readonly string[]).includes(rawActionView)
+      ? rawActionView
+      : null;
+
+    if (audienceType === 'section' && !section) {
+      return res.status(400).json({ status: 'error', message: 'Please select a section to message.' });
+    }
+    if (audienceType === 'users' && userIds.length === 0) {
+      return res.status(400).json({ status: 'error', message: 'Please select at least one recipient account.' });
+    }
+
+    const { recipients, audienceLabel } = resolveAudienceRecipients(db, {
+      audienceType,
+      section,
+      userIds,
+    });
+
+    if (recipients.length === 0) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'No matching recipients were found for the selected audience.',
+      });
+    }
+
+    const result = await dispatchNotification(db, {
+      title,
+      body,
+      category,
+      priority,
+      actionView,
+      actionEntityId,
+      audienceType,
+      audienceLabel,
+      recipients,
+      senderUserId: actor.id,
+      senderName: actor.name || 'Admin',
+    });
+
+    addAuditLog(
+      db,
+      'NOTIFICATION_SENT',
+      actor.name || 'Admin',
+      actor.id,
+      `Sent notification "${title}" to ${audienceLabel} (${result.recipientCount} inbox, ${result.pushDelivered}/${result.pushAttempted} push delivered)`
+    );
+    persistDb();
+
+    return res.json({
+      status: 'success',
+      id: result.id,
+      audienceLabel,
+      recipientCount: result.recipientCount,
+      pushAttempted: result.pushAttempted,
+      pushDelivered: result.pushDelivered,
+      createdAt: result.createdAt,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: `Failed to send notification: ${err.message}` });
+  }
+});
+
+// 12. Admin: List sent notification history & delivery/read metrics
+router.get('/notifications/sent', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor || actor.adminRoles.length === 0) {
+      return res.status(403).json({ status: 'error', message: 'Admin privileges required.' });
+    }
+    const db = await getDb();
+    const limitParam = Math.min(Math.max(Number(req.query.limit) || 60, 1), 200);
+
+    const rows = queryAll(
+      db,
+      `SELECT
+        n.id,
+        n.title,
+        n.body,
+        n.category,
+        n.priority,
+        n.action_view as actionView,
+        n.audience_type as audienceType,
+        n.audience_label as audienceLabel,
+        n.sender_user_id as senderUserId,
+        n.sender_name as senderName,
+        n.push_attempted as pushAttempted,
+        n.push_delivered as pushDelivered,
+        n.created_at as createdAt,
+        COUNT(nr.id) as recipientCount,
+        SUM(CASE WHEN nr.is_read = 1 THEN 1 ELSE 0 END) as readCount
+      FROM notifications n
+      LEFT JOIN notification_recipients nr ON nr.notification_id = n.id
+      GROUP BY n.id
+      ORDER BY n.created_at DESC
+      LIMIT ?`,
+      [limitParam]
+    );
+
+    const items = rows.map(r => ({
+      id: String(r.id),
+      title: String(r.title || ''),
+      body: String(r.body || ''),
+      category: String(r.category || 'general'),
+      priority: String(r.priority || 'normal'),
+      actionView: r.actionView ? String(r.actionView) : null,
+      audienceType: String(r.audienceType || 'all'),
+      audienceLabel: String(r.audienceLabel || 'All Members'),
+      senderUserId: r.senderUserId ? String(r.senderUserId) : null,
+      senderName: String(r.senderName || 'Admin'),
+      recipientCount: Number(r.recipientCount || 0),
+      readCount: Number(r.readCount || 0),
+      pushAttempted: Number(r.pushAttempted || 0),
+      pushDelivered: Number(r.pushDelivered || 0),
+      createdAt: String(r.createdAt),
+    }));
+
+    return res.json({ status: 'success', items });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 13. Admin: Delete a sent notification campaign (Full Admin or original sender)
+router.delete('/notifications/sent/:id', async (req: Request, res: Response) => {
+  try {
+    const actor = res.locals.actor as AuthenticatedActor | null;
+    if (!actor || actor.adminRoles.length === 0) {
+      return res.status(403).json({ status: 'error', message: 'Admin privileges required.' });
+    }
+    const notifId = String(req.params.id || '').trim();
+    const db = await getDb();
+    const existing = queryOne(db, 'SELECT id, title, sender_user_id FROM notifications WHERE id = ?', [notifId]);
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Notification not found' });
+    }
+    const isFull = actorHasAnyRole(actor, ['full']);
+    if (!isFull && String(existing.sender_user_id || '') !== String(actor.id)) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Only a Full Admin or the original sender can delete this announcement.',
+      });
+    }
+
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run('DELETE FROM notification_recipients WHERE notification_id = ?', [notifId]);
+      db.run('DELETE FROM notifications WHERE id = ?', [notifId]);
+      addAuditLog(
+        db,
+        'NOTIFICATION_DELETED',
+        actor.name || 'Admin',
+        actor.id,
+        `Deleted notification "${existing.title}"`
+      );
+      db.run('COMMIT;');
+      persistDb();
+    } catch (innerErr) {
+      db.run('ROLLBACK;');
+      throw innerErr;
+    }
+
+    return res.json({ status: 'success' });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'error', message: err.message });
   }
 });
 

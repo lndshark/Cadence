@@ -607,6 +607,61 @@ function initSchema(db: Database) {
   db.run(`CREATE INDEX IF NOT EXISTS idx_doc_attachments_entity ON document_attachments(entity_type, entity_id);`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_doc_attachments_doc_id ON document_attachments(document_id);`);
 
+  // 16. Push Notifications & Per-Recipient Message History
+  db.run(`
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      login_id TEXT NOT NULL DEFAULT '',
+      login_type TEXT NOT NULL DEFAULT 'primary',
+      endpoint TEXT NOT NULL UNIQUE,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      user_agent TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id, login_id);`);
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS notifications (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'general',
+      priority TEXT NOT NULL DEFAULT 'normal',
+      action_view TEXT,
+      action_entity_id TEXT,
+      audience_type TEXT NOT NULL DEFAULT 'all',
+      audience_label TEXT,
+      sender_user_id TEXT,
+      sender_name TEXT NOT NULL,
+      push_attempted INTEGER NOT NULL DEFAULT 0,
+      push_delivered INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_notifications_created_at ON notifications(created_at DESC);`);
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS notification_recipients (
+      id TEXT PRIMARY KEY,
+      notification_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      login_id TEXT NOT NULL DEFAULT '',
+      login_type TEXT NOT NULL DEFAULT 'primary',
+      is_read INTEGER NOT NULL DEFAULT 0,
+      read_at TEXT,
+      is_deleted INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      UNIQUE(notification_id, user_id, login_id),
+      FOREIGN KEY (notification_id) REFERENCES notifications(id) ON DELETE CASCADE
+    );
+  `);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_notif_rec_inbox ON notification_recipients(user_id, login_id, is_deleted, is_read, created_at DESC);`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_notif_rec_notif_id ON notification_recipients(notification_id);`);
+
   // Seed default admin if no users exist
   const adminCheck = db.exec("SELECT COUNT(*) as count FROM users WHERE is_admin = 1 AND id != 'system_master_account'");
   const adminCount = adminCheck.length > 0 && adminCheck[0].values.length > 0 ? (adminCheck[0].values[0][0] as number) : 0;
@@ -698,6 +753,7 @@ function initSchema(db: Database) {
     calendarEnabled: '1',
     volunteerSignupsEnabled: '1',
     fundraisingEnabled: '1',
+    pushNotificationsEnabled: '1',
     calendarName: '',
     assetManagementEnabled: '1',
     musicLibraryEnabled: '1',

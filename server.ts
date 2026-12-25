@@ -28,6 +28,18 @@ app.get('/default-logo.svg', (_req, res) => {
   return res.redirect('/api/default-logo.svg');
 });
 
+// Explicit Service Worker route for Web Push Notifications
+app.get('/sw.js', (_req, res) => {
+  const p1 = path.resolve(__dirname, 'dist/sw.js');
+  const p2 = path.resolve(__dirname, 'public/sw.js');
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Service-Worker-Allowed', '/');
+  if (fs.existsSync(p1)) return res.sendFile(p1);
+  if (fs.existsSync(p2)) return res.sendFile(p2);
+  return res.status(404).send('// Service worker not found');
+});
+
 // Serve static frontend files from 'dist' in production
 const distPath = path.resolve(__dirname, 'dist');
 app.use(express.static(distPath));

@@ -24,6 +24,7 @@ import {
   UserCheck,
   TrendingUp,
   FolderOpen,
+  Bell,
 } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -48,12 +49,14 @@ interface NavigationProps {
   canToggleParentView?: boolean;
   isParentView?: boolean;
   onToggleParentView?: (nextParentView: boolean) => void;
+  unreadNotificationsCount?: number;
 }
 
 interface NavItemDef {
   id: string;
   label: string;
   icon: React.ReactNode;
+  badgeCount?: number;
 }
 
 function getMobileViewTitle(view: string, siteSettings: SiteSettings): string {
@@ -72,6 +75,8 @@ function getMobileViewTitle(view: string, siteSettings: SiteSettings): string {
       return 'Fundraising';
     case 'documents':
       return 'Documents';
+    case 'notifications':
+      return 'Messages';
     case 'musicLibrary':
       return 'Music Library';
     case 'ledger':
@@ -102,6 +107,7 @@ export const Navigation: React.FC<NavigationProps> = ({
   canToggleParentView = false,
   isParentView = false,
   onToggleParentView,
+  unreadNotificationsCount = 0,
 }) => {
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [isDesktopCollapsed, setIsDesktopCollapsed] = useState<boolean>(() => {
@@ -183,6 +189,14 @@ export const Navigation: React.FC<NavigationProps> = ({
     label: 'My Account',
     icon: <UserIcon className="w-4 h-4 shrink-0" />,
   });
+  if (siteSettings.pushNotificationsEnabled !== false) {
+    primaryItems.push({
+      id: 'notifications',
+      label: 'Messages',
+      icon: <Bell className="w-4 h-4 shrink-0 text-blue-400" />,
+      badgeCount: unreadNotificationsCount,
+    });
+  }
   if (siteSettings.calendarEnabled !== false) {
     primaryItems.push({
       id: 'calendar',
@@ -272,7 +286,7 @@ export const Navigation: React.FC<NavigationProps> = ({
         title={isDesktopCollapsed ? item.label : undefined}
         aria-label={item.label}
         aria-current={isActive ? 'page' : undefined}
-        className={`w-full flex items-center min-h-[44px] md:min-h-[40px] rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+        className={`relative w-full flex items-center min-h-[44px] md:min-h-[40px] rounded-xl text-sm font-medium transition-colors cursor-pointer ${
           isDesktopCollapsed
             ? 'gap-3 px-3.5 py-2.5 md:justify-center md:px-0'
             : 'gap-3 px-3.5 py-2.5'
@@ -282,10 +296,26 @@ export const Navigation: React.FC<NavigationProps> = ({
             : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
         }`}
       >
-        {item.icon}
-        <span className={`truncate whitespace-nowrap ${isDesktopCollapsed ? 'md:hidden' : ''}`}>
+        <span className="relative inline-flex items-center justify-center shrink-0">
+          {item.icon}
+          {isDesktopCollapsed && item.badgeCount && item.badgeCount > 0 ? (
+            <span className="hidden md:block absolute -top-1 -right-1 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-slate-900" />
+          ) : null}
+        </span>
+        <span className={`truncate whitespace-nowrap flex-1 text-left ${isDesktopCollapsed ? 'md:hidden' : ''}`}>
           {item.label}
         </span>
+        {item.badgeCount && item.badgeCount > 0 ? (
+          <span
+            className={`px-1.5 py-0.5 min-w-[20px] text-center rounded-full text-[10px] font-bold tabular-nums leading-tight shrink-0 ${
+              isActive
+                ? 'bg-white text-blue-700'
+                : 'bg-rose-500 text-white'
+            } ${isDesktopCollapsed ? 'md:hidden' : ''}`}
+          >
+            {item.badgeCount > 99 ? '99+' : item.badgeCount}
+          </span>
+        ) : null}
       </button>
     );
   };
@@ -319,11 +349,32 @@ export const Navigation: React.FC<NavigationProps> = ({
           </span>
         </div>
 
-        {mobilePageTitle && (
-          <span className="text-xs font-medium text-slate-400 truncate max-w-[140px] pr-2 shrink-0">
-            {mobilePageTitle}
-          </span>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {mobilePageTitle && (
+            <span className="text-xs font-medium text-slate-400 truncate max-w-[120px] pr-1 shrink-0">
+              {mobilePageTitle}
+            </span>
+          )}
+          {siteSettings.pushNotificationsEnabled !== false && (
+            <button
+              type="button"
+              onClick={() => handleSelectView('notifications')}
+              aria-label={`Messages${unreadNotificationsCount > 0 ? ` (${unreadNotificationsCount} unread)` : ''}`}
+              className={`relative min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                currentView === 'notifications'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <Bell className="w-4 h-4" />
+              {unreadNotificationsCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums leading-none">
+                  {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
       </header>
 
       {/* Mobile Drawer Backdrop */}

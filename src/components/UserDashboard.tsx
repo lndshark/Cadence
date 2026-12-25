@@ -42,8 +42,9 @@ import {
   apiCheckinAsset,
   apiChangePassword,
 } from '../services/api';
-import { User, Student, Transaction, SiteSettings, Asset, CalendarEvent } from '../types/ledger';
+import { User, Student, Transaction, SiteSettings, Asset, CalendarEvent, UserNotification } from '../types/ledger';
 import { UpcomingEventsCard } from './UpcomingEventsCard';
+import { NotificationsCard } from './NotificationsCard';
 import {
   formatCurrency,
   formatDate,
@@ -95,6 +96,16 @@ interface UserDashboardProps {
   onOpenCalendarEvent?: (eventId: string) => void;
   onOpenMyVolunteerSignups?: () => void;
   totalFullAdmins?: number;
+  notifications?: UserNotification[];
+  unreadNotificationsCount?: number;
+  isPushSupported?: boolean;
+  isPushSubscribed?: boolean;
+  isTogglingPush?: boolean;
+  onEnablePush?: () => Promise<void>;
+  onMarkNotificationRead?: (id: string, isRead: boolean) => Promise<void>;
+  onMarkAllNotificationsRead?: () => Promise<void>;
+  onOpenNotifications?: () => void;
+  onNavigateView?: (view: string) => void;
 }
 
 export const UserDashboard: React.FC<UserDashboardProps> = ({
@@ -120,6 +131,16 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   onOpenCalendarEvent,
   onOpenMyVolunteerSignups,
   totalFullAdmins,
+  notifications = [],
+  unreadNotificationsCount = 0,
+  isPushSupported = false,
+  isPushSubscribed = false,
+  isTogglingPush = false,
+  onEnablePush,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  onOpenNotifications,
+  onNavigateView,
 }) => {
   const isAdmin = canManageFinances(activeUser);
   const isAssetAdmin = canManageAssets(activeUser);
@@ -823,6 +844,26 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           </div>
         </div>
       )}
+
+      {/* Messages & Notifications History + Unread Count on User Dashboard */}
+      {isOwnProfile &&
+        siteSettings.pushNotificationsEnabled !== false &&
+        onMarkNotificationRead &&
+        onMarkAllNotificationsRead &&
+        onOpenNotifications && (
+          <NotificationsCard
+            notifications={notifications}
+            unreadCount={unreadNotificationsCount}
+            isPushSupported={isPushSupported}
+            isPushSubscribed={isPushSubscribed}
+            isSubscribingPush={isTogglingPush}
+            onEnablePush={onEnablePush}
+            onMarkRead={onMarkNotificationRead}
+            onMarkAllRead={onMarkAllNotificationsRead}
+            onOpenAllNotifications={onOpenNotifications}
+            onNavigateActionView={onNavigateView}
+          />
+        )}
 
       {/* Upcoming Events (Next 7 Days, max 3) with Volunteer status & My Signups link */}
       {isOwnProfile &&

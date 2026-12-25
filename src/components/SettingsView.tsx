@@ -31,6 +31,7 @@ import {
   Copy,
   UserCheck,
   TrendingUp,
+  Bell,
 } from 'lucide-react';
 import { SiteSettings, User } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -1231,6 +1232,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </label>
                   <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
                     Toggle this feature on or off for your organization. Turning it off hides Fundraising from the sidebar without deleting saved campaigns or progress updates.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Push Notifications & Message History Configuration */}
+            <div className="bg-slate-50/80 rounded-2xl p-5 border border-slate-200 space-y-4">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-blue-100 text-blue-700 rounded-xl shrink-0">
+                  <Bell className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-bold text-slate-800">
+                    Push Notifications & Message History
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Send browser push notifications and keep a searchable message history with live unread counts on every user dashboard.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-white">
+                <input
+                  type="checkbox"
+                  id="pushNotificationsEnabled"
+                  checked={formData.pushNotificationsEnabled !== false}
+                  onChange={e =>
+                    setFormData({ ...formData, pushNotificationsEnabled: e.target.checked })
+                  }
+                  className="w-4 h-4 mt-0.5 text-blue-600 rounded border-slate-300 cursor-pointer"
+                />
+                <div>
+                  <label
+                    htmlFor="pushNotificationsEnabled"
+                    className="text-xs font-semibold text-slate-800 cursor-pointer block"
+                  >
+                    Enable Push Notifications & Message Inbox
+                  </label>
+                  <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                    Allows admins to broadcast announcements and lets parents and students opt in to browser push alerts while viewing message history and unread counts on their dashboards.
                   </p>
                 </div>
               </div>

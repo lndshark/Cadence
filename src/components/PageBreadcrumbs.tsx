@@ -58,6 +58,8 @@ export function getViewLabel(
       return 'Fundraising';
     case 'documents':
       return 'Documents';
+    case 'notifications':
+      return 'Messages & Notifications';
     case 'user': {
       const targetId = entry.userId || activeUser.id;
       if (targetId === activeUser.id) {

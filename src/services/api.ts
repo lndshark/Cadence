@@ -1,4 +1,4 @@
-import { User, AdminRole, AccountLogin, AccountLoginType, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, VolunteerSlotInput, Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus, Fundraiser, FundraiserStatus, DocumentItem, DocumentEntityType } from '../types/ledger';
+import { User, AdminRole, AccountLogin, AccountLoginType, Transaction, SiteSettings, AuditLog, SystemStats, CalendarEvent, VolunteerSlotInput, Asset, AssetHistoryEntry, AssetPossessionRecord, AssetStatus, Fundraiser, FundraiserStatus, DocumentItem, DocumentEntityType, UserNotification, SentNotificationSummary, PushStatusInfo, NotificationCategory, NotificationPriority, NotificationAudienceType } from '../types/ledger';
 
 const API_BASE = '/api';
 const AUTH_TOKEN_STORAGE_KEY = 'ledger_auth_token_v1';
@@ -1714,6 +1714,232 @@ export async function apiFetchDocumentBlob(id: string, download = false): Promis
     throw new Error(message);
   }
   return res.blob();
+}
+
+// ==========================================
+// PUSH NOTIFICATIONS & MESSAGE HISTORY
+// ==========================================
+
+export async function apiGetVapidPublicKey(): Promise<{ publicKey: string }> {
+  const res = await authFetch(`${API_BASE}/push/vapid-public-key`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success' || !data.publicKey) {
+    throw new Error(data.message || 'Failed to load push configuration');
+  }
+  return { publicKey: String(data.publicKey) };
+}
+
+export async function apiGetPushStatus(): Promise<PushStatusInfo> {
+  const res = await authFetch(`${API_BASE}/push/status`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to load push status');
+  }
+  return {
+    enabled: Boolean(data.enabled),
+    subscribedDeviceCount: Number(data.subscribedDeviceCount || 0),
+    totalOrgSubscribedDevices:
+      data.totalOrgSubscribedDevices !== undefined ? Number(data.totalOrgSubscribedDevices) : undefined,
+  };
+}
+
+export async function apiSubscribePush(
+  subscription: PushSubscriptionJSON
+): Promise<{ subscribedDeviceCount: number }> {
+  const res = await authFetch(`${API_BASE}/push/subscribe`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ subscription }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to save push subscription');
+  }
+  return { subscribedDeviceCount: Number(data.subscribedDeviceCount || 0) };
+}
+
+export async function apiUnsubscribePush(options: {
+  endpoint?: string;
+  all?: boolean;
+}): Promise<{ subscribedDeviceCount: number }> {
+  const res = await authFetch(`${API_BASE}/push/subscribe`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to unsubscribe push notifications');
+  }
+  return { subscribedDeviceCount: Number(data.subscribedDeviceCount || 0) };
+}
+
+export async function apiSendTestPush(): Promise<{
+  notificationId: string;
+  pushAttempted: number;
+  pushDelivered: number;
+}> {
+  const res = await authFetch(`${API_BASE}/push/test`, {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to send test notification');
+  }
+  return {
+    notificationId: String(data.notificationId),
+    pushAttempted: Number(data.pushAttempted || 0),
+    pushDelivered: Number(data.pushDelivered || 0),
+  };
+}
+
+export async function apiGetNotifications(options?: {
+  limit?: number;
+  unreadOnly?: boolean;
+  category?: string;
+}): Promise<{
+  enabled: boolean;
+  items: UserNotification[];
+  unreadCount: number;
+  totalCount: number;
+}> {
+  const params = new URLSearchParams();
+  if (options?.limit) params.set('limit', String(options.limit));
+  if (options?.unreadOnly) params.set('unreadOnly', '1');
+  if (options?.category && options.category !== 'all') params.set('category', options.category);
+  const qs = params.toString();
+  const res = await authFetchWithRetry(`${API_BASE}/notifications${qs ? `?${qs}` : ''}`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to load notifications');
+  }
+  return {
+    enabled: Boolean(data.enabled),
+    items: data.items || [],
+    unreadCount: Number(data.unreadCount || 0),
+    totalCount: Number(data.totalCount || 0),
+  };
+}
+
+export async function apiGetUnreadNotificationCount(): Promise<{
+  enabled: boolean;
+  unreadCount: number;
+  latestNotificationId: string | null;
+  latestTitle: string | null;
+  latestCreatedAt: string | null;
+}> {
+  const res = await authFetch(`${API_BASE}/notifications/unread-count`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to fetch unread count');
+  }
+  return {
+    enabled: Boolean(data.enabled),
+    unreadCount: Number(data.unreadCount || 0),
+    latestNotificationId: data.latestNotificationId || null,
+    latestTitle: data.latestTitle || null,
+    latestCreatedAt: data.latestCreatedAt || null,
+  };
+}
+
+export async function apiMarkNotificationRead(
+  id: string,
+  isRead = true
+): Promise<{ isRead: boolean; readAt: string | null; unreadCount: number }> {
+  const res = await authFetch(`${API_BASE}/notifications/${encodeURIComponent(id)}/read`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isRead }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to update notification');
+  }
+  return {
+    isRead: Boolean(data.isRead),
+    readAt: data.readAt || null,
+    unreadCount: Number(data.unreadCount || 0),
+  };
+}
+
+export async function apiMarkAllNotificationsRead(): Promise<{ unreadCount: number }> {
+  const res = await authFetch(`${API_BASE}/notifications/mark-all-read`, {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to mark notifications as read');
+  }
+  return { unreadCount: Number(data.unreadCount || 0) };
+}
+
+export async function apiDeleteNotification(id: string): Promise<{ unreadCount: number }> {
+  const res = await authFetch(`${API_BASE}/notifications/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to delete notification');
+  }
+  return { unreadCount: Number(data.unreadCount || 0) };
+}
+
+export interface SendNotificationPayload {
+  title: string;
+  body: string;
+  category?: NotificationCategory;
+  priority?: NotificationPriority;
+  audienceType: NotificationAudienceType;
+  section?: string;
+  userIds?: string[];
+  actionView?: string | null;
+  actionEntityId?: string | null;
+}
+
+export async function apiSendNotification(payload: SendNotificationPayload): Promise<{
+  id: string;
+  audienceLabel: string;
+  recipientCount: number;
+  pushAttempted: number;
+  pushDelivered: number;
+  createdAt: string;
+}> {
+  const res = await authFetch(`${API_BASE}/notifications/send`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to send notification');
+  }
+  return {
+    id: String(data.id),
+    audienceLabel: String(data.audienceLabel || ''),
+    recipientCount: Number(data.recipientCount || 0),
+    pushAttempted: Number(data.pushAttempted || 0),
+    pushDelivered: Number(data.pushDelivered || 0),
+    createdAt: String(data.createdAt),
+  };
+}
+
+export async function apiGetSentNotifications(limit = 60): Promise<SentNotificationSummary[]> {
+  const res = await authFetchWithRetry(`${API_BASE}/notifications/sent?limit=${limit}`);
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to load sent notifications');
+  }
+  return data.items || [];
+}
+
+export async function apiDeleteSentNotification(id: string): Promise<void> {
+  const res = await authFetch(`${API_BASE}/notifications/sent/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.status !== 'success') {
+    throw new Error(data.message || 'Failed to delete announcement');
+  }
 }
 
 

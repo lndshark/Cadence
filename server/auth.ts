@@ -468,6 +468,27 @@ export function resolveRoutePolicy(method: string, routePath: string): RoutePoli
     };
   }
 
+  // 3f. Push Notifications & Per-User Message History
+  if (
+    (m === 'GET' && (p === '/push/vapid-public-key' || p === '/push/status' || p === '/notifications' || p === '/notifications/unread-count')) ||
+    (m === 'POST' && (p === '/push/subscribe' || p === '/push/test' || p === '/notifications/mark-all-read')) ||
+    (m === 'DELETE' && (p === '/push/subscribe' || /^\/notifications\/[^/]+$/.test(p))) ||
+    (m === 'PATCH' && /^\/notifications\/[^/]+\/read$/.test(p))
+  ) {
+    return { mode: 'auth' };
+  }
+  if (
+    (m === 'POST' && p === '/notifications/send') ||
+    (m === 'GET' && p === '/notifications/sent') ||
+    (m === 'DELETE' && /^\/notifications\/sent\/[^/]+$/.test(p))
+  ) {
+    return {
+      mode: 'roles',
+      roles: ['full', 'financial', 'asset', 'event', 'volunteer', 'fundraising', 'document'],
+      label: 'Admin',
+    };
+  }
+
   // 4. Asset Management mutation & custody history routes (Asset Admin or Full Admin)
   if (
     (m === 'POST' && (p === '/assets' || /^\/assets\/[^/]+\/(checkout|checkin)$/.test(p))) ||

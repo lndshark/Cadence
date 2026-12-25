@@ -125,6 +125,7 @@ export interface SiteSettings {
   calendarEnabled?: boolean;
   volunteerSignupsEnabled?: boolean;
   fundraisingEnabled?: boolean;
+  pushNotificationsEnabled?: boolean;
   calendarName?: string;
   assetManagementEnabled?: boolean;
   musicLibraryEnabled?: boolean;
@@ -343,3 +344,65 @@ export interface DocumentItem {
   fileUrl: string;
   links?: DocumentAttachmentLink[];
 }
+
+export type NotificationCategory =
+  | 'general'
+  | 'event'
+  | 'volunteer'
+  | 'fundraising'
+  | 'financial'
+  | 'asset'
+  | 'document'
+  | 'urgent';
+
+export type NotificationPriority = 'normal' | 'high';
+
+export type NotificationAudienceType =
+  | 'all'
+  | 'parents'
+  | 'students'
+  | 'admins'
+  | 'section'
+  | 'users';
+
+export interface UserNotification {
+  id: string;
+  recipientRowId: string;
+  title: string;
+  body: string;
+  category: NotificationCategory | string;
+  priority: NotificationPriority | string;
+  actionView?: string | null;
+  actionEntityId?: string | null;
+  audienceType: NotificationAudienceType | string;
+  audienceLabel: string;
+  senderName: string;
+  isRead: boolean;
+  readAt?: string | null;
+  createdAt: string;
+}
+
+export interface SentNotificationSummary {
+  id: string;
+  title: string;
+  body: string;
+  category: NotificationCategory | string;
+  priority: NotificationPriority | string;
+  actionView?: string | null;
+  audienceType: NotificationAudienceType | string;
+  audienceLabel: string;
+  senderUserId?: string | null;
+  senderName: string;
+  recipientCount: number;
+  readCount: number;
+  pushAttempted: number;
+  pushDelivered: number;
+  createdAt: string;
+}
+
+export interface PushStatusInfo {
+  enabled: boolean;
+  subscribedDeviceCount: number;
+  totalOrgSubscribedDevices?: number;
+}
+

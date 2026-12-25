@@ -12,12 +12,13 @@ import {
   Mail,
   BookOpen,
 } from 'lucide-react';
-import { User, Transaction, SiteSettings, CalendarEvent } from '../types/ledger';
+import { User, Transaction, SiteSettings, CalendarEvent, UserNotification } from '../types/ledger';
 import { formatCurrency, formatDateTime } from '../utils/formatters';
 import { DashboardWidget } from './DashboardWidget';
 import { TransactionGlobalSearch } from './TransactionGlobalSearch';
 import { GenericPaymentQrCard } from './GenericPaymentQrCard';
 import { UpcomingEventsCard } from './UpcomingEventsCard';
+import { NotificationsCard } from './NotificationsCard';
 
 export { DashboardWidget, TransactionGlobalSearch };
 
@@ -37,6 +38,15 @@ interface AdminDashboardProps {
   calendarEvents?: CalendarEvent[];
   onOpenCalendarEvent?: (eventId: string) => void;
   onOpenVolunteerNeeds?: () => void;
+  notifications?: UserNotification[];
+  unreadNotificationsCount?: number;
+  isPushSupported?: boolean;
+  isPushSubscribed?: boolean;
+  isTogglingPush?: boolean;
+  onEnablePush?: () => Promise<void>;
+  onMarkNotificationRead?: (id: string, isRead: boolean) => Promise<void>;
+  onMarkAllNotificationsRead?: () => Promise<void>;
+  onOpenNotifications?: (tab?: 'inbox' | 'compose' | 'sent') => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -55,6 +65,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   calendarEvents = [],
   onOpenCalendarEvent,
   onOpenVolunteerNeeds,
+  notifications = [],
+  unreadNotificationsCount = 0,
+  isPushSupported = false,
+  isPushSubscribed = false,
+  isTogglingPush = false,
+  onEnablePush,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  onOpenNotifications,
 }) => {
   const masterUser = users.find(u => u.id === 'system_master_account');
   const masterTxs = useMemo(() => {
@@ -244,6 +263,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <span>Batch Credit / Debit</span>
         </button>
       </div>
+
+      {/* Messages & Notifications (with quick compose for admins) */}
+      {siteSettings.pushNotificationsEnabled !== false &&
+        onMarkNotificationRead &&
+        onMarkAllNotificationsRead &&
+        onOpenNotifications && (
+          <NotificationsCard
+            notifications={notifications}
+            unreadCount={unreadNotificationsCount}
+            isPushSupported={isPushSupported}
+            isPushSubscribed={isPushSubscribed}
+            isSubscribingPush={isTogglingPush}
+            onEnablePush={onEnablePush}
+            onMarkRead={onMarkNotificationRead}
+            onMarkAllRead={onMarkAllNotificationsRead}
+            onOpenAllNotifications={() => onOpenNotifications('inbox')}
+            onNavigateActionView={onNavigateToView}
+            canCompose
+            onOpenCompose={() => onOpenNotifications('compose')}
+            maxItems={3}
+          />
+        )}
 
       {/* Upcoming Events (Next 7 Days, max 3) — flags events missing required volunteers */}
       {siteSettings.calendarEnabled !== false && onOpenCalendarEvent && (

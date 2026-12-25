@@ -16,6 +16,13 @@ function apiDevPlugin(): Plugin {
         const svgPath = path.resolve(__dirname, 'public/default-logo.svg');
         res.sendFile(svgPath);
       });
+      app.get('/sw.js', (_req, res) => {
+        const swPath = path.resolve(__dirname, 'public/sw.js');
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Service-Worker-Allowed', '/');
+        res.sendFile(swPath);
+      });
       app.use('/api', apiRouter);
       server.middlewares.use(app);
     },
