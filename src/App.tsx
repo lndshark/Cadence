@@ -1546,15 +1546,6 @@ export default function App() {
                   ? handleOpenVolunteerNeeds
                   : undefined
               }
-              notifications={notifications}
-              unreadNotificationsCount={unreadNotificationsCount}
-              isPushSupported={browserPushSupported}
-              isPushSubscribed={isPushSubscribed}
-              isTogglingPush={isTogglingPush}
-              onEnablePush={handleEnablePush}
-              onMarkNotificationRead={handleMarkNotificationRead}
-              onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
-              onOpenNotifications={handleOpenNotifications}
             />
           )}
 
@@ -1704,6 +1695,7 @@ export default function App() {
               unreadNotificationsCount={unreadNotificationsCount}
               isPushSupported={browserPushSupported}
               isPushSubscribed={isPushSubscribed}
+              pushPermission={pushPermission}
               isTogglingPush={isTogglingPush}
               onEnablePush={handleEnablePush}
               onMarkNotificationRead={handleMarkNotificationRead}

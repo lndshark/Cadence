@@ -19,6 +19,7 @@ import {
   Package,
   Megaphone,
   Loader2,
+  X,
 } from 'lucide-react';
 import { UserNotification } from '../types/ledger';
 import { formatDateTime } from '../utils/formatters';
@@ -123,6 +124,7 @@ interface NotificationsCardProps {
   canCompose?: boolean;
   onOpenCompose?: () => void;
   maxItems?: number;
+  onClose?: () => void;
 }
 
 export const NotificationsCard: React.FC<NotificationsCardProps> = ({
@@ -139,6 +141,7 @@ export const NotificationsCard: React.FC<NotificationsCardProps> = ({
   canCompose = false,
   onOpenCompose,
   maxItems = 5,
+  onClose,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [markingAll, setMarkingAll] = useState(false);
@@ -252,6 +255,18 @@ export const NotificationsCard: React.FC<NotificationsCardProps> = ({
             <span>Message History</span>
             <ChevronRight className="w-3.5 h-3.5" />
           </button>
+
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+              title="Hide notifications"
+              aria-label="Hide notifications"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
 

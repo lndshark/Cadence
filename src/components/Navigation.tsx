@@ -25,6 +25,7 @@ import {
   TrendingUp,
   FolderOpen,
   Bell,
+  BellRing,
 } from 'lucide-react';
 import { User, SiteSettings } from '../types/ledger';
 import { DEFAULT_LOGO_URL, handleLogoImageError } from '../constants/logo';
@@ -193,7 +194,20 @@ export const Navigation: React.FC<NavigationProps> = ({
     primaryItems.push({
       id: 'notifications',
       label: 'Messages',
-      icon: <Bell className="w-4 h-4 shrink-0 text-blue-400" />,
+      icon:
+        unreadNotificationsCount > 0 ? (
+          <BellRing
+            className={`w-4 h-4 shrink-0 ${
+              currentView === 'notifications' ? 'text-white' : 'text-rose-400'
+            }`}
+          />
+        ) : (
+          <Bell
+            className={`w-4 h-4 shrink-0 ${
+              currentView === 'notifications' ? 'text-white' : 'text-blue-400'
+            }`}
+          />
+        ),
       badgeCount: unreadNotificationsCount,
     });
   }
@@ -278,42 +292,48 @@ export const Navigation: React.FC<NavigationProps> = ({
 
   const renderNavButton = (item: NavItemDef) => {
     const isActive = currentView === item.id;
+    const hasUnread = Boolean(item.badgeCount && item.badgeCount > 0);
+    const unreadLabel = hasUnread ? `${item.label} (${item.badgeCount} unread)` : item.label;
     return (
       <button
         key={item.id}
         type="button"
         onClick={() => handleSelectView(item.id)}
-        title={isDesktopCollapsed ? item.label : undefined}
-        aria-label={item.label}
+        title={isDesktopCollapsed ? unreadLabel : hasUnread ? unreadLabel : undefined}
+        aria-label={unreadLabel}
         aria-current={isActive ? 'page' : undefined}
-        className={`relative w-full flex items-center min-h-[44px] md:min-h-[40px] rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+        className={`relative w-full flex items-center min-h-[44px] md:min-h-[40px] rounded-xl text-sm transition-colors cursor-pointer ${
           isDesktopCollapsed
             ? 'gap-3 px-3.5 py-2.5 md:justify-center md:px-0'
             : 'gap-3 px-3.5 py-2.5'
         } ${
           isActive
-            ? 'bg-blue-600 text-white shadow-md'
-            : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+            ? 'bg-blue-600 text-white font-semibold shadow-md'
+            : hasUnread
+            ? 'bg-slate-800/75 text-white font-semibold hover:bg-slate-800'
+            : 'font-medium hover:bg-slate-800 text-slate-400 hover:text-slate-200'
         }`}
       >
         <span className="relative inline-flex items-center justify-center shrink-0">
           {item.icon}
-          {isDesktopCollapsed && item.badgeCount && item.badgeCount > 0 ? (
-            <span className="hidden md:block absolute -top-1 -right-1 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-slate-900" />
+          {isDesktopCollapsed && hasUnread ? (
+            <span className="hidden md:flex absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 items-center justify-center rounded-full bg-rose-500 text-white text-[9px] font-bold tabular-nums leading-none ring-2 ring-slate-900">
+              {item.badgeCount! > 99 ? '99+' : item.badgeCount}
+            </span>
           ) : null}
         </span>
         <span className={`truncate whitespace-nowrap flex-1 text-left ${isDesktopCollapsed ? 'md:hidden' : ''}`}>
           {item.label}
         </span>
-        {item.badgeCount && item.badgeCount > 0 ? (
+        {hasUnread ? (
           <span
             className={`px-1.5 py-0.5 min-w-[20px] text-center rounded-full text-[10px] font-bold tabular-nums leading-tight shrink-0 ${
               isActive
                 ? 'bg-white text-blue-700'
-                : 'bg-rose-500 text-white'
+                : 'bg-rose-500 text-white shadow-xs'
             } ${isDesktopCollapsed ? 'md:hidden' : ''}`}
           >
-            {item.badgeCount > 99 ? '99+' : item.badgeCount}
+            {item.badgeCount! > 99 ? '99+' : item.badgeCount}
           </span>
         ) : null}
       </button>

@@ -35,6 +35,9 @@ import {
   Tag,
   KeyRound,
   Lock,
+  Bell,
+  BellRing,
+  Loader2,
 } from 'lucide-react';
 import {
   apiToggleUserReview,
@@ -45,6 +48,7 @@ import {
 import { User, Student, Transaction, SiteSettings, Asset, CalendarEvent, UserNotification } from '../types/ledger';
 import { UpcomingEventsCard } from './UpcomingEventsCard';
 import { NotificationsCard } from './NotificationsCard';
+import { BrowserPushPermission } from '../utils/pushClient';
 import {
   formatCurrency,
   formatDate,
@@ -100,6 +104,7 @@ interface UserDashboardProps {
   unreadNotificationsCount?: number;
   isPushSupported?: boolean;
   isPushSubscribed?: boolean;
+  pushPermission?: BrowserPushPermission;
   isTogglingPush?: boolean;
   onEnablePush?: () => Promise<void>;
   onMarkNotificationRead?: (id: string, isRead: boolean) => Promise<void>;
@@ -135,6 +140,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   unreadNotificationsCount = 0,
   isPushSupported = false,
   isPushSubscribed = false,
+  pushPermission = 'default',
   isTogglingPush = false,
   onEnablePush,
   onMarkNotificationRead,
@@ -188,6 +194,29 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
   // Family Logins Modal state (parents & admins)
   const [isLoginsModalOpen, setIsLoginsModalOpen] = useState(false);
+
+  // Notifications widget visibility (hidden by default; revealed via Notifications badge)
+  const [showNotificationsWidget, setShowNotificationsWidget] = useState(false);
+
+  const canShowNotifications =
+    isOwnProfile &&
+    siteSettings.pushNotificationsEnabled !== false &&
+    Boolean(onMarkNotificationRead && onMarkAllNotificationsRead && onOpenNotifications);
+
+  const handleNotificationsBadgeClick = () => {
+    const nextOpen = !showNotificationsWidget;
+    setShowNotificationsWidget(nextOpen);
+    if (
+      nextOpen &&
+      isPushSupported &&
+      !isPushSubscribed &&
+      !isTogglingPush &&
+      onEnablePush &&
+      pushPermission !== 'denied'
+    ) {
+      void onEnablePush();
+    }
+  };
 
   // Student Change Password Modal state
   const [isStudentPasswordModalOpen, setIsStudentPasswordModalOpen] = useState(false);
@@ -666,6 +695,54 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {canShowNotifications && (
+              <button
+                type="button"
+                onClick={handleNotificationsBadgeClick}
+                aria-expanded={showNotificationsWidget}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl transition-all border cursor-pointer ${
+                  showNotificationsWidget
+                    ? 'bg-blue-50 text-blue-700 border-blue-300 shadow-2xs'
+                    : unreadNotificationsCount > 0
+                    ? 'bg-rose-50/70 hover:bg-rose-100/70 text-rose-900 border-rose-200 shadow-2xs'
+                    : 'bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border-slate-200'
+                }`}
+                title={
+                  isPushSupported && !isPushSubscribed && pushPermission !== 'denied'
+                    ? 'Click to view messages and enable push notifications'
+                    : showNotificationsWidget
+                    ? 'Hide messages & notifications'
+                    : 'View messages & notifications'
+                }
+              >
+                {isTogglingPush ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                ) : unreadNotificationsCount > 0 ? (
+                  <BellRing
+                    className={`w-3.5 h-3.5 ${
+                      showNotificationsWidget ? 'text-blue-600' : 'text-rose-600'
+                    }`}
+                  />
+                ) : (
+                  <Bell
+                    className={`w-3.5 h-3.5 ${
+                      showNotificationsWidget ? 'text-blue-600' : 'text-slate-400'
+                    }`}
+                  />
+                )}
+                <span>Notifications</span>
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.2 rounded-full tabular-nums ${
+                    unreadNotificationsCount > 0
+                      ? 'bg-rose-500 text-white'
+                      : 'bg-slate-100 text-slate-500 border border-slate-200'
+                  }`}
+                >
+                  {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                </span>
+              </button>
+            )}
+
             {isAdmin && (
               <button
                 type="button"
@@ -845,24 +922,27 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         </div>
       )}
 
-      {/* Messages & Notifications History + Unread Count on User Dashboard */}
-      {isOwnProfile &&
-        siteSettings.pushNotificationsEnabled !== false &&
+      {/* Messages & Notifications History + Unread Count (revealed when Notifications badge is clicked) */}
+      {showNotificationsWidget &&
+        canShowNotifications &&
         onMarkNotificationRead &&
         onMarkAllNotificationsRead &&
         onOpenNotifications && (
-          <NotificationsCard
-            notifications={notifications}
-            unreadCount={unreadNotificationsCount}
-            isPushSupported={isPushSupported}
-            isPushSubscribed={isPushSubscribed}
-            isSubscribingPush={isTogglingPush}
-            onEnablePush={onEnablePush}
-            onMarkRead={onMarkNotificationRead}
-            onMarkAllRead={onMarkAllNotificationsRead}
-            onOpenAllNotifications={onOpenNotifications}
-            onNavigateActionView={onNavigateView}
-          />
+          <div className="animate-in fade-in duration-200">
+            <NotificationsCard
+              notifications={notifications}
+              unreadCount={unreadNotificationsCount}
+              isPushSupported={isPushSupported}
+              isPushSubscribed={isPushSubscribed}
+              isSubscribingPush={isTogglingPush}
+              onEnablePush={onEnablePush}
+              onMarkRead={onMarkNotificationRead}
+              onMarkAllRead={onMarkAllNotificationsRead}
+              onOpenAllNotifications={onOpenNotifications}
+              onNavigateActionView={onNavigateView}
+              onClose={() => setShowNotificationsWidget(false)}
+            />
+          </div>
         )}
 
       {/* Upcoming Events (Next 7 Days, max 3) with Volunteer status & My Signups link */}

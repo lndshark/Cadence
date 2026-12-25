@@ -21,6 +21,9 @@ import {
   Smartphone,
   Eye,
   Filter,
+  ChevronDown,
+  ChevronUp,
+  X,
 } from 'lucide-react';
 import {
   User,
@@ -135,6 +138,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [isSendingTest, setIsSendingTest] = useState(false);
+  const [showPushSettings, setShowPushSettings] = useState(false);
 
   // Push status metadata from server
   const [pushStatus, setPushStatus] = useState<PushStatusInfo | null>(null);
@@ -406,165 +410,217 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           </div>
         </div>
 
-        {/* Tab Switcher (Admins) */}
-        {canBroadcast && (
-          <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl border border-slate-200/80 self-start sm:self-auto">
-            <button
-              type="button"
-              onClick={() => setActiveTab('inbox')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                activeTab === 'inbox'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Bell className="w-3.5 h-3.5" />
-              <span>Inbox</span>
-              {unreadCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white tabular-nums">
-                  {unreadCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('compose')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                activeTab === 'compose'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>Send</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('sent')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                activeTab === 'sent'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Megaphone className="w-3.5 h-3.5" />
-              <span>Sent</span>
-              {sentHistory.length > 0 && (
-                <span className="text-[10px] text-slate-400 tabular-nums">
-                  ({sentHistory.length})
-                </span>
-              )}
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Browser Push Subscription Status Banner */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-start gap-3.5 min-w-0">
-          <div
-            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-              isPushSubscribed
-                ? 'bg-emerald-50 text-emerald-600 border border-emerald-100'
-                : pushPermission === 'denied'
-                ? 'bg-rose-50 text-rose-600 border border-rose-100'
-                : 'bg-blue-50 text-blue-600 border border-blue-100'
-            }`}
-          >
-            <Smartphone className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-sm font-bold text-slate-900">Device Push Notifications</h2>
-              {isPushSubscribed ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  <CheckCircle2 className="w-3 h-3" />
-                  Active on this browser
-                </span>
-              ) : pushPermission === 'denied' ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
-                  <AlertCircle className="w-3 h-3" />
-                  Blocked in browser
-                </span>
-              ) : !isPushSupported ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600">
-                  In-App Mode
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
-                  Not enabled on this device
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-              {isPushSubscribed
-                ? `You'll receive instant alerts on this browser even when the tab is in the background.${
-                    pushStatus && pushStatus.subscribedDeviceCount > 1
-                      ? ` (${pushStatus.subscribedDeviceCount} devices linked to your account.)`
-                      : ''
-                  }`
-                : pushPermission === 'denied'
-                ? 'Browser notifications are blocked for this site. Update your browser site permissions to re-enable push alerts. All messages still appear in your inbox below.'
-                : !isPushSupported
-                ? 'This browser context does not expose background Web Push (for example, embedded previews or older browsers). All messages and unread counts still update live here.'
-                : 'Enable push notifications to receive instant browser alerts for schedule changes, fundraisers, volunteer needs, and urgent announcements.'}
-            </p>
-            {canBroadcast && pushStatus?.totalOrgSubscribedDevices !== undefined && (
-              <p className="text-[11px] text-slate-400 mt-1">
-                Organization reach: <strong className="text-slate-600">{pushStatus.totalOrgSubscribedDevices}</strong> subscribed device{pushStatus.totalOrgSubscribedDevices === 1 ? '' : 's'} across all members.
-              </p>
-            )}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+        {/* Push Status Indicator & Admin Tab Switcher */}
+        <div className="flex items-center gap-2.5 flex-wrap self-start sm:self-auto">
           <button
             type="button"
-            onClick={handleSendTest}
-            disabled={isSendingTest}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer disabled:opacity-60"
+            onClick={() => setShowPushSettings(prev => !prev)}
+            aria-expanded={showPushSettings}
+            title="Click to manage device push notifications and send a test alert"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+              showPushSettings
+                ? 'bg-blue-50 text-blue-700 border-blue-300 ring-2 ring-blue-500/15'
+                : isPushSubscribed
+                ? 'bg-emerald-50/80 hover:bg-emerald-100/80 text-emerald-700 border-emerald-200'
+                : pushPermission === 'denied'
+                ? 'bg-rose-50/80 hover:bg-rose-100/80 text-rose-700 border-rose-200'
+                : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-200'
+            }`}
           >
-            {isSendingTest ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                isPushSubscribed
+                  ? 'bg-emerald-500'
+                  : pushPermission === 'denied'
+                  ? 'bg-rose-500'
+                  : 'bg-slate-400'
+              }`}
+            />
+            <span>
+              {isPushSubscribed
+                ? 'Push Enabled'
+                : pushPermission === 'denied'
+                ? 'Push Blocked'
+                : 'Push Disabled'}
+            </span>
+            {showPushSettings ? (
+              <ChevronUp className="w-3.5 h-3.5 opacity-70" />
             ) : (
-              <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+              <ChevronDown className="w-3.5 h-3.5 opacity-70" />
             )}
-            <span>Send Test</span>
           </button>
 
-          {isPushSupported && pushPermission !== 'denied' && (
-            isPushSubscribed ? (
+          {canBroadcast && (
+            <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl border border-slate-200/80">
               <button
                 type="button"
-                onClick={onDisablePush}
-                disabled={isTogglingPush}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors cursor-pointer disabled:opacity-60"
+                onClick={() => setActiveTab('inbox')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  activeTab === 'inbox'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                {isTogglingPush ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <BellOff className="w-3.5 h-3.5 text-slate-500" />
+                <Bell className="w-3.5 h-3.5" />
+                <span>Inbox</span>
+                {unreadCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white tabular-nums">
+                    {unreadCount}
+                  </span>
                 )}
-                <span>Disable on Device</span>
               </button>
-            ) : (
               <button
                 type="button"
-                onClick={onEnablePush}
-                disabled={isTogglingPush}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+                onClick={() => setActiveTab('compose')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  activeTab === 'compose'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                {isTogglingPush ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <BellPlus className="w-3.5 h-3.5" />
-                )}
-                <span>Enable Push Notifications</span>
+                <Send className="w-3.5 h-3.5" />
+                <span>Send</span>
               </button>
-            )
+              <button
+                type="button"
+                onClick={() => setActiveTab('sent')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  activeTab === 'sent'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Megaphone className="w-3.5 h-3.5" />
+                <span>Sent</span>
+                {sentHistory.length > 0 && (
+                  <span className="text-[10px] text-slate-400 tabular-nums">
+                    ({sentHistory.length})
+                  </span>
+                )}
+              </button>
+            </div>
           )}
         </div>
       </div>
+
+      {/* Browser Push Subscription Status Banner (hidden by default; revealed via Push indicator) */}
+      {showPushSettings && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4 animate-in fade-in duration-200">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                isPushSubscribed
+                  ? 'bg-emerald-50 text-emerald-600 border border-emerald-100'
+                  : pushPermission === 'denied'
+                  ? 'bg-rose-50 text-rose-600 border border-rose-100'
+                  : 'bg-blue-50 text-blue-600 border border-blue-100'
+              }`}
+            >
+              <Smartphone className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm font-bold text-slate-900">Device Push Notifications</h2>
+                {isPushSubscribed ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    <CheckCircle2 className="w-3 h-3" />
+                    Active on this browser
+                  </span>
+                ) : pushPermission === 'denied' ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                    <AlertCircle className="w-3 h-3" />
+                    Blocked in browser
+                  </span>
+                ) : !isPushSupported ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600">
+                    In-App Mode
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                    Not enabled on this device
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                {isPushSubscribed
+                  ? `You'll receive instant alerts on this browser even when the tab is in the background.${
+                      pushStatus && pushStatus.subscribedDeviceCount > 1
+                        ? ` (${pushStatus.subscribedDeviceCount} devices linked to your account.)`
+                        : ''
+                    }`
+                  : pushPermission === 'denied'
+                  ? 'Browser notifications are blocked for this site. Update your browser site permissions to re-enable push alerts. All messages still appear in your inbox below.'
+                  : !isPushSupported
+                  ? 'This browser context does not expose background Web Push (for example, embedded previews or older browsers). All messages and unread counts still update live here.'
+                  : 'Enable push notifications to receive instant browser alerts for schedule changes, fundraisers, volunteer needs, and urgent announcements.'}
+              </p>
+              {canBroadcast && pushStatus?.totalOrgSubscribedDevices !== undefined && (
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Organization reach: <strong className="text-slate-600">{pushStatus.totalOrgSubscribedDevices}</strong> subscribed device{pushStatus.totalOrgSubscribedDevices === 1 ? '' : 's'} across all members.
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={handleSendTest}
+              disabled={isSendingTest}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {isSendingTest ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+              )}
+              <span>Send Test</span>
+            </button>
+
+            {isPushSupported && pushPermission !== 'denied' && (
+              isPushSubscribed ? (
+                <button
+                  type="button"
+                  onClick={onDisablePush}
+                  disabled={isTogglingPush}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {isTogglingPush ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <BellOff className="w-3.5 h-3.5 text-slate-500" />
+                  )}
+                  <span>Disable on Device</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onEnablePush}
+                  disabled={isTogglingPush}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {isTogglingPush ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <BellPlus className="w-3.5 h-3.5" />
+                  )}
+                  <span>Enable Push Notifications</span>
+                </button>
+              )
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowPushSettings(false)}
+              title="Hide push notification settings"
+              aria-label="Hide push notification settings"
+              className="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ========================================================= */}
       {/* TAB 1: MESSAGE HISTORY INBOX */}
